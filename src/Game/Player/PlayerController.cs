@@ -1,0 +1,234 @@
+using Automs.Core.Content;
+using Automs.Core.World;
+using Automs.Game.World;
+using Godot;
+
+namespace Automs.Game.Player;
+
+/// <summary>
+/// First-person player: walking, jumping, sprinting, a debug fly mode, and breaking and
+/// placing terrain blocks. Controls are fixed for now; rebindable input comes later.
+/// </summary>
+/// <remarks>
+/// Edits go straight to the world for now. When networking lands, they become requests
+/// to the server, which validates and applies them.
+/// </remarks>
+public partial class PlayerController : CharacterBody3D
+{
+    public const float Height = 1.8f;
+    public const float Radius = 0.3f;
+    private const float EyeHeight = 1.62f;
+    private const float WalkSpeed = 4.3f;
+    private const float SprintSpeed = 5.6f;
+    private const float FlySpeed = 11f;
+    private const float Gravity = 28f;
+    private const float JumpVelocity = 8.4f; // about 1.25 blocks high
+    private const float Reach = 5f;
+    private const float LookSensitivity = 0.0025f;
+    private const double ActionRepeat = 0.22;
+
+    private readonly VoxelWorld _world;
+    private readonly ChunkStreamer _streamer;
+    private readonly ushort[] _hotbar;
+
+    private Node3D _head = null!;
+    private MeshInstance3D _highlight = null!;
+    private double _actionCooldown;
+
+    public PlayerController(VoxelWorld world, ChunkStreamer streamer)
+    {
+        _world = world;
+        _streamer = streamer;
+        _hotbar =
+        [
+            world.Content.BlockId(BaseBlocks.GrassId),
+            world.Content.BlockId(BaseBlocks.DirtId),
+            world.Content.BlockId(BaseBlocks.SandId),
+            world.Content.BlockId(BaseBlocks.StoneId),
+            world.Content.BlockId(BaseBlocks.DeepslateId),
+        ];
+    }
+
+    public PlayerController() : this(null!, null!) { }
+
+    public Camera3D Camera { get; private set; } = null!;
+    public bool Flying { get; private set; }
+
+    /// <summary>False until the terrain under the player has loaded; until then the player is held in place.</summary>
+    public bool TerrainReady { get; private set; }
+
+    public int SelectedSlot { get; private set; }
+    public IReadOnlyList<ushort> Hotbar => _hotbar;
+    public VoxelHit? Target { get; private set; }
+
+    public override void _Ready()
+    {
+        FloorMaxAngle = Mathf.DegToRad(50);
+        FloorSnapLength = 0.4f;
+
+        AddChild(new CollisionShape3D
+        {
+            Shape = new CapsuleShape3D { Radius = Radius, Height = Height },
+            Position = new Vector3(0, Height / 2, 0),
+        });
+
+        _head = new Node3D { Position = new Vector3(0, EyeHeight, 0) };
+        AddChild(_head);
+        Camera = new Camera3D { Fov = 75, Near = 0.05f, Far = 1000f };
+        _head.AddChild(Camera);
+
+        _highlight = new MeshInstance3D { Mesh = CreateOutlineMesh(), TopLevel = true, Visible = false };
+        AddChild(_highlight);
+    }
+
+    /// <summary>Points the view: yaw and pitch in degrees.</summary>
+    public void Look(float yawDegrees, float pitchDegrees)
+    {
+        Rotation = new Vector3(0, Mathf.DegToRad(yawDegrees), 0);
+        _head.Rotation = new Vector3(Mathf.DegToRad(Mathf.Clamp(pitchDegrees, -89, 89)), 0, 0);
+    }
+
+    public override void _UnhandledInput(InputEvent @event)
+    {
+        switch (@event)
+        {
+            case InputEventMouseButton { Pressed: true } when Input.MouseMode != Input.MouseModeEnum.Captured:
+                Input.MouseMode = Input.MouseModeEnum.Captured;
+                _actionCooldown = ActionRepeat; // the capturing click shouldn't also break a block
+                GetViewport().SetInputAsHandled();
+                break;
+            case InputEventKey { Keycode: Key.Escape, Pressed: true }:
+                Input.MouseMode = Input.MouseModeEnum.Visible;
+                break;
+            case InputEventMouseMotion motion when Input.MouseMode == Input.MouseModeEnum.Captured:
+                RotateY(-motion.Relative.X * LookSensitivity);
+                var pitch = Mathf.Clamp(_head.Rotation.X - motion.Relative.Y * LookSensitivity, -1.55f, 1.55f);
+                _head.Rotation = new Vector3(pitch, 0, 0);
+                break;
+            case InputEventMouseButton { ButtonIndex: MouseButton.WheelDown, Pressed: true }:
+                SelectedSlot = (SelectedSlot + 1) % _hotbar.Length;
+                break;
+            case InputEventMouseButton { ButtonIndex: MouseButton.WheelUp, Pressed: true }:
+                SelectedSlot = (SelectedSlot + _hotbar.Length - 1) % _hotbar.Length;
+                break;
+            case InputEventKey { Pressed: true, Echo: false } key:
+                if (key.Keycode == Key.F)
+                    Flying = !Flying;
+                else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + _hotbar.Length)
+                    SelectedSlot = (int)(key.Keycode - Key.Key1);
+                break;
+        }
+    }
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (!TerrainReady)
+        {
+            TerrainReady = _streamer.IsReadyAt(GlobalPosition);
+            return;
+        }
+
+        var dt = (float)delta;
+        var input = Vector2.Zero;
+        if (Input.IsKeyPressed(Key.W)) input.Y -= 1;
+        if (Input.IsKeyPressed(Key.S)) input.Y += 1;
+        if (Input.IsKeyPressed(Key.A)) input.X -= 1;
+        if (Input.IsKeyPressed(Key.D)) input.X += 1;
+        var wish = Transform.Basis * new Vector3(input.X, 0, input.Y);
+        wish.Y = 0;
+        if (wish != Vector3.Zero)
+            wish = wish.Normalized();
+
+        var velocity = Velocity;
+        if (Flying)
+        {
+            var speed = Input.IsKeyPressed(Key.Shift) ? FlySpeed * 4 : FlySpeed;
+            var vertical = (Input.IsKeyPressed(Key.Space) ? 1 : 0) - (Input.IsKeyPressed(Key.Ctrl) ? 1 : 0);
+            velocity = wish * speed + Vector3.Up * vertical * speed;
+        }
+        else
+        {
+            var speed = Input.IsKeyPressed(Key.Shift) ? SprintSpeed : WalkSpeed;
+            var control = IsOnFloor() ? 1f : 0.3f;
+            var target = wish * speed;
+            velocity.X = Mathf.Lerp(velocity.X, target.X, Mathf.Min(1, 12 * control * dt));
+            velocity.Z = Mathf.Lerp(velocity.Z, target.Z, Mathf.Min(1, 12 * control * dt));
+            velocity.Y -= Gravity * dt;
+            if (IsOnFloor() && Input.IsKeyPressed(Key.Space))
+                velocity.Y = JumpVelocity;
+        }
+
+        Velocity = velocity;
+        MoveAndSlide();
+    }
+
+    public override void _Process(double delta)
+    {
+        _actionCooldown = Math.Max(0, _actionCooldown - delta);
+        UpdateTarget();
+        if (Input.MouseMode != Input.MouseModeEnum.Captured || Target is not { } hit || _actionCooldown > 0)
+            return;
+
+        if (Input.IsMouseButtonPressed(MouseButton.Left))
+        {
+            if (_world.Content.Block(_world.GetBlock(hit.Block)).IsBreakable)
+                _world.SetBlock(hit.Block, Automs.Core.Content.GameContent.Air);
+            _actionCooldown = ActionRepeat;
+        }
+        else if (Input.IsMouseButtonPressed(MouseButton.Right))
+        {
+            var place = hit.Adjacent;
+            if (!_world.IsSolid(place) && !OverlapsBody(place))
+                _world.SetBlock(place, _hotbar[SelectedSlot]);
+            _actionCooldown = ActionRepeat;
+        }
+    }
+
+    private void UpdateTarget()
+    {
+        var origin = Camera.GlobalPosition;
+        var forward = -Camera.GlobalTransform.Basis.Z;
+        Target = VoxelRaycast.Cast(
+            new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
+            new System.Numerics.Vector3(forward.X, forward.Y, forward.Z),
+            Reach, _world.IsSolid);
+
+        _highlight.Visible = Target.HasValue;
+        if (Target is { } hit)
+            _highlight.GlobalPosition = new Vector3(hit.Block.X, hit.Block.Y, hit.Block.Z);
+    }
+
+    private bool OverlapsBody(BlockPos block)
+    {
+        var p = GlobalPosition;
+        return block.X < p.X + Radius && block.X + 1 > p.X - Radius &&
+               block.Z < p.Z + Radius && block.Z + 1 > p.Z - Radius &&
+               block.Y < p.Y + Height && block.Y + 1 > p.Y;
+    }
+
+    /// <summary>A thin dark wireframe cube for showing which block is targeted.</summary>
+    private static ArrayMesh CreateOutlineMesh()
+    {
+        const float e = 0.004f;
+        Vector3[] corners =
+        [
+            new(-e, -e, -e), new(1 + e, -e, -e), new(1 + e, -e, 1 + e), new(-e, -e, 1 + e),
+            new(-e, 1 + e, -e), new(1 + e, 1 + e, -e), new(1 + e, 1 + e, 1 + e), new(-e, 1 + e, 1 + e),
+        ];
+        int[] edges = [0, 1, 1, 2, 2, 3, 3, 0, 4, 5, 5, 6, 6, 7, 7, 4, 0, 4, 1, 5, 2, 6, 3, 7];
+
+        var arrays = new Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = corners;
+        arrays[(int)Mesh.ArrayType.Index] = edges;
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Lines, arrays);
+        mesh.SurfaceSetMaterial(0, new StandardMaterial3D
+        {
+            ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
+            AlbedoColor = new Color(0, 0, 0, 0.8f),
+            Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
+        });
+        return mesh;
+    }
+}

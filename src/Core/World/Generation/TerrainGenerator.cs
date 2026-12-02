@@ -1,0 +1,148 @@
+using Automs.Core.Content;
+
+namespace Automs.Core.World.Generation;
+
+/// <summary>
+/// Turns the world seed into terrain. Fully deterministic: the same seed and position always
+/// give the same block, on any machine and in any order. That lets clients generate far
+/// terrain themselves and lets the server answer "is there ground here?" without loading
+/// a chunk. Thread-safe.
+/// </summary>
+/// <remarks>
+/// Layers (top to bottom): surface (grass/sand over a few blocks of dirt), stone (the bulk),
+/// deepslate (blending in around Y −160), bedrock (the bottom few blocks).
+/// Caves, ores, biomes and water come later.
+/// </remarks>
+public sealed class TerrainGenerator
+{
+    /// <summary>No terrain is ever generated above this height, so chunks above it are skipped as empty.</summary>
+    public const int MaxTerrainHeight = 200;
+
+    private const int DeepslateLevel = -160;
+    private const int DeepslateBlend = 8;
+    private const int BedrockThickness = 4;
+
+    private readonly WorldSettings _settings;
+    private readonly ulong _seed;
+    private readonly PerlinNoise _continents;
+    private readonly PerlinNoise _hills;
+    private readonly PerlinNoise _ridges;
+    private readonly PerlinNoise _detail;
+
+    private readonly ushort _grass, _dirt, _sand, _stone, _deepslate, _bedrock;
+
+    public TerrainGenerator(WorldSettings settings, GameContent content)
+    {
+        _settings = settings;
+        _seed = Hashing.Derive(settings.Seed, 0x7E44A1);
+        _continents = new PerlinNoise(Hashing.Derive(settings.Seed, 1));
+        _hills = new PerlinNoise(Hashing.Derive(settings.Seed, 2));
+        _ridges = new PerlinNoise(Hashing.Derive(settings.Seed, 3));
+        _detail = new PerlinNoise(Hashing.Derive(settings.Seed, 4));
+
+        _grass = content.BlockId(BaseBlocks.GrassId);
+        _dirt = content.BlockId(BaseBlocks.DirtId);
+        _sand = content.BlockId(BaseBlocks.SandId);
+        _stone = content.BlockId(BaseBlocks.StoneId);
+        _deepslate = content.BlockId(BaseBlocks.DeepslateId);
+        _bedrock = content.BlockId(BaseBlocks.BedrockId);
+    }
+
+    /// <summary>The Y of the topmost solid block in a column.</summary>
+    public int SurfaceHeight(int x, int z)
+    {
+        double continent = _continents.Fbm2(x * 0.0012, z * 0.0012, 4);
+        double hills = _hills.Fbm2(x * 0.008, z * 0.008, 4);
+        double ridge = 1 - Math.Abs(_ridges.Fbm2(x * 0.0025, z * 0.0025, 5));
+        ridge *= ridge;
+        double mountains = SmoothStep(0.05, 0.55, continent);
+        double hilliness = 0.35 + 0.65 * SmoothStep(-0.3, 0.3, continent);
+
+        double height = _settings.SeaLevel + 6 + continent * 30 + hills * 10 * hilliness + ridge * mountains * 140;
+        return Math.Min((int)Math.Floor(height), MaxTerrainHeight);
+    }
+
+    /// <summary>The generated block at one position (ignores player edits).</summary>
+    public ushort BlockAt(int x, int y, int z)
+    {
+        if (y < _settings.MinY || y >= _settings.MaxY)
+            return GameContent.Air;
+        return ColumnBlock(x, y, z, SurfaceHeight(x, z), SurfaceDepth(x, z), DeepslateTop(x, z));
+    }
+
+    public Chunk Generate(ChunkPos pos)
+    {
+        var size = _settings.ChunkSize;
+        var chunk = new Chunk(pos, size);
+        int minY = pos.Y * size, maxY = minY + size - 1;
+        if (minY > MaxTerrainHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
+            return chunk; // all air, nothing to compute
+
+        int baseX = pos.X * size, baseZ = pos.Z * size;
+        Span<int> heights = stackalloc int[size * size];
+        var highest = int.MinValue;
+        for (var z = 0; z < size; z++)
+        for (var x = 0; x < size; x++)
+        {
+            var h = SurfaceHeight(baseX + x, baseZ + z);
+            heights[x + z * size] = h;
+            highest = Math.Max(highest, h);
+        }
+        if (minY > highest)
+            return chunk;
+
+        var cells = chunk.AllocateForGeneration();
+        for (var z = 0; z < size; z++)
+        for (var x = 0; x < size; x++)
+        {
+            int wx = baseX + x, wz = baseZ + z;
+            var height = heights[x + z * size];
+            if (minY > height)
+                continue;
+            var depth = SurfaceDepth(wx, wz);
+            var deepslateTop = DeepslateTop(wx, wz);
+            var top = Math.Min(maxY, height);
+            for (var wy = minY; wy <= top; wy++)
+                cells[chunk.Index(x, wy - minY, z)] = ColumnBlock(wx, wy, wz, height, depth, deepslateTop);
+        }
+        return chunk;
+    }
+
+    private ushort ColumnBlock(int x, int y, int z, int height, int surfaceDepth, int deepslateTop)
+    {
+        if (y > height)
+            return GameContent.Air;
+
+        var fromBottom = y - _settings.MinY;
+        if (fromBottom == 0 || (fromBottom < BedrockThickness &&
+            Hashing.Random01(_seed, x, y, z, 0xBED) < 1.0 - (double)fromBottom / BedrockThickness))
+            return _bedrock;
+
+        var beach = height <= _settings.SeaLevel + 1;
+        var fromTop = height - y;
+        if (fromTop == 0)
+            return beach ? _sand : _grass;
+        if (fromTop <= surfaceDepth)
+            return beach ? _sand : _dirt;
+
+        if (y < deepslateTop - DeepslateBlend)
+            return _deepslate;
+        if (y <= deepslateTop + DeepslateBlend)
+        {
+            // Gradual blend: more deepslate the deeper you go through the boundary zone.
+            var chance = (deepslateTop + DeepslateBlend - y) / (2.0 * DeepslateBlend);
+            return Hashing.Random01(_seed, x, y, z, 0xDEE9) < chance ? _deepslate : _stone;
+        }
+        return _stone;
+    }
+
+    private int SurfaceDepth(int x, int z) => 3 + (int)((_detail.Noise2(x * 0.1, z * 0.1) + 1) * 1.5);
+
+    private int DeepslateTop(int x, int z) => DeepslateLevel + (int)(_detail.Noise2(x * 0.03 + 500, z * 0.03) * 6);
+
+    private static double SmoothStep(double edge0, double edge1, double x)
+    {
+        var t = Math.Clamp((x - edge0) / (edge1 - edge0), 0, 1);
+        return t * t * (3 - 2 * t);
+    }
+}

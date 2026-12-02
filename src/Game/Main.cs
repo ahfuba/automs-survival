@@ -1,78 +1,105 @@
+using Automs.Core.Content;
+using Automs.Core.Meshing;
 using Automs.Core.World;
+using Automs.Core.World.Generation;
 using Automs.Game.Debug;
+using Automs.Game.Player;
+using Automs.Game.World;
 using Godot;
 
 namespace Automs.Game;
 
 /// <summary>
-/// Boot scene for Phase 0: sets up a placeholder sandbox (sky, light, ground, reference
-/// pillars), a fly camera and the debug overlay. Replaced by the real world in Phase 1.
+/// Boots a single-player world: content, terrain, chunk streaming, the player and UI.
 /// </summary>
+/// <remarks>
+/// Command-line options (after <c>++</c>): <c>--seed=N</c>, and for automated checks
+/// <c>--screenshot=path.png --look=yaw,pitch</c>, which saves one frame once terrain is loaded and quits.
+/// </remarks>
 public partial class Main : Node3D
 {
-    public WorldTopology Topology { get; } = new(new WorldSettings());
+    private const long DefaultSeed = 20261202;
+
+    private string? _screenshotPath;
+    private int _framesAfterReady;
+    private PlayerController _player = null!;
 
     public override void _Ready()
     {
+        var args = ParseArgs();
+        var seed = args.TryGetValue("seed", out var s) && long.TryParse(s, out var parsed) ? parsed : DefaultSeed;
+
+        var content = GameContent.CreateBase();
+        var settings = new WorldSettings { Seed = seed };
+        var topology = new WorldTopology(settings);
+        var generator = new TerrainGenerator(settings, content);
+        var world = new VoxelWorld(topology, content, generator);
+
         AddChild(CreateEnvironment());
         AddChild(new DirectionalLight3D
         {
             Name = "Sun",
-            RotationDegrees = new Vector3(-50, -30, 0),
+            RotationDegrees = new Vector3(-55, -35, 0),
             ShadowEnabled = true,
+            DirectionalShadowMaxDistance = 120,
         });
 
-        AddChild(CreateGround());
-        AddReferencePillars();
+        var streamer = new ChunkStreamer(world, new SurfaceNetsMesher(content)) { Name = "Terrain" };
+        AddChild(streamer);
 
-        var camera = new FreeCamera { Name = "FreeCamera", Position = new Vector3(0, 3, 8) };
-        AddChild(camera);
+        _player = new PlayerController(world, streamer)
+        {
+            Name = "Player",
+            Position = new Vector3(0.5f, generator.SurfaceHeight(0, 0) + 1.5f, 0.5f),
+        };
+        AddChild(_player);
+        streamer.Target = _player;
 
-        AddChild(new DebugOverlay(Topology, camera) { Name = "DebugOverlay" });
+        AddChild(new Hud(_player, content) { Name = "Hud" });
+        AddChild(new DebugOverlay(world, _player, streamer) { Name = "DebugOverlay" });
+
+        if (args.TryGetValue("look", out var look) && look.Split(',') is [var yaw, var pitch] &&
+            float.TryParse(yaw, System.Globalization.CultureInfo.InvariantCulture, out var y) &&
+            float.TryParse(pitch, System.Globalization.CultureInfo.InvariantCulture, out var p))
+            _player.Look(y, p);
+        _screenshotPath = args.GetValueOrDefault("screenshot");
+    }
+
+    public override void _Process(double delta)
+    {
+        if (_screenshotPath is null || !_player.TerrainReady || ++_framesAfterReady < 120)
+            return;
+        GetViewport().GetTexture().GetImage().SavePng(_screenshotPath);
+        GD.Print($"Saved screenshot to {_screenshotPath}");
+        GetTree().Quit();
+    }
+
+    private static Dictionary<string, string> ParseArgs()
+    {
+        var result = new Dictionary<string, string>();
+        foreach (var arg in OS.GetCmdlineUserArgs())
+        {
+            var trimmed = arg.TrimStart('-');
+            var eq = trimmed.IndexOf('=');
+            if (eq > 0)
+                result[trimmed[..eq]] = trimmed[(eq + 1)..];
+        }
+        return result;
     }
 
     private static WorldEnvironment CreateEnvironment()
     {
-        var sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() };
         var environment = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
-            Sky = sky,
+            Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
             TonemapMode = Godot.Environment.ToneMapper.Filmic,
             FogEnabled = true,
-            FogDensity = 0.002f,
+            FogLightColor = new Color(0.62f, 0.7f, 0.8f),
+            FogDensity = 0.006f,
+            FogSkyAffect = 0.3f,
         };
         return new WorldEnvironment { Name = "Environment", Environment = environment };
-    }
-
-    private static MeshInstance3D CreateGround() => new()
-    {
-        Name = "Ground",
-        Mesh = new PlaneMesh { Size = new Vector2(512, 512) },
-        MaterialOverride = new StandardMaterial3D { AlbedoColor = new Color(0.36f, 0.52f, 0.28f) },
-    };
-
-    /// <summary>A grid of 1 m pillars, one per chunk corner, to judge scale and motion.</summary>
-    private void AddReferencePillars()
-    {
-        var mesh = new BoxMesh { Size = Vector3.One };
-        var material = new StandardMaterial3D { AlbedoColor = new Color(0.55f, 0.55f, 0.58f) };
-        var chunk = Topology.Settings.ChunkSize;
-
-        for (var x = -4; x <= 4; x++)
-        for (var z = -4; z <= 4; z++)
-        {
-            var height = 1 + (Mathf.Abs(x) + Mathf.Abs(z)) % 3;
-            for (var y = 0; y < height; y++)
-            {
-                AddChild(new MeshInstance3D
-                {
-                    Mesh = mesh,
-                    MaterialOverride = material,
-                    Position = new Vector3(x * chunk + 0.5f, y + 0.5f, z * chunk + 0.5f),
-                });
-            }
-        }
     }
 }
