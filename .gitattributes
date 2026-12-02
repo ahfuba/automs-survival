@@ -3,3 +3,5 @@
 *.ogg binary
 *.wav binary
 *.glb binary
+*.cmd text eol=crlf
+*.ps1 text eol=crlf
