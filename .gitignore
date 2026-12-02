@@ -1,0 +1,18 @@
+# Godot
+.godot/
+*.translation
+export_credentials.cfg
+
+# .NET
+bin/
+obj/
+*.user
+.vs/
+.idea/
+.vscode/
+mono_crash.*.json
+
+# OS
+Thumbs.db
+.DS_Store
+*.csproj.old

@@ -1,0 +1,7 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Engine-independent game logic: no Godot dependency, so it runs headless and in tests. -->
+  <PropertyGroup>
+    <AssemblyName>Automs.Core</AssemblyName>
+    <RootNamespace>Automs.Core</RootNamespace>
+  </PropertyGroup>
+</Project>

@@ -1,0 +1,16 @@
+<Project Sdk="Godot.NET.Sdk/4.7.2">
+  <PropertyGroup>
+    <RootNamespace>Automs.Game</RootNamespace>
+    <EnableDynamicLoading>true</EnableDynamicLoading>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <!-- These folders are separate projects; keep them out of the Godot assembly. -->
+    <Compile Remove="src/Core/**" />
+    <Compile Remove="tests/**" />
+    <None Remove="src/Core/**;tests/**" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="src/Core/Core.csproj" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,391 @@
+# Game Plan (working title: Automs Survival)
+
+A procedurally generated survival builder for multiplayer. It plays like modded Minecraft with Create and Aeronautics, and it looks and feels like Valheim. You gather, build, cook, farm, adventure, fight monsters and engineer machines and vehicles, then take on a final boss.
+
+---
+
+## 1. Design pillars
+
+Every feature should serve at least one of these:
+
+1. **Build anything, and it works.** Builds can run on real mechanical power and move as vehicles.
+2. **A world worth exploring.** Natural, atmospheric terrain that isn't blocky, with biomes that get more dangerous and rewarding.
+3. **Gentle progression.** The game never overwhelms you. Each new material unlocks a handful of new ideas.
+4. **Better together.** Everything works in co-op, and big projects are more fun with friends.
+
+**Not a pure sandbox:** there are monsters, a resource economy, bosses that gate progress, and a final boss as the goal.
+
+---
+
+## 2. Technical foundation
+
+| Area | Decision |
+|---|---|
+| Engine | Godot 4.x (latest stable, .NET edition), all code in C# |
+| Physics | Jolt (built into Godot 4.4+) |
+| World data | 3D voxel grid, 16×16×16 chunks, streamed around players |
+| Block size | 1 m blocks; the player is about 1.8 m tall (two blocks = player height, as in Minecraft) |
+| Voxel engine | Our own, written from scratch (no `godot_voxel` module), with stock Godot |
+| Terrain look | Smooth meshing (surface nets) on the voxel data, so mining is grid-clean but looks natural |
+| Build look | Grid-snapped, detailed meshes per block (beveled logs, planks, stone) plus shapes such as slopes and stairs |
+| Art style | Pixel-art textures the user draws themself (for example 16×16 per block), nearest-neighbor filtering, triplanar mapping on smooth terrain, with Valheim-style lighting and fog doing the atmosphere |
+| Networking | Server-authoritative. Clients send inputs; the server owns the world. Single-player runs a local server. |
+| Hosting | Public servers like Minecraft: a dedicated headless server build is a primary target from the start, and listen servers (one player hosts) work too. Player count is "as many as the server can handle". |
+| Saves | Server-side, region files of chunks plus entity and contraption data |
+
+### Architecture rules (decided now so we don't rewrite later)
+- **Every gameplay change goes through the server.** Clients predict their own movement only.
+- **Simulation is separate from presentation.** World, machine and contraption logic never depends on rendering, so it can run headless.
+- **Data-driven content.** Blocks, items, recipes, creatures and biomes are defined in resource files, not hard-coded.
+- **Deterministic world generation from a seed.** Chunks are generated on demand, and only modified chunks are saved and sent over the network.
+- **Machines run on a fixed tick** (for example 20 per second) on the server. Clients get state changes, not every tick.
+- **Finite, wrap-ready world.** The world is a flat grid underneath, never a true sphere. All world positions, distances and chunk lookups go through one small set of coordinate helpers, so east–west wrapping (and other "round world" features) can be switched on later without rewriting systems. Wrapping starts **off**.
+- **Floating origin.** Coordinates are re-centered around each player, so precision holds kilometers from the center. Needed for any large world.
+- **Built to scale for public servers.** Each client is sent only the chunks and entities near them (interest management). Only unloaded areas stop simulating. The network protocol is compact, with no full-chunk resends after small edits.
+
+### Modular, tag-driven architecture (future-proofing)
+
+Lessons from Minecraft's breaking updates (the 1.13 "flattening" of IDs, rendering rewrites that broke mods, the 1.17/1.18 world height change that needed world conversion):
+
+- **The base game is a mod.** Vanilla content (blocks, items, creatures, recipes, biomes) is a content pack loaded through the same API mods use. If the game can do it, mods can do it.
+- **Namespaced IDs, never numbers.** Everything is identified by a name such as `base:oak_log` or `somemod:copper_gear`. Numeric IDs exist only at runtime and inside each chunk's own palette, so adding or removing content never shifts IDs and corrupts worlds.
+- **Tags instead of checks against specific blocks.** Behavior asks "is this in `#base:logs`?" or "`#base:mineable/axe`?", never "is this oak log?". Mods join tags to fit into existing systems without changing code. Tags work for blocks, items, fluids, gases, creatures and biomes.
+- **Everything is data where possible:** recipes, loot tables, tags, worldgen features, biomes, fluids, food buffs, sounds, and translations (all text goes through translation keys).
+- **No hard-coded world constants.** World height, layers, chunk size and similar values are read from world settings, so they can change without a rewrite.
+- **Versioned saves with migrations.** Every saved piece of data carries a format version. When the format changes, a migration step upgrades old saves automatically and loses nothing.
+- **Stable public interfaces between modules.** World, rendering, networking, machines and so on talk through defined interfaces, so one can be rewritten without breaking the others or mods.
+- **Events for everything significant.** Block placed or broken, entity damaged, chunk loaded, item crafted, and so on. Plugins and mods can listen, change or cancel them (this is also how land protection works).
+
+### Element model (clear separation, without Minecraft's walls)
+
+Minecraft splits the world into hard categories (block, block entity, entity), and each is locked to one way of storing, updating and drawing it. That limits mods: a block can't be bigger than one cell or move, an entity can't sit in the grid, and moving builds (Create, Aeronautics) need heavy workarounds.
+
+Here, **what an element is** is kept separate from **where it lives** and **how it's drawn**. Each is its own independent layer.
+
+**1. Definition: what it is.** Every block, item, creature or machine is one data definition built from optional parts (components):
+- shape (one cell, multi-cell, or free-form)
+- behavior (ticks, reacts to power, has an inventory)
+- physics (mass, collision)
+- appearance (which renderer and textures)
+
+A mod adds a new element by combining parts, not by fitting one of three fixed boxes.
+
+**2. Placement: where it lives.** The same element can live in any of these:
+- **terrain grid:** the fixed, axis-aligned world voxels (dirt, stone, ore), drawn smooth
+- **build grid:** every build has its own grid with its own position and **rotation** (see "Gathering and building"). A moving contraption is simply a build grid that isn't anchored. It's identical code, so a machine works the same in a house and on an airship.
+- **free:** loose in the world with its own position (creatures, dropped items, projectiles)
+
+Elements can move between placements: a section of wall drops off and becomes a fallen piece, a ship lands and becomes ground again.
+
+**3. Rendering: how it's drawn.** Chosen by the element's appearance part, not its category:
+- **baked:** merged into its grid's mesh; cheapest, for static blocks
+- **instanced:** drawn on the GPU in bulk and animated on the client, for spinning gears or swaying crops
+- **standalone:** its own model and animations, for creatures and complex machines
+
+**4. Effects: particles, sounds, shaders.** Client-side presentation, triggered by events the server sends ("block broken here", "engine started"). They are never simulated or networked themselves. Mods can register new effects and shaders.
+
+**Networking follows the layers:** grid edits send cell changes, free elements send positions near each player, and animated or instanced parts send only state changes (for example "speed is now 32 rpm").
+
+---
+
+## 3. Core systems
+
+### World and generation
+- Noise-based heightmap plus 3D noise for caves and overhangs
+- Biomes chosen by temperature, moisture and distance from spawn (danger grows outward, as in Valheim)
+- Ores, vegetation, rocks and points of interest (ruins, camps, dungeons)
+- Water, lava and other fluids follow the fluid and gas simulation below
+- **Long view distance (LOD), like the Distant Horizons mod.** Nearby chunks render at full detail. Beyond that, terrain renders in simplified, lower-detail rings out to many kilometers.
+  - Far terrain is generated **on the client from the world seed**, so it costs the server and network nothing.
+  - Areas players have changed get compact low-detail summaries from the server, so big builds also show from far away.
+  - Smooth terrain simplifies well at a distance, which suits the Valheim look of mountains on the horizon.
+  - Built on top of the normal chunk system after Phase 1, with no change to chunk size (16³).
+
+### Vertical layers (numbers are a draft)
+
+Y = 0 is sea level. Blocks are 1 m.
+
+| Layer | Range (draft) | Contents |
+|---|---|---|
+| **Thin air** | about 320 to 640 | Air density falls with height: balloons lift less and propellers push less, so airships get a natural ceiling instead of an invisible wall. It also affects players (see below). |
+| **Air** | surface to about 320 | Normal sky; clouds and weather |
+| **Surface** | top 3–6 blocks of terrain, up to about 200 on mountains | Dirt, sand, gravel, clay, snow, surface minerals |
+| **Stone** | surface down to about −160 | **The largest layer.** Common and mid-tier ores, caves, aquifers |
+| **Deepslate** | about −160 to −256 | Harder to mine, rarer and deeper ores, bigger and more dangerous caves. Blends gradually with stone at the boundary. |
+| **Bedrock** | −256 (a few uneven blocks) | Unbreakable floor |
+
+Empty air costs no memory (empty chunks aren't stored), so the tall sky is free.
+
+**Thin air and players (gentle, not "Tough as Nails")**
+1. **Cold first** (from about 320). Mild effects, such as hunger draining a bit faster and slightly slower movement. Warm clothing, a fire or a heated cabin removes them. It never kills you on its own.
+2. **Then thin breath** (higher, about 450 and up). The underwater air-bubble meter appears, but drains **more slowly than underwater**, and gets faster the higher you go. When it runs out you take damage, as when drowning. Descending refills it.
+- **Later solutions:** breathing gear (tanks), and **sealed, pressurized cabins** on airships. These use the gas simulation: a sealed room filled with air stays breathable.
+
+### Fluids and gases (volume-based, data-driven)
+
+Minecraft's water is "source" based: one source block makes endless flowing blocks, and gases don't exist. Here, both liquids and gases are **real amounts that flow and are conserved**.
+
+**Definitions (data-driven, mod-friendly).** Each fluid or gas is a data definition, for example:
+- density: what floats on what, and whether a gas rises or sinks
+- viscosity: how fast it spreads (lava is slow, water is fast)
+- temperature
+- flammability and toxicity
+- phase changes: water boils to steam, steam condenses to water, lava cools to stone
+- effects on creatures: drowning, burning, suffocation
+
+**Liquids**
+- Each cell stores a liquid type and an amount (for example 0–1000 mB).
+- Liquids fall, spread sideways and level out, conserving volume. You can't copy water from nothing.
+- The surface is drawn smooth at its real height, so a half-full cell looks half full.
+- Flow has direction and speed, which can drive water wheels and push items, boats and players.
+
+**Gases**
+- Each cell holds a small amount of gas (with a cap on gas types per cell to keep memory sane).
+- Gases spread, mix and drift by density: hot air and lift gases rise, heavy toxic gases pool in caves and pits.
+- Pressure builds in sealed rooms, which matters for machines and danger (gas explosions, suffocation in mines).
+- **Airships:** balloons are sealed volumes filled with lift gas or hot air. Lift comes from how much gas is in them and its density, so a leak means you sink.
+- Drawn as volumetric fog, tint or particles, by density.
+
+**Simulation on a public server**
+- Only **active** cells are simulated. Settled water and still air sleep until something disturbs them, so a calm ocean costs nothing.
+- A fixed budget of fluid updates per tick, spread over loaded areas, so one huge flood can't stall the server.
+- Clients get batched cell changes at a lower rate and smooth the surface between updates.
+- Big bodies of water (oceans, deep lakes) behave as reservoirs: draining from them barely lowers them. This keeps oceans stable and cheap.
+
+**Machines and fluids**
+- Pipes, pumps, tanks and valves form an abstract **network** (as in Create). Fluid inside pipes isn't simulated cell by cell; it joins the world simulation only where it enters or leaves the network.
+- Boilers turn water into steam for steam engines; this is a natural mid-tier power source.
+
+**Renewable water (a simple water cycle)**
+- **Springs:** generated in the world (hillsides, caves) and add water slowly, forever. They're a reason to build near one, and they feed rivers and lakes.
+- **Rain:** fills open containers (barrels, cisterns, open tanks) and slowly tops up lakes and rivers toward their natural level. It doesn't add water to every cell, which would be too expensive and would flood everything.
+- **Evaporation:** small leftover puddles slowly dry up, so spilled water doesn't stay forever. Big bodies of water don't evaporate.
+- **Machines (later tiers):** pumps from reservoirs, and condensers that turn steam back into water, so a closed steam loop loses little.
+
+**Floating:** boats and other build grids float through buoyancy from their hull volume against the water level. Hulls are watertight (flooding could come later).
+
+### Base engine systems
+
+The foundations everything else is built on:
+
+| System | Purpose |
+|---|---|
+| **Registries** | Every type of content (blocks, items, fluids, gases, creatures, biomes, sounds…) registered by namespaced ID |
+| **Tags** | Groups of registered things, defined in data and extendable by mods |
+| **Events and hooks** | Announce and allow cancelling game actions, for mods, plugins and internal systems |
+| **Tick scheduler** | Fixed server tick, scheduled updates ("check this block in 10 ticks"), and **random ticks** for slow world changes (crops growing, leaves decaying, ice melting) |
+| **Neighbor updates** | When a cell changes, its neighbors are told, so fluids, supports, machines and signals react |
+| **Lighting** | Sunlight and block light per cell; affects visuals and monster spawning (details open) |
+| **Signals** | Logic and control signals, Minecraft's redstone (levers, buttons, sensors, links) for controlling machines and vehicles (design open) |
+| **Capabilities** | Shared interfaces such as "holds items", "holds fluid", "takes or gives rotation", "takes or gives signal", so any machine from any mod connects to any other |
+| **Inventories and containers** | Item stacks, slots, server-synced container screens |
+| **Recipes and loot tables** | Data-driven, with recipe types per machine |
+| **Pathfinding** | For creatures, across terrain and through build grids (doors, stairs, other angles) |
+| **Persistence** | Region files, versioned data, migrations, autosave, backups |
+| **Networking** | Server-authoritative messages, interest management, compression |
+| **Input** | Rebindable controls, keyboard and mouse first, controller later |
+| **UI framework** | HUD, inventories, machine screens, menus, chat |
+| **Audio** | Data-driven sound events, positional audio, the user's own sounds |
+| **Commands and permissions** | Admin and player commands, operator levels, plugin commands |
+| **Settings and configuration** | Client settings, server config, world settings |
+| **Localization** | All text by translation key |
+| **Debug and profiling** | Debug overlay, logs, performance counters, crash reports |
+
+### Player
+- Third-person and first-person camera. Movement: walk, sprint, sneak, jump, swim, climb. Sprinting drains hunger faster (no stamina bar).
+- **Health is Minecraft-style:** 20 points shown as 10 hearts, a fixed maximum, and armor reduces damage.
+- **Hunger is Minecraft-style:** a hunger bar (10 drumsticks) plus hidden saturation. Health regenerates while the bar is nearly full, sprinting and fighting drain it faster, and an empty bar causes starvation damage.
+- **Buffs on top:** besides filling hunger, some meals **and drinks** give temporary buffs (for example regeneration, resistance, speed, or mining speed). Better cooking gives better buffs. Clean water, tea, juice and others are drinks in this system. There's no thirst meter and no dying of thirst.
+- Inventory, hotbar, equipment slots
+- Experience points (used for later progression, such as enchanting or upgrades, to be designed)
+- **Death:** as in Minecraft, you drop your inventory and lose experience, then respawn. A server option, "keep inventory", turns that off.
+
+### Gathering and building
+- Break blocks with tools; tool tier sets what you can mine
+- Trees are felled as a whole and drop logs
+- **Terrain and builds are separate grids.** The world's terrain grid is fixed and axis-aligned. That's what you mine, and placing dirt or stone back goes into it. Building blocks (planks, logs, machines and so on) go into **build grids**, which can face any direction.
+- **Choosing a build's angle.** The first block of a new build starts a new build grid. Its rotation is set by a placement mode:
+  - **Cardinal:** snaps to N, E, S, W (lines up with the world)
+  - **Eight directions:** the cardinal directions plus the 45° diagonals
+  - **Free:** any angle, in fine steps (for example 5°) or fully free
+  - **Align to existing:** matches a nearby build's grid
+  Every block after that snaps to that build's grid, so building stays as precise as Minecraft whatever the angle.
+- Blocks come in shapes (full, slab, stair, slope, pillar) and rotate within their build grid.
+- **Builds meeting terrain:** build blocks may overlap the smooth terrain, so a house sits naturally on a slope (as in Valheim), with no flattening needed.
+- **Several grids together:** two builds at different angles can touch and visually join (for example a 45° tower on a straight wall), but each is its own grid. Builds facing the same way that touch merge automatically into one grid.
+- **Machines across grids:** shafts and gears connect inside one grid. To connect grids at different angles (or a ship to the ground), use flexible connectors: chains, belts, universal joints. This is part of "more freedom than Create".
+- **Ground connection, not load physics.** Blocks have no weight limits and nothing collapses at random. The one rule: a build grid must be connected to the ground. That means touching or overlapping the terrain, or connected through other builds that do.
+  - When a block is removed, the server checks whether the pieces next to it still reach the ground.
+  - A piece that no longer does detaches **in one piece** and falls as a rigid body, as a contraption would. It lands intact; it does not shatter or scatter.
+  - A ghost outline remains at its original position. Players can lift the fallen piece and snap it back into place.
+  - **Lifting depends on weight.** A player can carry a light piece by hand. Heavier pieces need help: several players, or machines such as a crane, pulley or contraption. This ties directly into the Create and Aeronautics systems.
+  - Contraptions and vehicles are exempt, because they are already separate moving bodies.
+  - **Griefing:** vanilla doesn't protect builds, so anyone can drop anyone's build, as in Minecraft. Protection (land claims and similar) is left to server plugins or mods, so the server needs hooks that let a plugin allow or block a block edit.
+  - Server safety: the connectivity check is bounded (for example, a few thousand blocks). If the limit is reached, the build counts as grounded, so no one can freeze a server with a huge build.
+
+### Crafting, cooking and farming
+- Crafting stations (workbench, forge and so on) with upgrades
+- Cooking: campfire, then cooking stations; meals combine ingredients
+- Farming: tilled soil, seeds, growth stages over time, later automated by machines
+
+### Creatures and combat
+- Passive animals for food and leather
+- Hostile monsters per biome, with stronger ones at night
+- Melee and ranged weapons, shields for blocking. Combat costs hunger, not stamina.
+- Bosses gate each tier, and the final boss is the endgame
+
+### Mechanical power (Create-like)
+- Rotational power network: sources (water wheel, windmill, hand crank, later engines), shafts, gears, gearboxes
+- Speed and stress capacity: each source supplies stress capacity, and each machine consumes some
+- Machines: millstone, saw, press, mixer, fan, drill, deployer, belts, funnels, chutes
+- "More freedom than Create": consider free-length shafts, chains and belts between any two points, and custom gear ratios
+
+### Contraptions and vehicles (Aeronautics-like)
+- A group of blocks attached to a "bearing", "piston" or "assembler" becomes a contraption with its own local grid
+- Mass and center of mass come from block materials
+- Movers: wheels (carts), sails and propellers (boats), balloons and envelopes plus propellers (airships)
+- Players can stand and walk on moving contraptions, which is hard and important in multiplayer
+- Controls: seat plus helm or controller block
+
+### Multi-block machines
+
+Big machines are **built**, not placed as one item (unlike Rust and most survival games). You construct them from parts, and they form into one working machine.
+
+- **Two kinds:**
+  - **Fixed-pattern:** a defined shape, such as a blast furnace made of 3×3×3 firebrick with a controller block.
+  - **Scalable:** the shape is flexible and size matters, such as boilers, tanks, windmill sails or balloons. Bigger means more capacity or power (as with Create's boilers and tanks).
+- **Patterns are data, using tags,** so "any block in `#base:firebricks`" is accepted and mods can add materials or whole new multi-blocks.
+- **Forming:** when the structure is complete and valid, it forms into one machine. Its parts can merge into a single model and gain a shared screen and inventory. Breaking any part unforms it and nothing is lost.
+- **Helpful building:** the controller (or a manual or blueprint) shows a ghost preview of the required shape and highlights missing or wrong parts.
+- **Works in any build grid,** at any angle, and on contraptions, so a forge can run on an airship.
+- **Connects through capabilities:** item, fluid, rotation and signal ports on chosen parts of the structure.
+- **No freezing at chunk borders.** In Aeronautics, ships stop until the chunks ahead load. Here:
+  - **Load ahead along the path:** moving vehicles request chunks in their direction of travel, further ahead the faster they go, at higher priority than idle areas.
+  - **Skip empty sky:** chunks entirely above the highest possible terrain are known to be empty without generating anything, so high-flying ships need almost nothing loaded.
+  - **Fallback collision:** if a chunk isn't ready yet, the server uses the world generator's terrain shape directly (cheap, no full chunk needed) for collision, so the vehicle keeps moving instead of stopping.
+  - **Clients never wait:** the ship keeps moving on screen, and the long-view LOD terrain fills the view until detailed chunks arrive.
+  - **Last resort only:** if a vehicle truly outruns everything (for example, a very fast ship on a weak server), it slows down smoothly rather than freezing.
+
+---
+
+## 4. Progression outline (first pass, to be refined)
+
+| Tier | Biome | Key materials | Unlocks | Gate |
+|---|---|---|---|---|
+| 0 | Meadows | Wood, stone, flint | Hand tools, campfire, basic shelter | none |
+| 1 | Forest and hills | Copper, clay | Workbench, water wheel, shafts, millstone | Boss 1 |
+| 2 | Swamp and lowlands | Iron, rubber or resin | Belts, saws, carts and rail, farming automation | Boss 2 |
+| 3 | Coast and islands | Brass, canvas | Boats, propellers, presses, mixers | Boss 3 |
+| 4 | Mountains | Steel, gas or lift crystal | Balloons, airships, engines | Boss 4 |
+| 5 | Sky or deep lands | Endgame materials | Advanced machines, endgame gear | Final boss |
+
+Every tier follows the same loop: **explore → find new material → build new tools and machines → reach the next area**. Vehicles are both a reward and a requirement (you need a boat for the islands and an airship for the sky).
+
+---
+
+## 5. Development phases
+
+Each phase ends in a **playable build** that you test and give feedback on.
+
+### Phase 0: Setup
+- Godot project, folder structure, version control (git)
+- Debug tools: FPS counter, chunk borders, coordinates, a console
+- **Done when:** the project opens, runs, and is committed.
+
+### Phase 1: World foundation
+- Chunked voxel data, seeded generation, smooth terrain meshing
+- Dedicated (headless) server and client from the first day
+- Chunk streaming around the player, threaded generation
+- Player controller (walk, jump, sprint, camera)
+- Mine and place blocks
+- Two players connect via listen server and see each other's changes
+- **Done when:** two players can walk the same world, dig, and build, with no visible hitches.
+
+### Phase 2: Survival loop
+- Inventory, hotbar, item drops, pickup
+- Tools and tiers, trees, crafting stations and recipes
+- Day/night cycle, health, hunger, food buffs
+- Saving and loading
+- **Done when:** you can start with nothing, build a shelter and survive a day.
+
+### Phase 3: Threats
+- Creature AI (wander, chase, attack, flee), spawning rules
+- Combat, weapons, armor
+- First biome's monsters and Boss 1
+- **Done when:** night is dangerous and Boss 1 is beatable.
+
+### Phase 4: Machines
+- Rotational network, stress system, shafts, gears, water wheel
+- Millstone, saw, belts, funnels
+- **Done when:** you can build a working ore-processing line with friends.
+
+### Phase 5: Contraptions and vehicles
+- Contraption assembly (rotating bearing, then free bodies)
+- Players riding and walking on contraptions in multiplayer
+- Carts, then boats, then airships
+- **Done when:** a group of friends can build an airship together and fly it.
+
+### Phase 6: Content and progression
+- Remaining biomes, materials, bosses, final boss
+- Points of interest and dungeons
+- Balance pass across all tiers
+
+### Long-view LOD (fits anywhere after Phase 1)
+- Client-side far-terrain rings from the seed, then server summaries of changed areas
+- **Done when:** you can see mountains several kilometers away without losing frame rate.
+
+### Phase 7: Polish
+- Art pass, audio (your sounds), UI, settings, menus
+- Dedicated server build, performance work
+- Playtests and an Early Access-ready build
+
+---
+
+## 6. Biggest risks
+
+| Risk | Mitigation |
+|---|---|
+| **Moving contraptions in multiplayer** (sync, players on moving ships) | Prototype early and in isolation. It's the riskiest system, so build a small test during Phase 1–2 to find problems early. |
+| **Fluid and gas simulation cost** (floods, gas leaks on a busy server) | Simulate only active cells, under a fixed per-tick budget. Oceans are reservoirs. Test with a big flood and gas leak early in Phase 2. |
+| **Rotated build grids** (collision, many small grids, players walking between grids) | Same system as contraptions, so the early contraption test covers it too. Merge same-facing grids automatically, to keep their count low. |
+| **Voxel performance** | Written in C#, with meshing and generation on worker threads and memory-friendly data layouts. |
+| **Scope**, since a solo project can go on forever | Every phase is playable. Cut features, not quality. |
+| **Art for a non-blocky look** | Choose a stylized low-poly direction that's achievable solo (Valheim's low-res textures plus good lighting and fog). |
+
+---
+
+## 7. Decisions and open questions
+
+### Decided
+- [x] **Setting:** none. Like Minecraft, the world simply exists, and players bring their own meaning.
+- [x] **Player count:** as many as a server can handle; public servers, like Minecraft.
+- [x] **Death penalty:** drop inventory and lose experience, with a "keep inventory" server option.
+- [x] **Block size:** 1 m; two blocks = player height.
+- [x] **Voxel engine:** our own.
+- [x] **Art direction:** pixel-art textures made by the user.
+- [x] **Structural integrity:** no load physics or random collapse. Builds must be connected to the ground; a disconnected piece falls intact and can be lifted back into its original place (see section 3).
+
+- [x] **Build angles:** builds can face any direction (cardinal, 45°, free). Each build has its own rotated grid, separate from the terrain grid.
+- [x] **Griefing:** vanilla allows it. Protection is for server plugins or mods.
+
+- [x] **Fluids and gases:** volume-based, conserved, data-driven simulation, not source blocks.
+- [x] **Health:** Minecraft-style, 20 points (10 hearts), fixed maximum, with armor.
+- [x] **Hunger:** Minecraft hunger bar with saturation, regeneration and starvation. Meals and drinks can also give buffs.
+- [x] **World shape:** finite and flat underneath (no true sphere), with wrap-ready coordinates and a floating origin from day one.
+- [x] **Vertical layers:** thin air, air, surface, stone (largest), deepslate, bedrock. Heights are a draft in section 3.
+- [x] **Stamina:** none. Hunger is the only limit on sprinting and fighting, as in Minecraft.
+- [x] **Thirst:** no separate meter. Drinks are part of the food buff system.
+- [x] **Renewable water:** springs, rain into containers and lakes, evaporation of puddles, and condensers.
+
+- [x] **Capabilities:** shared interfaces (items, fluid, rotation, signal and so on) so all machines, including modded ones, connect.
+- [x] **Multi-block machines:** big machines are built from parts and form into one machine (fixed-pattern and scalable), data-driven with tags.
+- [x] **Architecture:** modular and tag-driven; the base game is a mod; namespaced IDs; versioned saves with migrations.
+
+### Open
+- [ ] **Lighting:** how dark caves and nights get, colored light, whether monsters spawn only in darkness.
+- [ ] **Signal system name:** needs an iconic name of its own, as "redstone" is. It's called `signal` in code until then; IDs are namespaced, so renaming later is easy.
+- [ ] **Signal complexity:** simple on/off and strength, or something more?
+- [ ] **Round world details (later):** world size, whether east–west wrapping is on, polar ice caps, latitude-based climate, curved-horizon shader.
+- [ ] **Modding and plugins:** "vanilla" implies mods. How much official mod support do we want, and when? (The data-driven content and server edit hooks already point that way.)
+- [ ] **Story:** why is there a final boss? (Later.)
+- [ ] **Name of the game:** the user is choosing; no rush.
