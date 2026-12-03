@@ -26,7 +26,7 @@ Every feature should serve at least one of these:
 | World data | 3D voxel grid, 16×16×16 chunks, streamed around players |
 | Block size | 1 m blocks; the player is about 1.8 m tall (two blocks = player height, as in Minecraft) |
 | Voxel engine | Our own, written from scratch (no `godot_voxel` module), with stock Godot |
-| Terrain look | Smooth meshing (surface nets) on the voxel data, so mining is grid-clean but looks natural |
+| Terrain look | Surface nets on the voxel data, so mining is grid-clean but looks natural. **Shape is per material** (sand fully smooth, grass and dirt soft, stone and deepslate jagged), and **cells a player has dug or placed are always drawn as crisp blocks**, so player work stands out from natural terrain. Confirmed by the user on 2026-12-03. |
 | Build look | Grid-snapped, detailed meshes per block (beveled logs, planks, stone) plus shapes such as slopes and stairs |
 | Art style | Pixel-art textures the user draws themself (for example 16×16 per block), nearest-neighbor filtering, triplanar mapping on smooth terrain, with Valheim-style lighting and fog doing the atmosphere |
 | Networking | Server-authoritative. Clients send inputs; the server owns the world. Single-player runs a local server. |
