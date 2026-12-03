@@ -226,7 +226,8 @@ The foundations everything else is built on:
   - Server safety: the connectivity check is bounded (for example, a few thousand blocks). If the limit is reached, the build counts as grounded, so no one can freeze a server with a huge build.
 
 ### Crafting, cooking and farming
-- Crafting stations (workbench, forge and so on) with upgrades
+- **Crafting uses grids,** the classic way: a small 2×2 grid in the inventory and a 3×3 grid at the workbench. Recipes can be shaped (the arrangement matters) or shapeless. They are data-driven and accept tags (for example "any planks"). The recipes are our own, not copies of Minecraft's.
+- Other crafting stations (forge and so on), with upgrades
 - Cooking: campfire, then cooking stations; meals combine ingredients
 - Farming: tilled soil, seeds, growth stages over time, later automated by machines
 
@@ -377,6 +378,7 @@ Each phase ends in a **playable build** that you test and give feedback on.
 - [x] **Vertical layers:** thin air, air, surface, stone (largest), deepslate, bedrock. Heights are a draft in section 3.
 - [x] **Stamina:** none. Hunger is the only limit on sprinting and fighting, as in Minecraft.
 - [x] **Thirst:** no separate meter. Drinks are part of the food buff system.
+- [x] **Crafting:** grids (2×2 in the inventory, 3×3 at the workbench), shaped and shapeless, data-driven with tags.
 - [x] **Renewable water:** springs, rain into containers and lakes, evaporation of puddles, and condensers.
 
 - [x] **Capabilities:** shared interfaces (items, fluid, rotation, signal and so on) so all machines, including modded ones, connect.
