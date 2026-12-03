@@ -22,7 +22,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
 /// <c>--creative</c> (single-player or host).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --demo-drops --demo-crack --inventory
+/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --demo-drops --demo-crack --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -171,12 +171,27 @@ public partial class Main : Node3D
         {
             _openInventory.Open();
             _openInventory = null;
+            if (_args.ContainsKey("demo-craft") && _net.LocalCreative)
+                FillDemoGrid();
         }
         if (_screenshotPath is null || _player is not { TerrainReady: true } || ++_framesAfterReady < _screenshotWait)
             return;
         GetViewport().GetTexture().GetImage().SavePng(_screenshotPath);
         GD.Print($"Saved screenshot to {_screenshotPath}");
         GetTree().Quit();
+    }
+
+    /// <summary>Debug (creative): lays the workbench recipe into the 2 × 2 grid, planks over logs.</summary>
+    private void FillDemoGrid()
+    {
+        var content = _net.World!.Content;
+        foreach (var (item, row, park) in new[] { (BaseBlocks.OakPlanksId, 0, 0), (BaseBlocks.OakLogId, 1, 1) })
+        {
+            _net.Act(new InventoryAction(InventoryActionKind.TakeCreative, 0, content.ItemId(item)));
+            _net.Act(new InventoryAction(InventoryActionKind.Distribute, Arg: 1,
+                Slots: [Inventory.CraftSlot(0, row), Inventory.CraftSlot(1, row)]));
+            _net.Act(new InventoryAction(InventoryActionKind.Click, park));
+        }
     }
 
     /// <summary>Debug: digs a pit and builds a small wall in front of spawn, to check how player work looks.</summary>

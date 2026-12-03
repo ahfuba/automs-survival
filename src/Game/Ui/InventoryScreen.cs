@@ -1,5 +1,6 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
+using Automs.Core.World;
 using Automs.Game.Net;
 using Automs.Game.Player;
 using Godot;
@@ -7,7 +8,8 @@ using Godot;
 namespace Automs.Game.Ui;
 
 /// <summary>
-/// The inventory screen (E). Mouse handling follows Minecraft's, plus sorting and locked slots.
+/// The inventory screen (E), with a 2 × 2 crafting grid; at a workbench, a 3 × 3 one. Mouse
+/// handling follows Minecraft's, plus sorting and locked slots.
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
@@ -17,6 +19,7 @@ namespace Automs.Game.Ui;
 /// <item>1–9 over a slot: swap with that hotbar slot. Q over a slot: throw one (Ctrl: all).</item>
 /// <item>Alt-click: lock a slot (pickups, sorting and shift-click leave it alone). R: sort.</item>
 /// <item>Click outside the panel: throw what you hold (right: just one).</item>
+/// <item>Click the crafting result to craft one; shift-click to craft as many as possible.</item>
 /// </list>
 /// Every action goes through <see cref="NetSession.Act"/>, so it works the same online.
 /// </remarks>
@@ -26,6 +29,7 @@ public partial class InventoryScreen : Control
     private const float Gap = Hud.SlotGap;
     private const float Pad = 14;
     private const int Columns = Inventory.HotbarSize;
+    private const float WorkbenchRange = 8f; // walk farther than this and the workbench screen closes
 
     private readonly PlayerController _player;
     private readonly NetSession _net;
@@ -37,6 +41,9 @@ public partial class InventoryScreen : Control
     private bool _wasCreative;
     private Vector2 _laidOutFor;
     private int _shownVersion = -1;
+    private int _laidOutCraftSize;
+    private BlockPos? _workbench;
+    private Vector2 _arrow;
 
     public InventoryScreen(PlayerController player, NetSession net, GameContent content)
     {
@@ -56,8 +63,13 @@ public partial class InventoryScreen : Control
         Visible = false;
     }
 
-    public void Open()
+    /// <summary>Opens the inventory, with the 3 × 3 grid if a workbench is given.</summary>
+    public void Open(BlockPos? workbench = null)
     {
+        _workbench = workbench;
+        _net.Act(workbench is { } p
+            ? new InventoryAction(InventoryActionKind.OpenCrafting, 0, 3, [p.X, p.Y, p.Z])
+            : new InventoryAction(InventoryActionKind.OpenCrafting, 0, 2));
         Visible = true;
         _player.InputBlocked = true;
         Input.MouseMode = Input.MouseModeEnum.Visible;
@@ -66,15 +78,15 @@ public partial class InventoryScreen : Control
 
     public void Close()
     {
-        if (!_net.LocalInventory.Cursor.IsEmpty)
-            _net.Act(new InventoryAction(InventoryActionKind.ReturnCursor));
+        _net.Act(new InventoryAction(InventoryActionKind.CloseCrafting));
         _drag = null;
+        _workbench = null;
         Visible = false;
         _player.InputBlocked = false;
         Input.MouseMode = Input.MouseModeEnum.Captured;
     }
 
-    /// <summary>Works out where every cell goes: creative palette (if creative), main grid, then hotbar.</summary>
+    /// <summary>Works out where every cell goes: creative palette (if creative), crafting, main grid, then hotbar.</summary>
     private void Layout()
     {
         _cells.Clear();
@@ -85,9 +97,12 @@ public partial class InventoryScreen : Control
         _wasCreative = creative;
         var palette = creative ? _content.Items.Select(e => e.RuntimeId).ToList() : [];
         var paletteRows = (palette.Count + Columns - 1) / Columns;
+        var craft = _net.LocalInventory.CraftSize;
+        _laidOutCraftSize = craft;
 
         var gridWidth = Columns * S + (Columns - 1) * Gap;
-        var height = Pad + 24 + (paletteRows > 0 ? paletteRows * (S + Gap) + 24 : 0) + 3 * (S + Gap) + 10 + S + Pad;
+        var height = Pad + 24 + (paletteRows > 0 ? paletteRows * (S + Gap) + 24 : 0) + craft * (S + Gap) + 16 +
+                     3 * (S + Gap) + 10 + S + Pad;
         var size = new Vector2(gridWidth + 2 * Pad, height);
         _panel = new Rect2((Size - size) / 2, size);
 
@@ -97,6 +112,16 @@ public partial class InventoryScreen : Control
             _cells.Add((Cell(x0, y, i % Columns, i / Columns), -1, palette[i]));
         if (paletteRows > 0)
             y += paletteRows * (S + Gap) + 24;
+
+        // Crafting: the grid from the third column, then an arrow, then the result beside its middle row.
+        const int gridColumn = 2;
+        for (var row = 0; row < craft; row++)
+        for (var column = 0; column < craft; column++)
+            _cells.Add((Cell(x0, y, gridColumn + column, row), Inventory.CraftSlot(column, row), -1));
+        var middle = (craft - 1) / 2f;
+        _arrow = Cell(x0, y + middle * (S + Gap), gridColumn + craft, 0).GetCenter();
+        _cells.Add((Cell(x0, y + middle * (S + Gap), gridColumn + craft + 1, 0), Inventory.ResultSlot, -1));
+        y += craft * (S + Gap) + 16;
         for (var i = 0; i < Inventory.MainSize; i++)
             _cells.Add((Cell(x0, y, i % Columns, i / Columns), Inventory.HotbarSize + i, -1));
         y += 3 * (S + Gap) + 10;
@@ -144,7 +169,7 @@ public partial class InventoryScreen : Control
                 GetViewport().SetInputAsHandled();
                 break;
             case InputEventMouseMotion motion when _drag is { } drag:
-                if (CellAt(motion.Position) is { Slot: >= 0 } over && !drag.Slots.Contains(over.Slot))
+                if (CellAt(motion.Position) is { Slot: >= 0 } over && over.Slot != Inventory.ResultSlot && !drag.Slots.Contains(over.Slot))
                     drag.Slots.Add(over.Slot);
                 QueueRedraw();
                 break;
@@ -166,7 +191,7 @@ public partial class InventoryScreen : Control
             Act(InventoryActionKind.Sort);
             return;
         }
-        if (CellAt(GetLocalMousePosition()) is not { Slot: >= 0 } hovered)
+        if (CellAt(GetLocalMousePosition()) is not { Slot: >= 0 } hovered || hovered.Slot == Inventory.ResultSlot)
             return;
         if (key.Keycode >= Key.Key1 && key.Keycode <= Key.Key9)
             Act(InventoryActionKind.SwapHotbar, hovered.Slot, (int)(key.Keycode - Key.Key1));
@@ -211,6 +236,12 @@ public partial class InventoryScreen : Control
             Act(InventoryActionKind.TakeCreative, right, paletteItem);
             return;
         }
+        if (slot == Inventory.ResultSlot)
+        {
+            // Craft one onto the cursor, or (shift) as many as fit straight into the inventory.
+            Act(mouse.ShiftPressed ? InventoryActionKind.QuickMove : InventoryActionKind.Click, slot);
+            return;
+        }
         if (mouse.DoubleClick && right == 0)
         {
             Act(InventoryActionKind.CollectAll);
@@ -236,8 +267,13 @@ public partial class InventoryScreen : Control
     {
         if (!Visible)
             return;
-        if (_net.LocalCreative != _wasCreative || GetViewportRect().Size != _laidOutFor)
+        if (_net.LocalCreative != _wasCreative || GetViewportRect().Size != _laidOutFor ||
+            _net.LocalInventory.CraftSize != _laidOutCraftSize)
             Layout();
+        // Walking away from the workbench (or it being broken) closes the screen.
+        if (_workbench is { } bench && (!_net.IsWorkbench(bench) ||
+            _player.GlobalPosition.DistanceTo(new Vector3(bench.X + 0.5f, bench.Y + 0.5f, bench.Z + 0.5f)) > WorkbenchRange))
+            Close();
         if (_net.LocalInventory.Version != _shownVersion)
         {
             _shownVersion = _net.LocalInventory.Version;
@@ -251,7 +287,9 @@ public partial class InventoryScreen : Control
         DrawRect(new Rect2(Vector2.Zero, Size), new Color(0, 0, 0, 0.35f));
         DrawRect(_panel, new Color(0.2f, 0.2f, 0.22f, 0.95f));
         DrawRect(_panel, new Color(0.5f, 0.5f, 0.55f), filled: false, width: 2);
-        SlotPainter.DrawLabel(this, _panel.Position + new Vector2(Pad, Pad + 10), _net.LocalCreative ? "Creative" : "Inventory");
+        var title = _workbench is not null ? "Workbench" : _net.LocalCreative ? "Creative" : "Inventory";
+        SlotPainter.DrawLabel(this, _panel.Position + new Vector2(Pad, Pad + 10), title);
+        SlotPainter.DrawLabel(this, _arrow - new Vector2(10, -8), "→", 26);
 
         DrawRect(_sortButton, new Color(0.3f, 0.3f, 0.34f));
         DrawRect(_sortButton, new Color(0.6f, 0.6f, 0.65f), filled: false);
@@ -268,8 +306,9 @@ public partial class InventoryScreen : Control
                 SlotPainter.DrawIcon(this, rect.GetCenter(), S * 0.3f, paletteItem, _content);
                 continue;
             }
-            SlotPainter.DrawSlot(this, rect, locked: inventory.IsLocked(slot), hovered: hovered);
-            SlotPainter.DrawStack(this, rect, inventory[slot], _content);
+            var locked = slot < Inventory.TotalSlots && inventory.IsLocked(slot);
+            SlotPainter.DrawSlot(this, rect, locked: locked, hovered: hovered, selected: slot == Inventory.ResultSlot);
+            SlotPainter.DrawStack(this, rect, StackIn(slot), _content);
         }
 
         // What the mouse holds, then the name of what it points at.
@@ -277,7 +316,8 @@ public partial class InventoryScreen : Control
             SlotPainter.DrawStack(this, new Rect2(mouse - new Vector2(S, S) / 2, S, S), inventory.Cursor, _content);
         else if (CellAt(mouse) is { } cell)
         {
-            var item = cell.PaletteItem >= 0 ? cell.PaletteItem : inventory[cell.Slot].IsEmpty ? -1 : inventory[cell.Slot].Item;
+            var under = cell.PaletteItem >= 0 ? ItemStack.Empty : StackIn(cell.Slot);
+            var item = cell.PaletteItem >= 0 ? cell.PaletteItem : under.IsEmpty ? -1 : under.Item;
             if (item >= 0)
                 SlotPainter.DrawLabel(this, mouse + new Vector2(16, -8), SlotPainter.DisplayName(item, _content));
         }
@@ -285,4 +325,8 @@ public partial class InventoryScreen : Control
         SlotPainter.DrawLabel(this, new Vector2(_panel.Position.X, _panel.End.Y + 22),
             "Shift-click move · Right click half/one · Drag to split · Double-click gather · Alt-click lock · 1–9 swap · Q throw", 13);
     }
+
+    /// <summary>What a cell shows: the slot's stack, or for the result cell what the grid would craft.</summary>
+    private ItemStack StackIn(int slot) =>
+        slot == Inventory.ResultSlot ? _net.LocalInventory.CraftResult(_content) : _net.LocalInventory[slot];
 }

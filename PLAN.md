@@ -307,7 +307,8 @@ Each phase ends in a **playable build** that you test and give feedback on.
 
 ### Phase 2: Survival loop
 - [x] Inventory, hotbar, item drops, pickup
-- Tools and tiers, trees, crafting stations and recipes
+- [x] Trees, break times, crafting grid (2 × 2 in the inventory, 3 × 3 at a workbench) and first recipes
+- Tools and tiers, more stations and recipes
 - Day/night cycle, health, hunger, food buffs
 - [x] Saving and loading
 - **Done when:** you can start with nothing, build a shelter and survive a day.

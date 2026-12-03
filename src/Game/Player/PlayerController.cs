@@ -81,6 +81,9 @@ public partial class PlayerController : CharacterBody3D
     public int SelectedSlot { get; private set; }
     public VoxelHit? Target { get; private set; }
 
+    /// <summary>Raised when the player right-clicks a workbench (without sneaking).</summary>
+    public event Action<BlockPos>? OpenWorkbench;
+
     /// <summary>True while a screen (the inventory) has the mouse and keyboard.</summary>
     public bool InputBlocked { get; set; }
 
@@ -264,6 +267,14 @@ public partial class PlayerController : CharacterBody3D
         StopBreaking();
         if (!active || _actionCooldown > 0 || !Input.IsMouseButtonPressed(MouseButton.Right))
             return;
+
+        // Using a block comes before placing against it; sneak to place onto a workbench instead.
+        if (!Sneaking && _net.IsWorkbench(Target!.Value.Block))
+        {
+            OpenWorkbench?.Invoke(Target.Value.Block);
+            _actionCooldown = ActionRepeat;
+            return;
+        }
 
         var place = Target!.Value.Adjacent;
         var stack = _net.LocalInventory[SelectedSlot];

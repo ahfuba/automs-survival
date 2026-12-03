@@ -59,7 +59,7 @@ public static class InventoryCodec
     public static List<SlotRecord> ToRecords(Inventory inventory, GameContent content)
     {
         var result = new List<SlotRecord>();
-        for (var i = 0; i < Inventory.Size; i++)
+        for (var i = 0; i < Inventory.TotalSlots; i++) // includes the crafting grid
         {
             var stack = StackRecord.From(inventory[i], content);
             if (stack is not null || inventory.IsLocked(i))
@@ -73,12 +73,14 @@ public static class InventoryCodec
         inventory.Clear();
         foreach (var record in records ?? [])
         {
-            if (!Inventory.IsValidSlot(record.Slot))
+            if ((uint)record.Slot >= Inventory.TotalSlots)
                 continue;
             inventory.Set(record.Slot, record.Stack?.ToStack(content) ?? ItemStack.Empty);
             inventory.SetLocked(record.Slot, record.Locked);
         }
         inventory.SetCursor(cursor?.ToStack(content) ?? ItemStack.Empty);
+        // Whatever was left in a crafting grid comes back into the inventory when loaded.
+        inventory.Apply(new InventoryAction(InventoryActionKind.CloseCrafting), content, false);
     }
 
     /// <summary>
@@ -93,7 +95,8 @@ public static class InventoryCodec
             if (inventory.IsLocked(i))
                 locked |= 1L << i;
         writer.Write(locked);
-        for (var i = 0; i < Inventory.Size; i++)
+        writer.Write((byte)inventory.CraftSize);
+        for (var i = 0; i < Inventory.TotalSlots; i++)
             WriteStack(writer, inventory[i]);
         WriteStack(writer, inventory.Cursor);
         writer.Flush();
@@ -104,10 +107,11 @@ public static class InventoryCodec
     {
         using var reader = new BinaryReader(new MemoryStream(data));
         var locked = reader.ReadInt64();
-        for (var i = 0; i < Inventory.Size; i++)
+        inventory.SetCraftSize(reader.ReadByte());
+        for (var i = 0; i < Inventory.TotalSlots; i++)
         {
             inventory.Set(i, ReadStack(reader, content));
-            inventory.SetLocked(i, (locked & (1L << i)) != 0);
+            inventory.SetLocked(i, i < Inventory.Size && (locked & (1L << i)) != 0);
         }
         inventory.SetCursor(ReadStack(reader, content));
     }

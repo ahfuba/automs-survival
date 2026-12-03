@@ -79,7 +79,7 @@ public partial class DebugOverlay : CanvasLayer
             .Append($"Shaping   {_streamer.Mesher.Shaping:0.0}   ([ and ] to change: 1 = per material, 0 = all cubes)\n")
             .Append("WASD move · Space jump · Ctrl sprint · Shift sneak · F fly (Space/Shift up/down) · F5 third person\n")
             .Append("Left click break · Right click place · Middle click pick block · 1–9 or wheel select · Q throw (Ctrl: stack)\n")
-            .Append("E inventory · F4 creative (single-player/host) · Esc free mouse");
+            .Append("E inventory · Right click workbench to craft (sneak to place on it) · F4 creative (single-player/host) · Esc free mouse");
         _label.Text = _text.ToString();
     }
 }

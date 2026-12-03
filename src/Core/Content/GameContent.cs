@@ -1,4 +1,6 @@
+using Automs.Core.Crafting;
 using Automs.Core.Ids;
+using Automs.Core.Items;
 using Automs.Core.Registries;
 using Automs.Core.Tags;
 
@@ -27,12 +29,14 @@ public sealed class GameContent
         BlockTags = new TagSet<BlockType>(Blocks);
         Items = new Registry<ItemType>(ResourceId.Base("item"));
         ItemTags = new TagSet<ItemType>(Items);
+        Recipes = new Registry<Recipe>(ResourceId.Base("recipe"));
     }
 
     public Registry<BlockType> Blocks { get; }
     public TagSet<BlockType> BlockTags { get; }
     public Registry<ItemType> Items { get; }
     public TagSet<ItemType> ItemTags { get; }
+    public Registry<Recipe> Recipes { get; }
 
     /// <summary>Air is always runtime ID 0, so a zero-filled chunk is empty.</summary>
     public const ushort Air = 0;
@@ -42,6 +46,7 @@ public sealed class GameContent
         var content = new GameContent();
         BaseBlocks.Register(content);
         BaseItems.Register(content);
+        BaseRecipes.Register(content);
         content.Freeze();
         return content;
     }
@@ -50,6 +55,7 @@ public sealed class GameContent
     {
         Blocks.Freeze();
         Items.Freeze();
+        Recipes.Freeze();
         var errors = BlockTags.Bind().Concat(ItemTags.Bind()).ToList();
         if (Blocks.Count > ushort.MaxValue)
             errors.Add("Too many block types.");
@@ -86,6 +92,9 @@ public sealed class GameContent
             if (entry.Value.MaxStack < 1)
                 errors.Add($"Item {entry.Id} has a stack size below 1.");
 
+        foreach (var recipe in Recipes)
+            errors.AddRange(recipe.Value.Resolve(this).Select(e => $"Recipe {recipe.Id}: {e}."));
+
         if (errors.Count > 0)
             throw new InvalidOperationException("Content errors:\n" + string.Join("\n", errors));
     }
@@ -107,6 +116,15 @@ public sealed class GameContent
 
     /// <summary>The block an item places, or -1 if it is not a block item.</summary>
     public int BlockOf(int item) => _itemBlocks[item];
+
+    /// <summary>The first recipe a crafting grid matches, and what it makes. Grid is size × size, row by row.</summary>
+    public (Recipe Recipe, ItemStack Result)? MatchRecipe(ReadOnlySpan<ItemStack> grid, int size)
+    {
+        foreach (var entry in Recipes)
+            if (entry.Value.Matches(grid, size))
+                return (entry.Value, new ItemStack(entry.Value.ResultItem, entry.Value.ResultCount));
+        return null;
+    }
 
     /// <summary>A lookup table from runtime ID to solidity, for tight loops on worker threads.</summary>
     public ReadOnlySpan<bool> SolidTable => _solid;

@@ -29,14 +29,19 @@ public enum InventoryActionKind : byte
     TakeCreative,
     /// <summary>Middle-click a block. Arg: item; Slot: selected hotbar slot.</summary>
     PickBlock,
+    /// <summary>Open a crafting grid. Arg: 2 (inventory) or 3 (workbench; Slots holds its x, y, z for the server to check).</summary>
+    OpenCrafting,
+    /// <summary>Close the screen: the cursor and the crafting grid go back into the inventory (leftovers are thrown).</summary>
+    CloseCrafting,
 }
 
 /// <summary>One inventory action. <see cref="Slots"/> is only used by <see cref="InventoryActionKind.Distribute"/>.</summary>
 public readonly record struct InventoryAction(InventoryActionKind Kind, int Slot = 0, int Arg = 0, int[]? Slots = null);
 
 /// <summary>
-/// A player's inventory: 9 hotbar slots (0–8), 27 main slots (9–35), and the stack held on the
-/// mouse cursor while the inventory screen is open.
+/// A player's inventory: 9 hotbar slots (0–8), 27 main slots (9–35), a crafting grid (36–44,
+/// 3 × 3 row by row, of which the top-left 2 × 2 is used without a workbench), a crafting result
+/// (45, computed, never stored), and the stack held on the mouse cursor.
 /// </summary>
 /// <remarks>
 /// All changes go through <see cref="Apply"/> or <see cref="Insert"/>, which are deterministic,
@@ -47,9 +52,13 @@ public sealed class Inventory
     public const int HotbarSize = 9;
     public const int MainSize = 27;
     public const int Size = HotbarSize + MainSize;
+    public const int CraftStart = Size;
+    public const int CraftCells = 9;
+    public const int ResultSlot = CraftStart + CraftCells;
+    public const int TotalSlots = CraftStart + CraftCells;
 
-    private readonly ItemStack[] _slots = new ItemStack[Size];
-    private readonly bool[] _locked = new bool[Size];
+    private readonly ItemStack[] _slots = new ItemStack[TotalSlots];
+    private readonly bool[] _locked = new bool[TotalSlots];
 
     public ItemStack this[int slot] => _slots[slot];
     public ItemStack Cursor { get; private set; }
@@ -59,11 +68,49 @@ public sealed class Inventory
 
     public bool IsLocked(int slot) => _locked[slot];
 
+    /// <summary>The crafting grid's width and height: 2 in the inventory, 3 at a workbench.</summary>
+    public int CraftSize { get; private set; } = 2;
+
+    /// <summary>A storage slot (hotbar or main).</summary>
     public static bool IsValidSlot(int slot) => (uint)slot < Size;
+
+    /// <summary>A crafting cell within the current grid size.</summary>
+    public bool IsCraftCell(int slot)
+    {
+        var i = slot - CraftStart;
+        return (uint)i < CraftCells && i % 3 < CraftSize && i / 3 < CraftSize;
+    }
+
+    /// <summary>A slot that can be clicked right now (storage or an active crafting cell).</summary>
+    public bool IsUsable(int slot) => IsValidSlot(slot) || IsCraftCell(slot);
+
+    /// <summary>The slot index of crafting cell (x, y).</summary>
+    public static int CraftSlot(int x, int y) => CraftStart + x + y * 3;
+
+    /// <summary>The crafting grid as CraftSize × CraftSize stacks, row by row.</summary>
+    public ItemStack[] CraftGrid()
+    {
+        var grid = new ItemStack[CraftSize * CraftSize];
+        for (var y = 0; y < CraftSize; y++)
+        for (var x = 0; x < CraftSize; x++)
+            grid[x + y * CraftSize] = _slots[CraftSlot(x, y)];
+        return grid;
+    }
+
+    /// <summary>What the crafting grid would make right now, or empty.</summary>
+    public ItemStack CraftResult(GameContent content) =>
+        content.MatchRecipe(CraftGrid(), CraftSize) is { } match ? match.Result : ItemStack.Empty;
 
     public void Set(int slot, ItemStack stack)
     {
         _slots[slot] = stack;
+        Version++;
+    }
+
+    /// <summary>Sets the grid size without moving items (for loading a snapshot).</summary>
+    public void SetCraftSize(int size)
+    {
+        CraftSize = size == 3 ? 3 : 2;
         Version++;
     }
 
@@ -84,14 +131,16 @@ public sealed class Inventory
         Array.Clear(_slots);
         Array.Clear(_locked);
         Cursor = ItemStack.Empty;
+        CraftSize = 2;
         Version++;
     }
 
     public void CopyFrom(Inventory other)
     {
-        Array.Copy(other._slots, _slots, Size);
-        Array.Copy(other._locked, _locked, Size);
+        Array.Copy(other._slots, _slots, TotalSlots);
+        Array.Copy(other._locked, _locked, TotalSlots);
         Cursor = other.Cursor;
+        CraftSize = other.CraftSize;
         Version++;
     }
 
@@ -121,18 +170,22 @@ public sealed class Inventory
     {
         var changed = action.Kind switch
         {
-            InventoryActionKind.Click => IsValidSlot(action.Slot) && Click(action.Slot, action.Arg == 1, content),
-            InventoryActionKind.QuickMove => IsValidSlot(action.Slot) && QuickMove(action.Slot, content),
-            InventoryActionKind.SwapHotbar => IsValidSlot(action.Slot) && (uint)action.Arg < HotbarSize && Swap(action.Slot, action.Arg),
+            InventoryActionKind.Click when action.Slot == ResultSlot => TakeResult(content),
+            InventoryActionKind.Click => IsUsable(action.Slot) && Click(action.Slot, action.Arg == 1, content),
+            InventoryActionKind.QuickMove when action.Slot == ResultSlot => CraftAll(content),
+            InventoryActionKind.QuickMove => IsUsable(action.Slot) && QuickMove(action.Slot, content),
+            InventoryActionKind.SwapHotbar => IsUsable(action.Slot) && (uint)action.Arg < HotbarSize && Swap(action.Slot, action.Arg),
             InventoryActionKind.CollectAll => CollectAll(content),
             InventoryActionKind.Distribute => Distribute(action.Slots ?? [], action.Arg == 1, content),
-            InventoryActionKind.Drop => IsValidSlot(action.Slot) && DropFrom(action.Slot, action.Arg == 1, drops),
+            InventoryActionKind.Drop => IsUsable(action.Slot) && DropFrom(action.Slot, action.Arg == 1, drops),
             InventoryActionKind.DropCursor => DropCursor(action.Arg == 1, drops),
             InventoryActionKind.ReturnCursor => ReturnCursor(content, drops),
             InventoryActionKind.Sort => Sort(content),
-            InventoryActionKind.ToggleLock => IsValidSlot(action.Slot) && ToggleLock(action.Slot),
+            InventoryActionKind.ToggleLock => ToggleLock(action.Slot),
             InventoryActionKind.TakeCreative => creative && content.IsItem(action.Arg) && TakeCreative(action.Arg, action.Slot == 1, content),
             InventoryActionKind.PickBlock => (uint)action.Slot < HotbarSize && content.IsItem(action.Arg) && PickBlock(action.Arg, action.Slot, creative, content),
+            InventoryActionKind.OpenCrafting => action.Arg is 2 or 3 && OpenCrafting(action.Arg, content, drops),
+            InventoryActionKind.CloseCrafting => CloseCrafting(content, drops),
             _ => false,
         };
         if (changed)
@@ -191,9 +244,9 @@ public sealed class Inventory
         var s = _slots[slot];
         if (s.IsEmpty || _locked[slot])
             return false;
-        var rest = slot < HotbarSize
-            ? MoveInto(s, HotbarSize, Size, content)
-            : MoveInto(s, 0, HotbarSize, content);
+        var rest = slot < HotbarSize ? MoveInto(s, HotbarSize, Size, content)
+            : slot < Size ? MoveInto(s, 0, HotbarSize, content)
+            : MoveInto(MoveInto(s, HotbarSize, Size, content), 0, HotbarSize, content); // crafting grid: main first
         if (rest.Count == s.Count)
             return false;
         _slots[slot] = rest;
@@ -239,7 +292,7 @@ public sealed class Inventory
             return false;
         var max = cursor.MaxStack(content);
         var targets = slots.Distinct()
-            .Where(i => IsValidSlot(i) && (_slots[i].IsEmpty || (_slots[i].CanStackWith(cursor) && _slots[i].Count < max)))
+            .Where(i => IsUsable(i) && (_slots[i].IsEmpty || (_slots[i].CanStackWith(cursor) && _slots[i].Count < max)))
             .ToList();
         if (targets.Count == 0)
             return false;
@@ -330,6 +383,8 @@ public sealed class Inventory
 
     private bool ToggleLock(int slot)
     {
+        if (!IsValidSlot(slot))
+            return false;
         _locked[slot] = !_locked[slot];
         return true;
     }
@@ -362,6 +417,97 @@ public sealed class Inventory
             return false;
         _slots[selected] = new ItemStack(item, content.Item(item).MaxStack);
         return true;
+    }
+
+    // ── Crafting ────────────────────────────────────────────────────────────
+
+    /// <summary>Clicking the result: crafts once onto the cursor (or onto a matching stack already there).</summary>
+    private bool TakeResult(GameContent content)
+    {
+        var result = CraftResult(content);
+        if (result.IsEmpty)
+            return false;
+        var cursor = Cursor;
+        if (!cursor.IsEmpty && (!cursor.CanStackWith(result) || cursor.Count + result.Count > cursor.MaxStack(content)))
+            return false;
+        Cursor = cursor.IsEmpty ? result : cursor.WithCount(cursor.Count + result.Count);
+        UseIngredients();
+        return true;
+    }
+
+    /// <summary>Shift-clicking the result: crafts as many as the ingredients and free space allow.</summary>
+    private bool CraftAll(GameContent content)
+    {
+        var crafted = false;
+        for (var i = 0; i < 64 * CraftCells; i++)
+        {
+            var result = CraftResult(content);
+            if (result.IsEmpty || !CanFit(result, content))
+                break;
+            MoveInto(MoveInto(result, HotbarSize, Size, content), 0, HotbarSize, content);
+            UseIngredients();
+            crafted = true;
+        }
+        return crafted;
+    }
+
+    private void UseIngredients()
+    {
+        for (var y = 0; y < CraftSize; y++)
+        for (var x = 0; x < CraftSize; x++)
+        {
+            var slot = CraftSlot(x, y);
+            if (!_slots[slot].IsEmpty)
+                _slots[slot] = _slots[slot].WithCount(_slots[slot].Count - 1);
+        }
+    }
+
+    /// <summary>Whether a whole stack fits in storage (unlocked slots).</summary>
+    private bool CanFit(ItemStack stack, GameContent content)
+    {
+        var max = stack.MaxStack(content);
+        var room = 0;
+        for (var i = 0; i < Size && room < stack.Count; i++)
+        {
+            if (_locked[i])
+                continue;
+            if (_slots[i].IsEmpty)
+                room += max;
+            else if (_slots[i].CanStackWith(stack))
+                room += Math.Max(0, max - _slots[i].Count);
+        }
+        return room >= stack.Count;
+    }
+
+    private bool OpenCrafting(int size, GameContent content, List<ItemStack>? drops)
+    {
+        var changed = ReturnGrid(content, drops) | size != CraftSize;
+        CraftSize = size;
+        return changed;
+    }
+
+    private bool CloseCrafting(GameContent content, List<ItemStack>? drops)
+    {
+        var changed = ReturnCursor(content, drops) | ReturnGrid(content, drops) | CraftSize != 2;
+        CraftSize = 2;
+        return changed;
+    }
+
+    /// <summary>Puts everything in the crafting grid back into storage; what doesn't fit is thrown.</summary>
+    private bool ReturnGrid(GameContent content, List<ItemStack>? drops)
+    {
+        var changed = false;
+        for (var slot = CraftStart; slot < CraftStart + CraftCells; slot++)
+        {
+            if (_slots[slot].IsEmpty)
+                continue;
+            var rest = MoveInto(_slots[slot], 0, Size, content);
+            if (!rest.IsEmpty)
+                drops?.Add(rest);
+            _slots[slot] = ItemStack.Empty;
+            changed = true;
+        }
+        return changed;
     }
 
     // ── Helpers ─────────────────────────────────────────────────────────────

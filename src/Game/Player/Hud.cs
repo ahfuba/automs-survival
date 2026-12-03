@@ -59,6 +59,7 @@ public partial class Hud : CanvasLayer
 
         var screen = new InventoryScreen(_player, _net, _content) { Name = "Inventory" };
         AddChild(screen);
+        _player.OpenWorkbench += pos => screen.Open(pos);
     }
 
     public override void _Process(double delta) => _status.Visible = !_player.TerrainReady;

@@ -17,12 +17,19 @@ public static class BaseBlocks
     public static readonly ResourceId OakLeavesId = ResourceId.Base("oak_leaves");
     public static readonly ResourceId PineLogId = ResourceId.Base("pine_log");
     public static readonly ResourceId PineLeavesId = ResourceId.Base("pine_leaves");
+    public static readonly ResourceId OakPlanksId = ResourceId.Base("oak_planks");
+    public static readonly ResourceId PinePlanksId = ResourceId.Base("pine_planks");
+    public static readonly ResourceId WorkbenchId = ResourceId.Base("workbench");
 
     public static readonly TagKey MineableShovel = TagKey.Parse("#base:mineable/shovel");
     public static readonly TagKey MineablePickaxe = TagKey.Parse("#base:mineable/pickaxe");
     public static readonly TagKey MineableAxe = TagKey.Parse("#base:mineable/axe");
     public static readonly TagKey Logs = TagKey.Parse("#base:logs");
     public static readonly TagKey Leaves = TagKey.Parse("#base:leaves");
+    public static readonly TagKey Planks = TagKey.Parse("#base:planks");
+
+    /// <summary>Blocks that open the 3×3 crafting grid when used.</summary>
+    public static readonly TagKey Workbenches = TagKey.Parse("#base:workbenches");
 
     public static void Register(GameContent content)
     {
@@ -38,6 +45,10 @@ public static class BaseBlocks
         blocks.Register(OakLeavesId, new BlockType { Hardness = 0.2f, Smoothness = 1f, Jaggedness = 0.6f, DropsItem = false, Color = (0.22f, 0.42f, 0.14f) });
         blocks.Register(PineLogId, new BlockType { Hardness = 2f, Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.28f, 0.20f, 0.14f) });
         blocks.Register(PineLeavesId, new BlockType { Hardness = 0.2f, Smoothness = 0.8f, Jaggedness = 0.7f, DropsItem = false, Color = (0.12f, 0.29f, 0.17f) });
+        // Crafted building blocks. Placed blocks are always drawn crisp, so their smoothness doesn't matter.
+        blocks.Register(OakPlanksId, new BlockType { Hardness = 2f, Smoothness = 0f, Color = (0.62f, 0.47f, 0.29f) });
+        blocks.Register(PinePlanksId, new BlockType { Hardness = 2f, Smoothness = 0f, Color = (0.50f, 0.36f, 0.22f) });
+        blocks.Register(WorkbenchId, new BlockType { Hardness = 2.5f, Smoothness = 0f, Color = (0.55f, 0.38f, 0.22f) });
         blocks.Register(BedrockId, new BlockType { Hardness = -1f, Smoothness = 0.15f, Jaggedness = 0.9f, Color = (0.10f, 0.10f, 0.11f) });
 
         content.BlockTags.Define(MineableShovel, [
@@ -45,7 +56,9 @@ public static class BaseBlocks
         ]);
         content.BlockTags.Define(Logs, [TagEntry.Parse("base:oak_log"), TagEntry.Parse("base:pine_log")]);
         content.BlockTags.Define(Leaves, [TagEntry.Parse("base:oak_leaves"), TagEntry.Parse("base:pine_leaves")]);
-        content.BlockTags.Define(MineableAxe, [TagEntry.Parse("#base:logs")]);
+        content.BlockTags.Define(Planks, [TagEntry.Parse("base:oak_planks"), TagEntry.Parse("base:pine_planks")]);
+        content.BlockTags.Define(Workbenches, [TagEntry.Parse("base:workbench")]);
+        content.BlockTags.Define(MineableAxe, [TagEntry.Parse("#base:logs"), TagEntry.Parse("#base:planks"), TagEntry.Parse("base:workbench")]);
         content.BlockTags.Define(MineablePickaxe, [
             TagEntry.Parse("base:stone"), TagEntry.Parse("base:deepslate"),
         ]);

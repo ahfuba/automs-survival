@@ -28,7 +28,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 5;
+    public const int ProtocolVersion = 6;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -480,6 +480,9 @@ public partial class NetSession : Node
 
         /// <summary>The block they are breaking and when they started (server clock, seconds).</summary>
         public BlockPos? BreakingPos { get; set; }
+
+        /// <summary>The workbench whose 3×3 grid they have open, if any.</summary>
+        public BlockPos? WorkbenchPos { get; set; }
         public double BreakingSince { get; set; }
 
         /// <summary>The last inventory action of theirs that was applied, echoed in snapshots.</summary>
@@ -561,6 +564,7 @@ public partial class NetSession : Node
     {
         if (!_players.Remove(id, out var player))
             return;
+        HandleActionFor(player, new InventoryAction(InventoryActionKind.CloseCrafting)); // nothing left in a grid
         RecordPlayer(player);
         GD.Print($"{player.Name} left.");
         Rpc(MethodName.PlayerLeft, id);
@@ -730,11 +734,35 @@ public partial class NetSession : Node
     {
         if (!_players.TryGetValue(id, out var player))
             return;
+        // The 3×3 grid needs a workbench within reach, both when opening and when crafting.
+        if (action.Kind == InventoryActionKind.OpenCrafting && action.Arg == 3)
+        {
+            if (action.Slots is [var x, var y, var z] && IsWorkbenchFor(player, new BlockPos(x, y, z)))
+                player.WorkbenchPos = new BlockPos(x, y, z);
+            else
+                action = action with { Arg = 2 };
+        }
+        else if (player.Inventory.CraftSize == 3 && action.Slot == Inventory.ResultSlot &&
+                 (player.WorkbenchPos is not { } bench || !IsWorkbenchFor(player, bench)))
+            action = new InventoryAction(InventoryActionKind.CloseCrafting);
+
+        HandleActionFor(player, action);
+    }
+
+    private void HandleActionFor(ServerPlayer player, InventoryAction action)
+    {
         var drops = new List<ItemStack>();
         player.Inventory.Apply(action, _content, player.Creative, drops);
         foreach (var stack in drops)
             Items.Throw(player.Feet, player.Yaw, player.Pitch, stack);
     }
+
+    /// <summary>Whether a block is a workbench the player can reach.</summary>
+    private bool IsWorkbenchFor(ServerPlayer player, BlockPos pos) =>
+        World is not null && CanReach(player, pos) && IsWorkbench(pos);
+
+    public bool IsWorkbench(BlockPos pos) =>
+        World is not null && _content.BlockTags.Contains(BaseBlocks.Workbenches, _content.Blocks.Get(World.GetBlock(pos)));
 
     /// <summary>Gives a player as much of a stack as fits. Returns how many they took.</summary>
     private int GiveItem(long id, ItemStack stack)
