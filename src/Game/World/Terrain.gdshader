@@ -9,10 +9,8 @@ uniform sampler2DArray block_textures : source_color, filter_nearest_mipmap_anis
 // mirror only), plus 4 for self blending.
 uniform sampler2D block_info : filter_nearest;
 uniform float texture_size = 16.0;
-// How ragged blend edges are (0 = straight).
+// How ragged blend edges are (0 = straight), for both self and global blending.
 uniform float edge_noise = 0.55;
-// How far (in blocks) a self-blending texture reaches into its same-material neighbor.
-uniform float self_blend_reach = 0.3;
 
 varying vec3 world_pos;
 varying vec3 world_normal;
@@ -44,6 +42,12 @@ float pixel_noise(vec2 pixel) {
 	float smooth_part = mix(mix(hash(i), hash(i + vec2(1.0, 0.0)), f.x),
 		mix(hash(i + vec2(0.0, 1.0)), hash(i + vec2(1.0, 1.0)), f.x), f.y);
 	return smooth_part * 0.75 + hash(pixel + 17.0) * 0.25;
+}
+
+// The one ragged-edge rule both kinds of blending use: how far (in blocks, ±edge_noise/2) the
+// edge is pushed at this texture pixel.
+float rough(vec2 pixel, float seed) {
+	return (pixel_noise(pixel + seed) - 0.5) * edge_noise;
 }
 
 // Layer for a block in a projection (0 top, 1 side, 2 bottom), or −1.
@@ -90,8 +94,7 @@ void fragment() {
 		float w = mix(mix(corners.x, corners.y, q.x), mix(corners.w, corners.z, q.x), q.y);
 		float reach = texelFetch(block_info, ivec2(int(face.y), 0), 0).a;
 		float axis_seed = float(projection) * 911.0 + (a.x > a.z ? 0.0 : 433.0);
-		float rough = (pixel_noise(pixel + axis_seed) - 0.5) * edge_noise;
-		if (w > 0.02 && w + rough > 1.0 - reach)
+		if (w > 0.02 && w + rough(pixel, axis_seed) > 1.0 - reach)
 			material = face.y;
 	}
 
@@ -102,12 +105,11 @@ void fragment() {
 		int flags = int(round(texelFetch(block_info, ivec2(int(material), 1), 0).a * 255.0));
 		int orientation = flags & 3;
 		vec2 tile = floor(uv);
-		// Self blending: near a tile edge, take the neighbor's copy of the texture instead, along a
-		// ragged pixel edge, so same-material blocks interlock rather than meet at a straight seam.
+		// Self blending: the same ragged pixel edge as global blending, between this block's copy
+		// of the texture and its same-material neighbor's, instead of a straight seam.
 		if ((flags & 4) != 0 && face.w < 0.5) {
 			float seed = float(projection) * 211.0 + (a.x > a.z ? 0.0 : 517.0);
-			vec2 shift = vec2(pixel_noise(pixel + seed), pixel_noise(pixel + seed + 1013.0)) - 0.5;
-			tile = floor(uv + shift * 2.0 * self_blend_reach);
+			tile = floor(uv + vec2(rough(pixel, seed), rough(pixel, seed + 1013.0)));
 		}
 		vec2 local = uv - tile; // may poke past 0–1 into the neighbor; textures repeat
 		if (orientation > 0) {
