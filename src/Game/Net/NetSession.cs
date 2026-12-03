@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Automs.Core.Content;
+using Automs.Core.Saving;
 using Automs.Core.World;
 using Automs.Core.World.Generation;
 using Automs.Game.Player;
@@ -7,21 +9,22 @@ using Godot;
 namespace Automs.Game.Net;
 
 /// <summary>
-/// The connection between players and the world. The server is in charge: it owns the world,
-/// checks every edit, and tells everyone what happened. Single-player is a server with nobody
-/// else connected, so every feature goes through the same path online and offline.
+/// The connection between players and the world. The server is in charge: it owns the world
+/// and its save, checks every edit, and tells everyone what happened. Single-player is a server
+/// with nobody else connected, so every feature goes through the same path online and offline.
 /// </summary>
 /// <remarks>
-/// <para>World sync: terrain comes from the seed, so the server sends only the seed and the list
-/// of player edits, never whole chunks.</para>
+/// <para>World sync: terrain comes from the seed, so a joining player gets the world settings
+/// plus every chunk players have changed, never untouched terrain.</para>
 /// <para>Movement is trusted from clients for now (position, view). Server-side movement checks
 /// come later; edits are already validated.</para>
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 1;
+    public const int ProtocolVersion = 2;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
+    private const double AutosaveInterval = 60;
     private const float EditReachSlack = 3f;
 
     public enum Role { Offline, Host, DedicatedServer, Client, Bot }
@@ -30,11 +33,12 @@ public partial class NetSession : Node
     private readonly Dictionary<long, ServerPlayer> _players = [];   // server side
     private readonly Dictionary<long, PlayerAvatar> _avatars = [];   // what this machine draws
     private readonly Dictionary<long, string> _names = [];          // client side
-    private readonly Dictionary<BlockPos, ushort> _edits = [];       // server side: every player edit
 
-    private long _seed;
+    private WorldSave? _save;
     private string _localName = "Player";
     private double _sinceStateSend;
+    private double _sinceSave;
+    private double _lastSaveAge = double.NaN;
     private double _botTime;
     private bool _botEdited;
 
@@ -48,13 +52,29 @@ public partial class NetSession : Node
     public long LocalId => Multiplayer.GetUniqueId();
     public int PlayerCount => IsAuthority ? _players.Count : _names.Count + 1;
 
+    /// <summary>Folder of the world save (servers only). Null runs without saving.</summary>
+    public string? SaveDirectory { get; set; }
+
+    /// <summary>Where the local player starts: feet position, yaw and pitch in radians.</summary>
+    public (Vector3 Feet, float Yaw, float Pitch) LocalSpawn { get; private set; }
+
     /// <summary>The player this machine controls, if any. Its state is sent to the server.</summary>
     public PlayerController? LocalPlayer { get; set; }
 
-    /// <summary>Where remote players' avatars are added.</summary>
-    public Node3D? AvatarParent { get; set; }
+    /// <summary>Where remote players' avatars are added. Setting it shows everyone already known.</summary>
+    public Node3D? AvatarParent
+    {
+        get => _avatarParent;
+        set
+        {
+            _avatarParent = value;
+            foreach (var (id, name) in _names)
+                SpawnAvatar(id, name);
+        }
+    }
+    private Node3D? _avatarParent;
 
-    /// <summary>Raised once the world exists: at once on a server, after the welcome on a client.</summary>
+    /// <summary>Raised once the world is ready to play: at once on a server, after joining on a client.</summary>
     public event Action<VoxelWorld>? WorldReady;
 
     /// <summary>Human-readable connection status changes ("Connecting…", "Disconnected").</summary>
@@ -65,9 +85,7 @@ public partial class NetSession : Node
     public void StartOffline(long seed, string name)
     {
         Mode = Role.Offline;
-        _localName = name;
-        CreateServerWorld(seed);
-        AddPlayer(1, name);
+        StartServerWorld(seed, name);
     }
 
     public Error StartHost(long seed, int port, string name)
@@ -78,11 +96,9 @@ public partial class NetSession : Node
             return error;
         Multiplayer.MultiplayerPeer = peer;
         Mode = Role.Host;
-        _localName = name;
         HookServerEvents();
-        CreateServerWorld(seed);
-        AddPlayer(1, name);
-        GD.Print($"Hosting on port {port} (seed {seed}).");
+        StartServerWorld(seed, name);
+        GD.Print($"Hosting on port {port}.");
         return Error.Ok;
     }
 
@@ -95,8 +111,8 @@ public partial class NetSession : Node
         Multiplayer.MultiplayerPeer = peer;
         Mode = Role.DedicatedServer;
         HookServerEvents();
-        CreateServerWorld(seed);
-        GD.Print($"Dedicated server listening on port {port} (seed {seed}).");
+        StartServerWorld(seed, localName: null);
+        GD.Print($"Dedicated server listening on port {port}.");
         return Error.Ok;
     }
 
@@ -132,18 +148,77 @@ public partial class NetSession : Node
         Multiplayer.PeerDisconnected += RemovePlayer;
     }
 
-    private void CreateServerWorld(long seed)
+    /// <summary>Opens (or creates) the save, builds the world, adds the local player, then announces the world.</summary>
+    private void StartServerWorld(long seed, string? localName)
     {
-        _seed = seed;
-        World = CreateWorld(_content, seed);
-        World.BlockChanged += (pos, _, id) => _edits[pos] = id;
+        var settings = new WorldSettings { Seed = seed };
+        if (SaveDirectory is not null)
+        {
+            _save = WorldSave.OpenOrCreate(SaveDirectory, settings, _content);
+            settings = _save.Settings;
+            GD.Print($"{(_save.IsNew ? "Created" : "Loaded")} world at {SaveDirectory} (seed {settings.Seed}).");
+        }
+        World = CreateWorld(_content, settings, _save?.Chunks);
+
+        if (localName is not null)
+        {
+            _localName = localName;
+            LocalSpawn = SpawnFor(localName);
+            AddPlayer(1, localName);
+        }
         WorldReady?.Invoke(World);
     }
 
-    public static VoxelWorld CreateWorld(GameContent content, long seed)
+    public static VoxelWorld CreateWorld(GameContent content, WorldSettings settings, IChunkStore? store = null) =>
+        new(new WorldTopology(settings), content, new TerrainGenerator(settings, content), store);
+
+    private (Vector3 Feet, float Yaw, float Pitch) SpawnFor(string name)
     {
-        var settings = new WorldSettings { Seed = seed };
-        return new VoxelWorld(new WorldTopology(settings), content, new TerrainGenerator(settings, content));
+        if (_save?.FindPlayer(name) is { } record)
+            return (new Vector3((float)record.X, (float)record.Y, (float)record.Z), record.Yaw, record.Pitch);
+        var surface = World!.Generator.SurfaceHeight(0, 0);
+        return (new Vector3(0.5f, surface + 1.05f, 0.5f), 0, 0);
+    }
+
+    // ── Saving ──────────────────────────────────────────────────────────────
+
+    /// <summary>Writes the world and all player positions. Servers only.</summary>
+    public void SaveNow()
+    {
+        if (_save is null || World is null)
+            return;
+        foreach (var player in _players.Values)
+            RecordPlayer(player);
+        var count = _save.Save(World);
+        _sinceSave = 0;
+        _lastSaveAge = 0;
+        GD.Print($"Saved world ({count} chunk{(count == 1 ? "" : "s")} written).");
+
+        // A dedicated server has no chunk streamer: drop everything that is safely on disk.
+        if (Mode == Role.DedicatedServer)
+            foreach (var pos in World.LoadedPositions)
+                World.TryUnload(pos);
+    }
+
+    private void RecordPlayer(ServerPlayer player)
+    {
+        if (_save is null || !player.HasState)
+            return;
+        _save.SetPlayer(new PlayerRecord
+        {
+            Name = player.Name,
+            X = player.Feet.X,
+            Y = player.Feet.Y,
+            Z = player.Feet.Z,
+            Yaw = player.Yaw,
+            Pitch = player.Pitch,
+        });
+    }
+
+    public override void _ExitTree()
+    {
+        if (IsAuthority)
+            SaveNow();
     }
 
     // ── What the local player does ──────────────────────────────────────────
@@ -159,6 +234,14 @@ public partial class NetSession : Node
 
     public override void _Process(double delta)
     {
+        if (_save is not null)
+        {
+            _lastSaveAge += delta;
+            _sinceSave += delta;
+            if (_sinceSave >= AutosaveInterval)
+                SaveNow();
+        }
+
         _sinceStateSend += delta;
         if (_sinceStateSend < StateInterval)
             return;
@@ -218,42 +301,51 @@ public partial class NetSession : Node
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void Hello(string name, int protocol)
     {
-        if (!IsAuthority)
+        if (!IsAuthority || World is null)
             return;
         var peer = Multiplayer.GetRemoteSenderId();
+        var enet = (ENetMultiplayerPeer)Multiplayer.MultiplayerPeer;
         if (protocol != ProtocolVersion)
         {
             GD.Print($"Peer {peer} uses protocol {protocol}, expected {ProtocolVersion}; disconnecting.");
-            ((ENetMultiplayerPeer)Multiplayer.MultiplayerPeer).DisconnectPeer(peer);
+            enet.DisconnectPeer(peer);
             return;
         }
 
-        name = string.IsNullOrWhiteSpace(name) ? $"Player{peer}" : name.Trim()[..Math.Min(name.Trim().Length, 24)];
-        var blockNames = _content.Blocks.Select(e => e.Id.ToString()).ToArray();
-        RpcId(peer, MethodName.Welcome, _seed, blockNames);
-
-        // Every edit so far, in batches of (x, y, z, id).
-        const int batch = 4096;
-        var all = _edits.ToArray();
-        for (var start = 0; start < all.Length; start += batch)
+        name = name.Trim();
+        if (name.Length == 0)
+            name = $"Player{peer}";
+        name = name[..Math.Min(name.Length, 24)];
+        if (_players.Values.Any(p => string.Equals(p.Name, name, StringComparison.OrdinalIgnoreCase)))
         {
-            var count = Math.Min(batch, all.Length - start);
-            var data = new int[count * 4];
-            for (var i = 0; i < count; i++)
-            {
-                var (pos, id) = all[start + i];
-                data[i * 4] = pos.X;
-                data[i * 4 + 1] = pos.Y;
-                data[i * 4 + 2] = pos.Z;
-                data[i * 4 + 3] = id;
-            }
-            RpcId(peer, MethodName.EditBatch, data);
+            GD.Print($"Peer {peer} tried to join as {name}, who is already playing; disconnecting.");
+            RpcId(peer, MethodName.Refused, $"Someone named {name} is already playing. Pick another name.");
+            enet.DisconnectPeer(peer);
+            return;
         }
+
+        var spawn = SpawnFor(name);
+        var settings = JsonSerializer.Serialize(World.Topology.Settings);
+        var blockNames = _content.Blocks.Select(e => e.Id.ToString()).ToArray();
+        RpcId(peer, MethodName.Welcome, settings, blockNames, spawn.Feet, spawn.Yaw, spawn.Pitch);
+
+        // Every chunk players have changed, from memory and from the save.
+        var sent = new HashSet<ChunkPos>();
+        foreach (var chunk in World.ModifiedChunks())
+            if (sent.Add(chunk.Pos))
+                SendChunk(peer, chunk);
+        foreach (var pos in _save?.Chunks.AllSavedChunks() ?? [])
+            if (sent.Add(pos))
+                SendChunk(peer, World.GetOrGenerate(pos));
 
         foreach (var other in _players.Values)
             RpcId(peer, MethodName.PlayerJoined, other.Id, other.Name);
+        RpcId(peer, MethodName.JoinComplete);
         AddPlayer(peer, name);
     }
+
+    private void SendChunk(long peer, Chunk chunk) =>
+        RpcId(peer, MethodName.ChunkData, chunk.Pos.X, chunk.Pos.Y, chunk.Pos.Z, ChunkCodec.Encode(chunk, _content));
 
     private void AddPlayer(long id, string name)
     {
@@ -269,6 +361,7 @@ public partial class NetSession : Node
     {
         if (!_players.Remove(id, out var player))
             return;
+        RecordPlayer(player);
         GD.Print($"{player.Name} left.");
         Rpc(MethodName.PlayerLeft, id);
         DespawnAvatar(id);
@@ -367,7 +460,7 @@ public partial class NetSession : Node
     // ── Client side ─────────────────────────────────────────────────────────
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void Welcome(long seed, string[] blockNames)
+    private void Welcome(string settingsJson, string[] blockNames, Vector3 spawnFeet, float spawnYaw, float spawnPitch)
     {
         var ours = _content.Blocks.Select(e => e.Id.ToString()).ToArray();
         if (!ours.SequenceEqual(blockNames))
@@ -376,19 +469,33 @@ public partial class NetSession : Node
             Multiplayer.MultiplayerPeer.Close();
             return;
         }
-        World = CreateWorld(_content, seed);
+        var settings = JsonSerializer.Deserialize<WorldSettings>(settingsJson)
+            ?? throw new InvalidDataException("Server sent no world settings.");
+        World = CreateWorld(_content, settings);
+        LocalSpawn = (spawnFeet, spawnYaw, spawnPitch);
+        StatusChanged?.Invoke("Receiving world…");
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ChunkData(int x, int y, int z, byte[] data)
+    {
+        if (World is null)
+            return;
+        var pos = new ChunkPos(x, y, z);
+        World.Install(ChunkCodec.Decode(data, pos, World.ChunkSize, _content, out _));
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void JoinComplete()
+    {
+        if (World is null)
+            return;
         StatusChanged?.Invoke("");
         WorldReady?.Invoke(World);
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void EditBatch(int[] data)
-    {
-        if (World is null)
-            return;
-        for (var i = 0; i + 3 < data.Length; i += 4)
-            World.SetBlock(new BlockPos(data[i], data[i + 1], data[i + 2]), (ushort)data[i + 3]);
-    }
+    private void Refused(string reason) => StatusChanged?.Invoke(reason);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void BlockChanged(int x, int y, int z, int id) => World?.SetBlock(new BlockPos(x, y, z), (ushort)id);
@@ -423,8 +530,10 @@ public partial class NetSession : Node
 
     private void SpawnAvatar(long id, string name)
     {
-        if (AvatarParent is null || _avatars.ContainsKey(id))
+        if (AvatarParent is null)
             return;
+        if (_avatars.Remove(id, out var existing))
+            existing.QueueFree();
         var avatar = new PlayerAvatar(name, PlayerAvatar.ColorFor(id)) { Name = $"Avatar{id}" };
         AvatarParent.AddChild(avatar);
         _avatars[id] = avatar;
@@ -443,6 +552,8 @@ public partial class NetSession : Node
         if (Mode == Role.Client && Multiplayer.MultiplayerPeer is ENetMultiplayerPeer enet &&
             enet.GetConnectionStatus() == MultiplayerPeer.ConnectionStatus.Connected)
             text += $", ping {enet.GetPeer(1).GetStatistic(ENetPacketPeer.PeerStatistic.RoundTripTime):0} ms";
+        if (_save is not null)
+            text += double.IsNaN(_lastSaveAge) ? ", not saved yet" : $", saved {_lastSaveAge:0}s ago";
         return text;
     }
 }

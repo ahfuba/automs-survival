@@ -18,7 +18,8 @@ namespace Automs.Game;
 /// <list type="bullet">
 /// <item>Mode: none (single-player), <c>--host</c>, <c>--server</c> (dedicated, run with --headless),
 /// <c>--join=address</c>, or <c>--bot=address</c> (a scripted test player).</item>
-/// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c>, <c>--shaping=0..1</c>.</item>
+/// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>.</item>
+/// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
 /// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -54,6 +55,10 @@ public partial class Main : Node3D
         var port = _args.TryGetValue("port", out var p) && int.TryParse(p, out var parsedPort) ? parsedPort : NetSession.DefaultPort;
         var name = _args.GetValueOrDefault("name") is { Length: > 0 } n ? n : "Player";
 
+        // Servers (single-player included) keep the world on disk.
+        if (!_args.ContainsKey("join") && !_args.ContainsKey("bot"))
+            _net.SaveDirectory = SaveDirectoryFor(_args.GetValueOrDefault("world") is { Length: > 0 } w ? w : "world");
+
         var error = Error.Ok;
         if (_args.ContainsKey("server"))
             error = _net.StartDedicated(seed, port);
@@ -71,6 +76,16 @@ public partial class Main : Node3D
             _status.Text = $"Could not start network ({error}). Is the port already in use?";
             GD.PrintErr(_status.Text);
         }
+    }
+
+    /// <summary>Saves live in the game's user folder (or <c>--save-dir</c>), one folder per world name.</summary>
+    private string SaveDirectoryFor(string worldName)
+    {
+        var root = _args.GetValueOrDefault("save-dir") is { Length: > 0 } dir
+            ? dir
+            : ProjectSettings.GlobalizePath("user://saves");
+        var safe = string.Concat(worldName.Select(c => char.IsLetterOrDigit(c) || c is '-' or '_' ? c : '_'));
+        return Path.Combine(root, safe);
     }
 
     private static string Address(string value) => string.IsNullOrEmpty(value) ? "127.0.0.1" : value;
@@ -100,9 +115,10 @@ public partial class Main : Node3D
         _player = new PlayerController(world, streamer, _net.RequestEdit, PlayerAvatar.ColorFor(_net.LocalId))
         {
             Name = "Player",
-            Position = new Vector3(0.5f, world.Generator.SurfaceHeight(0, 0) + 1.5f, 0.5f),
+            Position = _net.LocalSpawn.Feet,
         };
         AddChild(_player);
+        _player.Look(Mathf.RadToDeg(_net.LocalSpawn.Yaw), Mathf.RadToDeg(_net.LocalSpawn.Pitch));
         streamer.Target = _player;
         _net.LocalPlayer = _player;
         _net.AvatarParent = this;

@@ -27,6 +27,19 @@ public sealed class Chunk
     /// <summary>True once a player (not the generator) has changed it. Unmodified chunks can always be regenerated.</summary>
     public bool IsModified { get; private set; }
 
+    /// <summary>True when it has changes not yet written to disk.</summary>
+    public bool NeedsSave { get; private set; }
+
+    /// <summary>Called after the chunk has been written to disk.</summary>
+    public void MarkSaved() => NeedsSave = false;
+
+    /// <summary>Rebuilds a chunk read from a save file. It counts as modified (it differs from the generator) but not unsaved.</summary>
+    public static Chunk FromSave(ChunkPos pos, int size, ushort[]? cells, bool[]? worked) =>
+        new(pos, size) { _cells = cells, _worked = worked, IsModified = true };
+
+    /// <summary>Direct read access to the worked flags for saving. Null when no cell was worked.</summary>
+    public bool[]? WorkedFlags => _worked;
+
     public int Index(int x, int y, int z) => x + Size * (y + Size * z);
 
     public ushort Get(int x, int y, int z) => _cells is null ? (ushort)0 : _cells[Index(x, y, z)];
@@ -47,6 +60,7 @@ public sealed class Chunk
         _cells[index] = id;
         (_worked ??= new bool[Size * Size * Size])[index] = true;
         IsModified = true;
+        NeedsSave = true;
     }
 
     /// <summary>Whether a player has dug or placed this cell. Only chunks with edits store this.</summary>

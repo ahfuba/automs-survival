@@ -24,6 +24,7 @@ param(
     [string]$Join,
     [string]$Name,
     [string]$Seed,
+    [string]$World,
     [int]$Port
 )
 
@@ -71,6 +72,7 @@ elseif ($HostGame) { $gameArgs += '--host' }
 elseif ($Join) { $gameArgs += "--join=$Join" }
 if ($Name) { $gameArgs += "--name=$Name" }
 if ($Seed) { $gameArgs += "--seed=$Seed" }
+if ($World) { $gameArgs += "--world=$World" }
 if ($Port) { $gameArgs += "--port=$Port" }
 
 if ($Server) {

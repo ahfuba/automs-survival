@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace Automs.Core.World;
 
 /// <summary>
@@ -28,11 +30,15 @@ public sealed record WorldSettings
 
     public long Seed { get; init; }
 
+    [JsonIgnore]
     public int WidthBlocks => WidthChunks * ChunkSize;
+    [JsonIgnore]
     public int DepthBlocks => DepthChunks * ChunkSize;
 
     /// <summary>Lowest X inside the world. The world is centered on X = 0, Z = 0.</summary>
+    [JsonIgnore]
     public int MinX => -WidthBlocks / 2;
+    [JsonIgnore]
     public int MinZ => -DepthBlocks / 2;
 
     public void Validate()
