@@ -42,8 +42,10 @@ public sealed class BlockTextureAtlas
 
             info.SetPixel(id, 0, new Color(
                 (_faces[id, 0] + 1) / 255f, (_faces[id, 1] + 1) / 255f, (_faces[id, 2] + 1) / 255f, reach[id]));
+            // Orientation: 0 fixed, 1 any way on every face, 2 any way on top and bottom but sides only mirrored.
+            var orientation = !block.RandomTextureOrientation ? 0 : _faces[id, 1] == _faces[id, 0] ? 1 : 2;
             var (r, g, b) = block.Color;
-            info.SetPixel(id, 1, new Color(r, g, b));
+            info.SetPixel(id, 1, new Color(r, g, b, orientation / 255f));
         }
 
         Info = ImageTexture.CreateFromImage(info);

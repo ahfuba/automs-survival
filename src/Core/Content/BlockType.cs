@@ -23,6 +23,13 @@ public sealed class BlockType
     public BlockTextures Textures { get; init; } = new();
 
     /// <summary>
+    /// Turns and mirrors the texture randomly per block in the terrain, so natural materials don't
+    /// show a repeating grid. Sides with a texture of their own (bark, grass sides) are only mirrored
+    /// left to right, so they stay upright. Leave off for directional textures such as planks.
+    /// </summary>
+    public bool RandomTextureOrientation { get; init; }
+
+    /// <summary>
     /// How strongly this material spreads over its neighbors' faces in natural terrain: where two
     /// materials meet, the higher priority creeps over the lower along a ragged pixel edge.
     /// Zero (stone, deepslate) neither spreads nor is spread over: hard edges.

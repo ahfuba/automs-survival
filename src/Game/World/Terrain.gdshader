@@ -5,7 +5,7 @@ shader_type spatial;
 // One layer per texture, 16 × 16. Filtered "nearest" for crisp pixels.
 uniform sampler2DArray block_textures : source_color, filter_nearest_mipmap_anisotropic, repeat_enable;
 // Two rows, one texel per block ID. Row 0: R, G, B = top, side, bottom layer + 1 (0 = no texture),
-// A = blend reach. Row 1: fallback color (sRGB).
+// A = blend reach. Row 1: fallback color (sRGB); A = random orientation (0 fixed, 1 any, 2 sides mirror only).
 uniform sampler2D block_info : filter_nearest;
 uniform float texture_size = 16.0;
 // How ragged blend edges are (0 = straight).
@@ -95,7 +95,20 @@ void fragment() {
 	float layer = layer_of(material, projection);
 	vec3 albedo;
 	if (layer >= 0.0) {
-		albedo = textureGrad(block_textures, vec3(uv, layer), du, dv).rgb;
+		// Random orientation per block tile, so natural ground doesn't show a repeating grid.
+		int orientation = int(round(texelFetch(block_info, ivec2(int(material), 1), 0).a * 255.0));
+		vec2 tile = floor(uv);
+		vec2 local = uv - tile;
+		if (orientation > 0) {
+			float pick = hash(tile * 1.37 + float(projection) * 57.0 + (a.x > a.z ? 0.0 : 91.0));
+			bool sides_only_mirror = orientation == 2 && projection == 1;
+			int turns = sides_only_mirror ? 0 : int(pick * 4.0);
+			if (fract(pick * 8.0) >= 0.5)
+				local.x = 1.0 - local.x;
+			for (int i = 0; i < turns; i++)
+				local = vec2(1.0 - local.y, local.x);
+		}
+		albedo = textureGrad(block_textures, vec3(tile + local, layer), du, dv).rgb;
 	} else {
 		// No texture yet: the block's fallback color (row 1 of the info texture).
 		albedo = srgb_to_linear(texelFetch(block_info, ivec2(int(material), 1), 0).rgb);

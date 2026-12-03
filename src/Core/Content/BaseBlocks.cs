@@ -35,21 +35,21 @@ public static class BaseBlocks
     {
         var blocks = content.Blocks;
         blocks.Register(AirId, new BlockType { IsSolid = false, Hardness = 0 }); // must stay first
-        blocks.Register(GrassId, new BlockType { Hardness = 0.6f, Smoothness = 0.9f, Drops = DirtId, BlendPriority = 1, Textures = new(Bottom: "dirt"), Color = (0.30f, 0.50f, 0.18f) });
-        blocks.Register(DirtId, new BlockType { Hardness = 0.5f, Smoothness = 0.85f, Jaggedness = 0.1f, BlendPriority = 2, BlendReach = 0.45f, Color = (0.42f, 0.29f, 0.18f) });
-        blocks.Register(SandId, new BlockType { Hardness = 0.5f, Smoothness = 1f, BlendPriority = 3, BlendReach = 0.6f, Color = (0.80f, 0.72f, 0.48f) });
-        blocks.Register(StoneId, new BlockType { Hardness = 1.5f, Smoothness = 0.35f, Jaggedness = 0.7f, Color = (0.46f, 0.46f, 0.48f) });
-        blocks.Register(DeepslateId, new BlockType { Hardness = 3f, Smoothness = 0.25f, Jaggedness = 0.8f, Color = (0.24f, 0.24f, 0.28f) });
+        blocks.Register(GrassId, new BlockType { RandomTextureOrientation = true, Hardness = 0.6f, Smoothness = 0.9f, Drops = DirtId, BlendPriority = 1, Textures = new(Bottom: "dirt"), Color = (0.30f, 0.50f, 0.18f) });
+        blocks.Register(DirtId, new BlockType { RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 0.85f, Jaggedness = 0.1f, BlendPriority = 2, BlendReach = 0.45f, Color = (0.42f, 0.29f, 0.18f) });
+        blocks.Register(SandId, new BlockType { RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 1f, BlendPriority = 3, BlendReach = 0.6f, Color = (0.80f, 0.72f, 0.48f) });
+        blocks.Register(StoneId, new BlockType { RandomTextureOrientation = true, Hardness = 1.5f, Smoothness = 0.35f, Jaggedness = 0.7f, Color = (0.46f, 0.46f, 0.48f) });
+        blocks.Register(DeepslateId, new BlockType { RandomTextureOrientation = true, Hardness = 3f, Smoothness = 0.25f, Jaggedness = 0.8f, Color = (0.24f, 0.24f, 0.28f) });
         // Trees: blocky trunks, soft fluffy canopies. Leaves are quick to clear and drop nothing yet.
-        blocks.Register(OakLogId, new BlockType { Hardness = 2f, Textures = new(Side: "oak_log_bark"), Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.36f, 0.26f, 0.16f) });
-        blocks.Register(OakLeavesId, new BlockType { Hardness = 0.2f, Smoothness = 1f, Jaggedness = 0.6f, DropsItem = false, Color = (0.22f, 0.42f, 0.14f) });
-        blocks.Register(PineLogId, new BlockType { Hardness = 2f, Textures = new(Side: "pine_log_bark"), Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.28f, 0.20f, 0.14f) });
-        blocks.Register(PineLeavesId, new BlockType { Hardness = 0.2f, Smoothness = 0.8f, Jaggedness = 0.7f, DropsItem = false, Color = (0.12f, 0.29f, 0.17f) });
+        blocks.Register(OakLogId, new BlockType { RandomTextureOrientation = true, Hardness = 2f, Textures = new(Side: "oak_log_bark"), Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.36f, 0.26f, 0.16f) });
+        blocks.Register(OakLeavesId, new BlockType { RandomTextureOrientation = true, Hardness = 0.2f, Smoothness = 1f, Jaggedness = 0.6f, DropsItem = false, Color = (0.22f, 0.42f, 0.14f) });
+        blocks.Register(PineLogId, new BlockType { RandomTextureOrientation = true, Hardness = 2f, Textures = new(Side: "pine_log_bark"), Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.28f, 0.20f, 0.14f) });
+        blocks.Register(PineLeavesId, new BlockType { RandomTextureOrientation = true, Hardness = 0.2f, Smoothness = 0.8f, Jaggedness = 0.7f, DropsItem = false, Color = (0.12f, 0.29f, 0.17f) });
         // Crafted building blocks. Placed blocks are always drawn crisp, so their smoothness doesn't matter.
         blocks.Register(OakPlanksId, new BlockType { Hardness = 2f, Smoothness = 0f, Color = (0.62f, 0.47f, 0.29f) });
         blocks.Register(PinePlanksId, new BlockType { Hardness = 2f, Smoothness = 0f, Color = (0.50f, 0.36f, 0.22f) });
         blocks.Register(WorkbenchId, new BlockType { Hardness = 2.5f, Smoothness = 0f, Color = (0.55f, 0.38f, 0.22f) });
-        blocks.Register(BedrockId, new BlockType { Hardness = -1f, Smoothness = 0.15f, Jaggedness = 0.9f, Color = (0.10f, 0.10f, 0.11f) });
+        blocks.Register(BedrockId, new BlockType { RandomTextureOrientation = true, Hardness = -1f, Smoothness = 0.15f, Jaggedness = 0.9f, Color = (0.10f, 0.10f, 0.11f) });
 
         content.BlockTags.Define(MineableShovel, [
             TagEntry.Parse("base:grass"), TagEntry.Parse("base:dirt"), TagEntry.Parse("base:sand"),
