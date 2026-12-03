@@ -18,7 +18,7 @@ public sealed class BlockType
     /// <summary>
     /// Which textures (in <c>assets/textures/blocks</c>, without ".png") the faces use. Unset faces
     /// look for <c>name_top</c>, <c>name_side</c> or <c>name_bottom</c>, then <c>name</c>, where name is the
-    /// block's ID path. A block with no texture file is drawn in <see cref="Color"/>.
+    /// block's ID path; a bottom with neither uses the top's texture. A block with no texture file is drawn in <see cref="Color"/>.
     /// </summary>
     public BlockTextures Textures { get; init; } = new();
 

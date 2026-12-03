@@ -37,6 +37,8 @@ public sealed class BlockTextureAtlas
             ReadOnlySpan<string> suffix = ["_top", "_side", "_bottom"];
             for (var f = 0; f < 3; f++)
                 _faces[id, f] = block.IsSolid ? LayerFor(chosen[f], name + suffix[f], name) : -1;
+            if (_faces[id, 2] < 0)
+                _faces[id, 2] = _faces[id, 0]; // no bottom of its own: same as the top (log ends)
 
             info.SetPixel(id, 0, new Color(
                 (_faces[id, 0] + 1) / 255f, (_faces[id, 1] + 1) / 255f, (_faces[id, 2] + 1) / 255f, reach[id]));
