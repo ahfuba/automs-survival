@@ -54,6 +54,20 @@ public sealed class BlockType
     /// <summary>The item dropped when broken. Null means the item with the block's own ID, if there is one.</summary>
     public Ids.ResourceId? Drops { get; init; }
 
+    /// <summary>
+    /// How hard a hit this block survives when it is part of a moving body (a felled tree, a build
+    /// that lost its footing, later contraptions): the sudden change of its speed into whatever it
+    /// hit, in meters per second. A harder hit breaks it, and it soaks up this much of the hit
+    /// before the rest carries on. Leaves shatter at a touch; logs survive most falls.
+    /// </summary>
+    public float ImpactIntegrity { get; init; } = 10f;
+
+    /// <summary>Kilograms per block, for blocks moving as part of a body.</summary>
+    public float Mass { get; init; } = 60f;
+
+    /// <summary>What the block sounds like underfoot (and, later, when hit or broken).</summary>
+    public BlockSound Sound { get; init; } = BlockSound.Generic;
+
     /// <summary>False for blocks that drop nothing when broken (leaves, for now).</summary>
     public bool DropsItem { get; init; } = true;
 
@@ -62,6 +76,9 @@ public sealed class BlockType
     /// <summary>Seconds to break by hand.</summary>
     public float BreakSeconds => IsBreakable ? Hardness * 1.5f : float.PositiveInfinity;
 }
+
+/// <summary>The material sounds a block uses.</summary>
+public enum BlockSound { Generic, Grass, Dirt, Sand, Stone, Wood, Leaves }
 
 /// <summary>Texture names for a block's faces. Null means "find it by the block's name".</summary>
 public sealed record BlockTextures(string? Top = null, string? Side = null, string? Bottom = null);

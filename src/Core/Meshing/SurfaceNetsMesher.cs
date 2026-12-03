@@ -69,8 +69,11 @@ public sealed class MeshData
 /// </remarks>
 public sealed class SurfaceNetsMesher
 {
-    /// <summary>Smoothness for corners touching player-worked cells: almost a cube, with a hint of bevel.</summary>
-    public const float WorkedSmoothness = 0.12f;
+    /// <summary>
+    /// Smoothness for corners touching player-worked cells: exact cubes, so placed blocks fill
+    /// their cell and the targeting outline fits them (a bevel made thin pillars look narrower).
+    /// </summary>
+    public const float WorkedSmoothness = 0f;
 
     private const float MaxJagOffset = 0.3f;
     private const float ShadeVariation = 0.12f;

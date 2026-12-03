@@ -22,7 +22,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
 /// <c>--creative</c> (single-player or host).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-float[=seconds] --demo-undercut[=seconds] --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -158,6 +158,10 @@ public partial class Main : Node3D
             _player.PlaceAt(new Vector3(atX, atY, atZ));
         if (_args.TryGetValue("demo-fell", out var fell) && _net.IsAuthority)
             DemoFell(world, double.TryParse(fell, CultureInfo.InvariantCulture, out var delay) ? delay : 1.0);
+        if (_args.TryGetValue("demo-float", out var floatDelay) && _net.IsAuthority)
+            DemoFloat(world, double.TryParse(floatDelay, CultureInfo.InvariantCulture, out var d) ? d : 1.0);
+        if (_args.TryGetValue("demo-undercut", out var undercutDelay) && _net.IsAuthority)
+            DemoUndercut(world, double.TryParse(undercutDelay, CultureInfo.InvariantCulture, out var u) ? u : 1.0);
         if (_args.ContainsKey("third-person"))
             _player.SetThirdPerson(true);
         if (_args.ContainsKey("inventory"))
@@ -231,8 +235,11 @@ public partial class Main : Node3D
         }
         var standX = bottom.X;
         var standZ = bottom.Z + 10;
-        _player!.PlaceAt(new Vector3(standX + 0.5f, world.Generator.SurfaceHeight(standX, standZ) + 1.5f, standZ + 0.5f));
-        _player.Look(0, 12);
+        if (!_args.ContainsKey("at"))
+        {
+            _player!.PlaceAt(new Vector3(standX + 0.5f, world.Generator.SurfaceHeight(standX, standZ) + 1.5f, standZ + 0.5f));
+            _player.Look(0, 12);
+        }
         GD.Print($"Demo fell: tree at {bottom.X},{bottom.Y},{bottom.Z}.");
         GetTree().CreateTimer(delay).Timeout += () =>
         {
@@ -240,7 +247,87 @@ public partial class Main : Node3D
             if (!logs.Contains(id))
                 return;
             _net.SetBlocksEverywhere([bottom], GameContent.Air);
-            _net.FellTree(bottom, id, new Vector3(bottom.X - 2, bottom.Y, bottom.Z + 0.5f), drops: true);
+            _net.AfterRemoved(bottom, id, new Vector3(bottom.X - 2, bottom.Y, bottom.Z + 0.5f), drops: true);
+        };
+    }
+
+    /// <summary>
+    /// Debug: builds a plank post with a cobblestone beam on top in front of spawn, then after
+    /// <paramref name="delay"/> seconds knocks out the post's second block, so the rest comes loose.
+    /// </summary>
+    private void DemoFloat(VoxelWorld world, double delay)
+    {
+        var planks = _content.BlockId(BaseBlocks.OakPlanksId);
+        var cobble = _content.BlockId(BaseBlocks.CobblestoneId);
+        var spawn = _net.LocalSpawn.Feet;
+        var x = Mathf.FloorToInt(spawn.X);
+        var z = Mathf.FloorToInt(spawn.Z) - 8;
+        var ground = world.Generator.SurfaceHeight(x, z);
+        var top = ground + 7;
+        for (var y = ground + 1; y <= top; y++)
+            _net.SetBlocksEverywhere([new BlockPos(x, y, z)], planks);
+        for (var dx = 1; dx <= 5; dx++)
+            _net.SetBlocksEverywhere([new BlockPos(x + dx, top, z)], cobble);
+        _net.SetBlocksEverywhere([new BlockPos(x + 5, top - 1, z)], cobble);
+        if (!_args.ContainsKey("at"))
+        {
+            _player!.PlaceAt(new Vector3(x + 2.5f, ground + 2.5f, z + 9.5f));
+            _player.Look(0, 12);
+        }
+        GD.Print($"Demo float: post at {x},{ground + 1},{z}.");
+        var cut = new BlockPos(x, ground + 2, z);
+        GetTree().CreateTimer(delay).Timeout += () =>
+        {
+            _net.SetBlocksEverywhere([cut], GameContent.Air);
+            _net.AfterRemoved(cut, planks, null, drops: true);
+        };
+    }
+
+    /// <summary>
+    /// Debug: in front of spawn, digs a trench around a 2 × 2 patch of natural ground and under
+    /// it, then after <paramref name="delay"/> seconds removes the last block holding it, so the
+    /// patch drops into the hole. Then, two seconds later, digs out what it landed on.
+    /// </summary>
+    private void DemoUndercut(VoxelWorld world, double delay)
+    {
+        var spawn = _net.LocalSpawn.Feet;
+        var x0 = Mathf.FloorToInt(spawn.X);
+        var z0 = Mathf.FloorToInt(spawn.Z) - 7;
+        var top = world.Generator.SurfaceHeight(x0, z0);
+        var dig = new List<BlockPos>();
+        // A 4 × 4 ring around the patch, five deep, and the layer under the patch, except one block.
+        for (var y = top - 5; y <= top + 2; y++)
+        for (var dz = -1; dz <= 2; dz++)
+        for (var dx = -1; dx <= 2; dx++)
+        {
+            var inPatch = dx is 0 or 1 && dz is 0 or 1;
+            if (!inPatch || y <= top - 2)
+                dig.Add(new BlockPos(x0 + dx, y, z0 + dz));
+        }
+        var last = new BlockPos(x0, top - 2, z0);
+        dig.Remove(last);
+        _net.SetBlocksEverywhere(dig, GameContent.Air);
+        if (!_args.ContainsKey("at"))
+        {
+            _player!.PlaceAt(new Vector3(x0 + 1f, top + 3f, z0 + 7f));
+            _player.Look(0, -25);
+        }
+        GD.Print($"Demo undercut: patch at {x0},{top},{z0}.");
+        GetTree().CreateTimer(delay).Timeout += () =>
+        {
+            var id = world.GetBlock(last);
+            _net.SetBlocksEverywhere([last], GameContent.Air);
+            _net.AfterRemoved(last, id, null, drops: true);
+        };
+        GetTree().CreateTimer(delay + 2.5).Timeout += () =>
+        {
+            var floor = new List<BlockPos>();
+            for (var y = top - 9; y <= top - 6; y++)
+            for (var dz = -1; dz <= 2; dz++)
+            for (var dx = -1; dx <= 2; dx++)
+                floor.Add(new BlockPos(x0 + dx, y, z0 + dz));
+            GD.Print("Demo undercut: digging out the floor under it.");
+            _net.SetBlocksEverywhere(floor, GameContent.Air);
         };
     }
 

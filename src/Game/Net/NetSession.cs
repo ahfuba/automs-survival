@@ -5,6 +5,7 @@ using Automs.Core.Meshing;
 using Automs.Core.Saving;
 using Automs.Core.World;
 using Automs.Core.World.Generation;
+using Automs.Game.Audio;
 using Automs.Game.Items;
 using Automs.Game.Player;
 using Automs.Game.World;
@@ -28,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 7;
+    public const int ProtocolVersion = 11;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -82,9 +83,10 @@ public partial class NetSession : Node
     /// <summary>Items lying in the world.</summary>
     public ItemSync Items { get; private set; } = null!;
 
-    /// <summary>Trees that were cut down and are falling.</summary>
-    public FallingTrees Trees { get; private set; } = null!;
+    /// <summary>Blocks that came loose and move as bodies: felled trees, fallen pieces of builds.</summary>
+    public BlockBodies Bodies { get; private set; } = null!;
     private TreeFelling _felling = null!;
+    private GroundSupport _ground = null!;
 
     /// <summary>The local player's inventory (the real one on a server, a predicted copy on a client).</summary>
     public Inventory LocalInventory =>
@@ -129,9 +131,10 @@ public partial class NetSession : Node
         Items = new ItemSync(_content) { Name = "Items" };
         AddChild(Items);
         Items.PlayerCenter = PlayerCenter;
-        Trees = new FallingTrees(_content, Mesher, Items) { Name = "Trees" };
-        AddChild(Trees);
+        Bodies = new BlockBodies(_content, Mesher, Items) { Name = "Bodies" };
+        AddChild(Bodies);
         _felling = new TreeFelling(_content);
+        _ground = new GroundSupport(_content);
     }
 
     // ── Starting ─────────────────────────────────────────────────────────────
@@ -180,7 +183,7 @@ public partial class NetSession : Node
         Mode = bot ? Role.Bot : Role.Client;
         _localName = name;
         Items.Draw = !bot;
-        Trees.Draw = !bot;
+        Bodies.Draw = !bot;
         Multiplayer.ConnectedToServer += () =>
         {
             StatusChanged?.Invoke("Connected, joining…");
@@ -215,6 +218,7 @@ public partial class NetSession : Node
             GD.Print($"{(_save.IsNew ? "Created" : "Loaded")} world at {SaveDirectory} (seed {settings.Seed}).");
         }
         World = CreateWorld(_content, settings, _save?.Chunks);
+        World.BlockChanged += BlockSound;
 
         Collision = new TerrainCollision(World, Mesher, () => _players.Values.Select(p => p.Feet)) { Name = "Collision" };
         AddChild(Collision);
@@ -225,12 +229,16 @@ public partial class NetSession : Node
         Items.Players = () => _players.Values.Select(p => (p.Id, p.Feet));
         Items.Give = GiveItem;
         Items.Attach(World);
-        Trees.IsServer = true;
-        Trees.Networked = Items.Networked;
-        Trees.Draw = Items.Draw;
-        Trees.Collision = Collision;
+        Bodies.IsServer = true;
+        Bodies.Networked = Items.Networked;
+        Bodies.Draw = Items.Draw;
+        Bodies.Collision = Collision;
+        Bodies.Attach(World);
         if (_save is not null)
+        {
             Items.Load(_save.Items);
+            Bodies.Load(_save.Bodies);
+        }
 
         if (localName is not null)
         {
@@ -273,8 +281,8 @@ public partial class NetSession : Node
             return;
         foreach (var player in _players.Values)
             RecordPlayer(player);
-        Trees.FinishAll(); // falling trees become their drops, so a save never loses one mid-fall
         _save.Items = Items.ToRecords();
+        _save.Bodies = Bodies.ToRecords();
         var count = _save.Save(World);
         _sinceSave = 0;
         _lastSaveAge = 0;
@@ -336,6 +344,33 @@ public partial class NetSession : Node
             HandleBreak(LocalId, pos.X, pos.Y, pos.Z);
         else if (IsConnectedToServer)
             RpcId(1, MethodName.SubmitBreak, pos.X, pos.Y, pos.Z);
+    }
+
+    /// <summary>Tells the server the local player started breaking a block of a block body.</summary>
+    public void StartBreakingPiece(int piece, Vector3I local)
+    {
+        if (IsAuthority)
+            HandlePieceBreakStart(LocalId, piece, local);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitPieceBreakStart, piece, local);
+    }
+
+    /// <summary>A punch on a block body: a small shove at the hit point, the way the player is looking.</summary>
+    public void PunchBody(int body, Vector3 point, Vector3 direction)
+    {
+        if (IsAuthority)
+            HandlePunch(LocalId, body, point, direction);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitPunch, body, point, direction);
+    }
+
+    /// <summary>Asks to break a block out of a block body once its break time has passed.</summary>
+    public void RequestBreakPiece(int piece, Vector3I local)
+    {
+        if (IsAuthority)
+            HandlePieceBreak(LocalId, piece, local);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitPieceBreak, piece, local);
     }
 
     /// <summary>Asks to place the block item in a hotbar slot. Uses one up unless in creative.</summary>
@@ -494,6 +529,9 @@ public partial class NetSession : Node
         /// <summary>The block they are breaking and when they started (server clock, seconds).</summary>
         public BlockPos? BreakingPos { get; set; }
 
+        /// <summary>The block body block they are breaking instead, if any (same start time).</summary>
+        public (int Piece, Vector3I Local)? BreakingPiece { get; set; }
+
         /// <summary>The workbench whose 3×3 grid they have open, if any.</summary>
         public BlockPos? WorkbenchPos { get; set; }
         public double BreakingSince { get; set; }
@@ -542,7 +580,7 @@ public partial class NetSession : Node
                 SendChunk(peer, World.GetOrGenerate(pos));
 
         Items.SendAllTo(peer);
-        Trees.SendAllTo(peer);
+        Bodies.SendAllTo(peer);
 
         foreach (var other in _players.Values)
             RpcId(peer, MethodName.PlayerJoined, other.Id, other.Name);
@@ -650,22 +688,39 @@ public partial class NetSession : Node
         var drop = _content.DropOf(current);
         if (!player.Creative && drop != GameContent.NoItem)
             Items.DropFromBlock(pos, new ItemStack(drop, 1));
-        FellTree(pos, current, player.HasState ? player.Feet : null, drops: !player.Creative);
+        AfterRemoved(pos, current, player.HasState ? player.Feet : null, drops: !player.Creative);
     }
 
     /// <summary>
-    /// After a log is cut: whatever part of the tree lost its footing comes out of the world and
-    /// falls, tipping away from the player who cut it.
+    /// After a block is removed: whatever lost its footing comes out of the world as block bodies.
+    /// A cut tree tips away from the player who cut it; anything else left floating (a beam
+    /// without its post, undercut rock) just drops.
     /// </summary>
-    public void FellTree(BlockPos cut, ushort cutId, Vector3? cutter, bool drops)
+    public void AfterRemoved(BlockPos cut, ushort cutId, Vector3? cutter, bool drops)
     {
-        var falling = _felling.Detached(World!, cut, cutId);
-        if (falling.Count == 0)
-            return;
-        SetBlocksEverywhere(falling.Select(f => f.Pos).ToList(), GameContent.Air);
-        var center = new Vector3(cut.X + 0.5f, cut.Y, cut.Z + 0.5f);
-        var away = cutter is { } feet ? center - feet : new Vector3(Random.Shared.NextSingle() - 0.5f, 0, Random.Shared.NextSingle() - 0.5f);
-        Trees.Fell(falling, away, drops);
+        var tree = _felling.Detached(World!, cut, cutId);
+        if (tree.Count > 0)
+        {
+            var id = Bodies.Spawn(TakeOut(tree), drops);
+            var center = new Vector3(cut.X + 0.5f, cut.Y, cut.Z + 0.5f);
+            var away = cutter is { } feet ? center - feet : new Vector3(Random.Shared.NextSingle() - 0.5f, 0, Random.Shared.NextSingle() - 0.5f);
+            away = new Vector3(away.X, 0, away.Z);
+            away = away.LengthSquared() < 1e-4f ? Vector3.Forward : away.Normalized();
+            var bottom = tree.Where(b => _felling.IsLog(b.Id)).Select(b => b.Pos).DefaultIfEmpty(tree[0].Pos).MinBy(p => p.Y);
+            Bodies.Tip(id, Vector3.Up.Cross(away) * TreeTipSpeed, new Vector3(bottom.X + 0.5f, bottom.Y, bottom.Z + 0.5f));
+        }
+        foreach (var group in _ground.Floating(World!, cut))
+            Bodies.Spawn(TakeOut(group), drops);
+    }
+
+    private const float TreeTipSpeed = 0.35f; // radians per second, the nudge that starts a felled tree's fall
+
+    /// <summary>Removes blocks from the world (for everyone), noting which were player-placed.</summary>
+    private List<(BlockPos, ushort, bool)> TakeOut(List<(BlockPos Pos, ushort Id)> blocks)
+    {
+        var taken = blocks.Select(b => (b.Pos, b.Id, World!.IsWorked(b.Pos))).ToList();
+        SetBlocksEverywhere(blocks.Select(b => b.Pos).ToList(), GameContent.Air);
+        return taken;
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -689,6 +744,7 @@ public partial class NetSession : Node
         if (World is null || !_players.TryGetValue(id, out var player) || !CanReach(player, pos))
             return;
         player.BreakingPos = pos;
+        player.BreakingPiece = null;
         player.BreakingSince = Now;
         var seconds = _content.Block(World.GetBlock(pos)).BreakSeconds;
         if (float.IsInfinity(seconds))
@@ -699,8 +755,76 @@ public partial class NetSession : Node
             Cracks?.ShowTimed(id, pos, seconds);
     }
 
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitPieceBreakStart(int piece, Vector3I local)
+    {
+        if (IsAuthority)
+            HandlePieceBreakStart(Multiplayer.GetRemoteSenderId(), piece, local);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitPieceBreak(int piece, Vector3I local)
+    {
+        if (IsAuthority)
+            HandlePieceBreak(Multiplayer.GetRemoteSenderId(), piece, local);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitPunch(int body, Vector3 point, Vector3 direction)
+    {
+        if (IsAuthority)
+            HandlePunch(Multiplayer.GetRemoteSenderId(), body, point, direction);
+    }
+
+    /// <summary>How hard a punch shoves a block body (kg·m/s): a lone 60 kg block gets about 1 m/s.</summary>
+    private const float PunchImpulse = 60f;
+
+    private void HandlePunch(long id, int body, Vector3 point, Vector3 direction)
+    {
+        if (!_players.TryGetValue(id, out var player) || direction.LengthSquared() < 1e-6f)
+            return;
+        if (player.HasState && (player.Feet + new Vector3(0, 1.62f, 0)).DistanceTo(point) > 5f + EditReachSlack)
+            return;
+        Bodies.Push(body, point, direction.Normalized() * PunchImpulse);
+    }
+
+    /// <summary>Whether a player can reach a block of a block body.</summary>
+    private bool CanReachPiece(ServerPlayer player, int piece, Vector3I local)
+    {
+        if (Bodies.BlockCenter(piece, local) is not { } center)
+            return false;
+        if (!player.HasState)
+            return true;
+        return (player.Feet + new Vector3(0, 1.62f, 0)).DistanceTo(center) <= 5f + EditReachSlack;
+    }
+
+    private void HandlePieceBreakStart(long id, int piece, Vector3I local)
+    {
+        if (!_players.TryGetValue(id, out var player) || !CanReachPiece(player, piece, local))
+            return;
+        player.BreakingPos = null;
+        player.BreakingPiece = (piece, local);
+        player.BreakingSince = Now;
+    }
+
+    private void HandlePieceBreak(long sender, int piece, Vector3I local)
+    {
+        if (!_players.TryGetValue(sender, out var player) || !CanReachPiece(player, piece, local))
+            return;
+        var block = Bodies.BlockAt(piece, local);
+        if (!_content.Block(block).IsBreakable)
+            return;
+        if (!player.Creative && (player.BreakingPiece != (piece, local) ||
+            Now - player.BreakingSince < _content.Block(block).BreakSeconds * BreakTimeSlack))
+            return;
+        player.BreakingPiece = null;
+        Bodies.Chop(piece, local, drops: !player.Creative);
+    }
+
     private void HandleBreakStop(long id)
     {
+        if (_players.TryGetValue(id, out var stopping))
+            stopping.BreakingPiece = null;
         if (!_players.TryGetValue(id, out var player) || player.BreakingPos is null)
             return;
         player.BreakingPos = null;
@@ -872,6 +996,7 @@ public partial class NetSession : Node
         var settings = JsonSerializer.Deserialize<WorldSettings>(settingsJson)
             ?? throw new InvalidDataException("Server sent no world settings.");
         World = CreateWorld(_content, settings);
+        World.BlockChanged += BlockSound;
         LocalSpawn = (spawnFeet, spawnYaw, spawnPitch);
         StatusChanged?.Invoke("Receiving world…");
     }
@@ -959,13 +1084,47 @@ public partial class NetSession : Node
                 avatar.SetState(feet[i], yaws[i], pitches[i], (flags[i] & 1) != 0);
     }
 
+    /// <summary>
+    /// What a player standing at <paramref name="feet"/> stands on, for footstep sounds: the block
+    /// just under the feet (or a little further down, where smoothed terrain dips), checked at the
+    /// middle and then the edges of the feet. Null in the air.
+    /// </summary>
+    public Core.Content.BlockSound? Underfoot(Vector3 feet)
+    {
+        if (World is null)
+            return null;
+        foreach (var down in new[] { 0.15f, 0.6f })
+        foreach (var (dx, dz) in new[] { (0f, 0f), (0.3f, 0f), (-0.3f, 0f), (0f, 0.3f), (0f, -0.3f) })
+        {
+            var pos = new BlockPos(Mathf.FloorToInt(feet.X + dx), Mathf.FloorToInt(feet.Y - down), Mathf.FloorToInt(feet.Z + dz));
+            var id = World.GetBlock(pos);
+            if (_content.IsSolid(id))
+                return _content.Block(id).Sound;
+        }
+        return null;
+    }
+
+    private ulong _lastRustle;
+
+    /// <summary>Leaves rustle when they're broken out of the world (a felled tree takes them all, so one rustle at most every tenth of a second).</summary>
+    private void BlockSound(BlockPos pos, ushort oldId, ushort newId)
+    {
+        if (!Sounds.Audible || _content.IsSolid(newId) || _content.Block(oldId).Sound != Core.Content.BlockSound.Leaves)
+            return;
+        var now = Time.GetTicksMsec();
+        if (now - _lastRustle < 100)
+            return;
+        _lastRustle = now;
+        Sounds.PlayAt(this, new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f), Sounds.LeavesRustle, 0.9f, 1.1f, -4f);
+    }
+
     private void SpawnAvatar(long id, string name)
     {
         if (AvatarParent is null)
             return;
         if (_avatars.Remove(id, out var existing))
             existing.QueueFree();
-        var avatar = new PlayerAvatar(name, PlayerAvatar.ColorFor(id)) { Name = $"Avatar{id}" };
+        var avatar = new PlayerAvatar(name, PlayerAvatar.ColorFor(id)) { Name = $"Avatar{id}", Footsteps = new Footsteps(Underfoot) };
         AvatarParent.AddChild(avatar);
         _avatars[id] = avatar;
     }

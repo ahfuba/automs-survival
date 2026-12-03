@@ -38,19 +38,27 @@ public partial class BreakCracks : Node3D
     public override void _ExitTree() => _world.BlockChanged -= OnBlockChanged;
 
     /// <summary>Shows cracks on a block at a given progress (0–1). The key identifies who is breaking.</summary>
-    public void Show(long key, BlockPos pos, float progress) => Place(key, pos).Progress = progress;
+    public void Show(long key, BlockPos pos, float progress) =>
+        Place(key, pos, this, new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f)).Progress = progress;
+
+    /// <summary>
+    /// Shows cracks on a block of something that moves (a block body): attached to
+    /// <paramref name="parent"/>, on the block at <paramref name="local"/> in its coordinates.
+    /// </summary>
+    public void ShowOn(long key, Node3D parent, Vector3I local, float progress) =>
+        Place(key, (parent, local), parent, (Vector3)local + new Vector3(0.5f, 0.5f, 0.5f)).Progress = progress;
 
     /// <summary>Shows cracks that grow by themselves over <paramref name="seconds"/> (another player's breaking).</summary>
     public void ShowTimed(long key, BlockPos pos, double seconds)
     {
-        var entry = Place(key, pos);
+        var entry = Place(key, pos, this, new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f));
         entry.Progress = 0;
         entry.Duration = Math.Max(0.05, seconds);
     }
 
     public void Hide(long key)
     {
-        if (_entries.Remove(key, out var entry))
+        if (_entries.Remove(key, out var entry) && IsInstanceValid(entry.Root))
             entry.Root.QueueFree();
     }
 
@@ -58,6 +66,8 @@ public partial class BreakCracks : Node3D
     {
         foreach (var entry in _entries.Values)
         {
+            if (!IsInstanceValid(entry.Root))
+                continue; // it was on a block body that is gone
             if (entry.Duration > 0)
                 entry.Progress = (float)Math.Min(0.99, entry.Progress + delta / entry.Duration);
             var stages = Textures().Length;
@@ -70,12 +80,12 @@ public partial class BreakCracks : Node3D
         }
     }
 
-    private Entry Place(long key, BlockPos pos)
+    private Entry Place(long key, object target, Node3D parent, Vector3 center)
     {
-        if (_entries.TryGetValue(key, out var entry) && entry.Pos == pos)
+        if (_entries.TryGetValue(key, out var entry) && entry.Target.Equals(target) && IsInstanceValid(entry.Root))
             return entry;
         Hide(key);
-        var root = new Node3D { Position = new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f) };
+        var root = new Node3D { Position = center };
         var decals = new List<Decal>();
         // One decal per face direction: each projects onto surfaces facing its way.
         foreach (var normal in new[] { Vector3.Up, Vector3.Down, Vector3.Right, Vector3.Left, Vector3.Back, Vector3.Forward })
@@ -92,8 +102,8 @@ public partial class BreakCracks : Node3D
             root.AddChild(decal);
             decals.Add(decal);
         }
-        AddChild(root);
-        entry = new Entry(pos, root, decals);
+        parent.AddChild(root);
+        entry = new Entry(target, root, decals);
         _entries[key] = entry;
         return entry;
     }
@@ -110,7 +120,7 @@ public partial class BreakCracks : Node3D
 
     private void OnBlockChanged(BlockPos pos, ushort oldId, ushort newId)
     {
-        foreach (var key in _entries.Where(e => e.Value.Pos == pos).Select(e => e.Key).ToList())
+        foreach (var key in _entries.Where(e => e.Value.Target.Equals(pos)).Select(e => e.Key).ToList())
             Hide(key);
     }
 
@@ -182,9 +192,10 @@ public partial class BreakCracks : Node3D
         return images;
     }
 
-    private sealed class Entry(BlockPos pos, Node3D root, List<Decal> decals)
+    private sealed class Entry(object target, Node3D root, List<Decal> decals)
     {
-        public BlockPos Pos { get; } = pos;
+        /// <summary>What is cracking: a world block position, or a (node, block) pair.</summary>
+        public object Target { get; } = target;
         public Node3D Root { get; } = root;
         public List<Decal> Decals { get; } = decals;
         public float Progress { get; set; }

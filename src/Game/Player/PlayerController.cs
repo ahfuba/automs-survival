@@ -1,6 +1,7 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
 using Automs.Core.World;
+using Automs.Game.Audio;
 using Automs.Game.Net;
 using Automs.Game.World;
 using Godot;
@@ -48,6 +49,9 @@ public partial class PlayerController : CharacterBody3D
     private double _actionCooldown;
     private BlockPos? _breakingPos;
     private ushort _breakingBlock;
+    private (int Piece, Vector3I Local)? _breakingPiece;
+    private double _punchCooldown;
+    private const double PunchInterval = 0.35; // a swing's rhythm while holding the button on a body
 
     public PlayerController(VoxelWorld world, ChunkStreamer streamer, NetSession net, Color color)
     {
@@ -81,6 +85,9 @@ public partial class PlayerController : CharacterBody3D
     public int SelectedSlot { get; private set; }
     public VoxelHit? Target { get; private set; }
 
+    /// <summary>The block body block aimed at (a felled tree, a fallen beam), when that is nearer than any terrain block.</summary>
+    public BodyHit? BodyTarget { get; private set; }
+
     /// <summary>Raised when the player right-clicks a workbench (without sneaking).</summary>
     public event Action<BlockPos>? OpenWorkbench;
 
@@ -92,6 +99,7 @@ public partial class PlayerController : CharacterBody3D
     public override void _Ready()
     {
         FloorMaxAngle = Mathf.DegToRad(50);
+        CollisionMask |= BlockBodies.BodyLayer; // walk on and bump into block bodies
         FloorSnapLength = 0.4f;
 
         AddChild(new CollisionShape3D
@@ -108,7 +116,7 @@ public partial class PlayerController : CharacterBody3D
         _highlight = new MeshInstance3D { Mesh = CreateOutlineMesh(), TopLevel = true, Visible = false };
         AddChild(_highlight);
 
-        _avatar = new PlayerAvatar("", _color) { TopLevel = true, Visible = false, ShowName = false };
+        _avatar = new PlayerAvatar("", _color) { TopLevel = true, Visible = false, ShowName = false, Footsteps = new Footsteps(_net.Underfoot) };
         AddChild(_avatar);
     }
 
@@ -264,9 +272,16 @@ public partial class PlayerController : CharacterBody3D
     public override void _Process(double delta)
     {
         _actionCooldown = Math.Max(0, _actionCooldown - delta);
+        _punchCooldown = Math.Max(0, _punchCooldown - delta);
         _avatar.SetState(GlobalPosition, Yaw, Pitch, Sneaking, smooth: false);
         UpdateTarget();
-        var active = !InputBlocked && Input.MouseMode == Input.MouseModeEnum.Captured && Target is not null;
+        var aiming = !InputBlocked && Input.MouseMode == Input.MouseModeEnum.Captured;
+        if (aiming && BodyTarget is { } bodyHit && Input.IsMouseButtonPressed(MouseButton.Left))
+        {
+            BreakPiece(bodyHit, delta);
+            return;
+        }
+        var active = aiming && Target is not null;
         if (active && Input.IsMouseButtonPressed(MouseButton.Left))
         {
             Break(Target!.Value.Block, delta);
@@ -335,8 +350,61 @@ public partial class PlayerController : CharacterBody3D
         _actionCooldown = BreakDelay;
     }
 
+    /// <summary>Breaking a block out of a block body: the same as breaking a block, on something that may move.</summary>
+    private void BreakPiece(BodyHit hit, double delta)
+    {
+        // Every swing also shoves the body a little.
+        if (_punchCooldown <= 0)
+        {
+            _net.PunchBody(hit.Body, hit.Point, -Camera.GlobalTransform.Basis.Z);
+            Sounds.PlayAt(this, hit.Point, Sounds.HitLow, 0.9f, 1.1f, -4f);
+            _punchCooldown = PunchInterval;
+        }
+        var block = _world.Content.Block(hit.Block);
+        if (!block.IsBreakable)
+        {
+            StopBreaking();
+            return;
+        }
+        if (_net.LocalCreative)
+        {
+            if (_actionCooldown > 0)
+                return;
+            _net.RequestBreakPiece(hit.Body, hit.Local);
+            _actionCooldown = ActionRepeat;
+            return;
+        }
+
+        if (_breakingPiece != (hit.Body, hit.Local))
+        {
+            if (_actionCooldown > 0)
+                return;
+            StopBreaking();
+            _breakingPiece = (hit.Body, hit.Local);
+            BreakProgress = 0;
+            _net.StartBreakingPiece(hit.Body, hit.Local);
+        }
+
+        BreakProgress += (float)(delta / Math.Max(block.BreakSeconds, 1e-3f));
+        _net.Cracks?.ShowOn(_net.LocalId, hit.Node, hit.Local, BreakProgress);
+        if (BreakProgress < 1)
+            return;
+        _net.RequestBreakPiece(hit.Body, hit.Local);
+        _breakingPiece = null;
+        BreakProgress = 0;
+        _net.Cracks?.Hide(_net.LocalId);
+        _actionCooldown = BreakDelay;
+    }
+
     private void StopBreaking()
     {
+        if (_breakingPiece is not null)
+        {
+            _breakingPiece = null;
+            BreakProgress = 0;
+            _net.Cracks?.Hide(_net.LocalId);
+            _net.StopBreaking();
+        }
         if (_breakingPos is null)
             return;
         _breakingPos = null;
@@ -372,9 +440,27 @@ public partial class PlayerController : CharacterBody3D
             new System.Numerics.Vector3(forward.X, forward.Y, forward.Z),
             Reach, _world.IsSolid);
 
-        _highlight.Visible = Target.HasValue;
-        if (Target is { } hit)
-            _highlight.GlobalPosition = new Vector3(hit.Block.X, hit.Block.Y, hit.Block.Z);
+        // Block bodies are not in the grid: a physics ray finds them.
+        BodyTarget = null;
+        var query = PhysicsRayQueryParameters3D.Create(origin, origin + forward * Reach, BlockBodies.BodyLayer);
+        var result = GetWorld3D().DirectSpaceState.IntersectRay(query);
+        if (result.Count > 0)
+        {
+            var point = result["position"].AsVector3();
+            var distance = origin.DistanceTo(point);
+            if ((Target is not { } voxel || distance < voxel.Distance) &&
+                _net.Bodies.TryResolve(result["collider"].AsGodotObject(), point, result["normal"].AsVector3(), distance, out var bodyHit))
+            {
+                BodyTarget = bodyHit;
+                Target = null;
+            }
+        }
+
+        _highlight.Visible = Target.HasValue || BodyTarget.HasValue;
+        if (BodyTarget is { } aimed)
+            _highlight.GlobalTransform = aimed.BlockTransform;
+        else if (Target is { } hit)
+            _highlight.GlobalTransform = new Transform3D(Basis.Identity, new Vector3(hit.Block.X, hit.Block.Y, hit.Block.Z));
     }
 
     private bool OverlapsBody(BlockPos block)

@@ -1,3 +1,4 @@
+using Automs.Game.Audio;
 using Godot;
 
 namespace Automs.Game.Player;
@@ -45,6 +46,9 @@ public partial class PlayerAvatar : Node3D
     }
 
     public PlayerAvatar() : this("", Colors.White) { }
+
+    /// <summary>Plays this player's footsteps, if set.</summary>
+    public Footsteps? Footsteps { get; set; }
 
     /// <summary>Hide the name tag (for your own avatar in third person).</summary>
     public bool ShowName { get; set; } = true;
@@ -152,6 +156,8 @@ public partial class PlayerAvatar : Node3D
         var turn = Mathf.AngleDifference(_bodyYaw, _headYaw);
         if (Mathf.Abs(turn) > MaxHeadTurn)
             _bodyYaw = _headYaw - Mathf.Sign(turn) * MaxHeadTurn;
+
+        Footsteps?.Update(this, GlobalPosition, dt, _sneaking);
 
         _crouch = Mathf.MoveToward(_crouch, _sneaking ? 1 : 0, dt * 8);
         var lean = _crouch * SneakLean;

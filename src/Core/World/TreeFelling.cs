@@ -141,6 +141,41 @@ public sealed class TreeFelling
         return owner.Where(e => e.Value).Select(e => e.Key).ToList();
     }
 
+    /// <summary>
+    /// Splits blocks into the groups that still hold together (touching, corners included),
+    /// biggest first. Used when part of a felled tree breaks off.
+    /// </summary>
+    public static List<List<int>> Pieces(IReadOnlyList<BlockPos> blocks)
+    {
+        var index = new Dictionary<BlockPos, int>();
+        for (var i = 0; i < blocks.Count; i++)
+            index[blocks[i]] = i;
+        var seen = new bool[blocks.Count];
+        var pieces = new List<List<int>>();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (seen[i])
+                continue;
+            var piece = new List<int>();
+            var queue = new Queue<int>();
+            queue.Enqueue(i);
+            seen[i] = true;
+            while (queue.Count > 0)
+            {
+                var j = queue.Dequeue();
+                piece.Add(j);
+                foreach (var n in Neighbors26(blocks[j]))
+                    if (index.TryGetValue(n, out var k) && !seen[k])
+                    {
+                        seen[k] = true;
+                        queue.Enqueue(k);
+                    }
+            }
+            pieces.Add(piece);
+        }
+        return pieces.OrderByDescending(p => p.Count).ToList();
+    }
+
     private bool IsNaturalLog(VoxelWorld world, BlockPos pos) => _log[world.GetBlock(pos)] && !world.IsWorked(pos);
 
     private bool IsNaturalLeaves(VoxelWorld world, BlockPos pos) => _leaves[world.GetBlock(pos)] && !world.IsWorked(pos);

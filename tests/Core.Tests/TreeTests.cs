@@ -124,4 +124,23 @@ public sealed class TreeTests
         var leaf = treeBottom with { Y = treeBottom.Y + trunk + 1 };
         Assert.Empty(felling.Detached(world, leaf, world.GetBlock(leaf)));
     }
+
+    [Fact]
+    public void A_trunk_broken_in_the_middle_splits_into_pieces_and_leaves_are_fragile()
+    {
+        var blocks = new List<BlockPos>();
+        for (var x = 0; x < 8; x++)
+            if (x != 3)
+                blocks.Add(new BlockPos(x, 0, 0));
+        blocks.Add(new BlockPos(4, 1, 1)); // touches x = 4 only at an edge: still the same piece
+
+        var pieces = TreeFelling.Pieces(blocks);
+        Assert.Equal(2, pieces.Count);
+        Assert.Equal(5, pieces[0].Count);
+        Assert.Equal(3, pieces[1].Count);
+
+        var leaves = Content.Block(Content.BlockId(BaseBlocks.OakLeavesId)).ImpactIntegrity;
+        var log = Content.Block(Content.BlockId(BaseBlocks.OakLogId)).ImpactIntegrity;
+        Assert.True(leaves < 3f && log > 3 * leaves);
+    }
 }

@@ -88,6 +88,9 @@ public sealed class WorldSave
     /// <summary>Items lying in the world. Set before <see cref="Save"/>; filled when a world is opened.</summary>
     public List<DroppedItemRecord> Items { get; set; } = [];
 
+    /// <summary>Block bodies lying in the world (or still falling). Saved with the items.</summary>
+    public List<BlockBodyRecord> Bodies { get; set; } = [];
+
     public PlayerRecord? FindPlayer(string name) => _players.GetValueOrDefault(name);
 
     public void SetPlayer(PlayerRecord record) => _players[record.Name] = record;
@@ -100,7 +103,7 @@ public sealed class WorldSave
         WriteAtomic(Path.Combine(Directory, "players.json"),
             JsonSerializer.Serialize(new PlayersFile { FormatVersion = FormatVersion, Players = [.. _players.Values] }, Json));
         WriteAtomic(Path.Combine(Directory, "items.json"),
-            JsonSerializer.Serialize(new ItemsFile { FormatVersion = FormatVersion, Items = Items }, Json));
+            JsonSerializer.Serialize(new ItemsFile { FormatVersion = FormatVersion, Items = Items, Bodies = Bodies }, Json));
         return dirty.Count;
     }
 
@@ -121,8 +124,11 @@ public sealed class WorldSave
     private void ReadItems()
     {
         var path = Path.Combine(Directory, "items.json");
-        if (File.Exists(path))
-            Items = JsonSerializer.Deserialize<ItemsFile>(File.ReadAllText(path), Json)?.Items ?? [];
+        if (!File.Exists(path))
+            return;
+        var file = JsonSerializer.Deserialize<ItemsFile>(File.ReadAllText(path), Json);
+        Items = file?.Items ?? [];
+        Bodies = file?.Bodies ?? [];
     }
 
     private static void WriteAtomic(string path, string text)
@@ -142,6 +148,7 @@ public sealed class WorldSave
     {
         public int FormatVersion { get; init; }
         public List<DroppedItemRecord> Items { get; init; } = [];
+        public List<BlockBodyRecord> Bodies { get; init; } = [];
     }
 
     private sealed class PlayersFile
