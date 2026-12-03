@@ -33,8 +33,7 @@ public sealed class MeshData
 
     /// <summary>
     /// Per face (same on its four vertices): X = block ID, Y = blend overlay block ID or −1,
-    /// Z = shade multiplier, W = flags: bit 0 keeps straight seams between blocks (placed blocks that
-    /// don't self-blend when placed); W / 2 is the face's facing (see <see cref="SurfaceNetsMesher.FacingCode"/>),
+    /// Z = shade multiplier, W = the face's facing (see <see cref="SurfaceNetsMesher.FacingCode"/>),
     /// which picks the texture projection for the whole face.
     /// </summary>
     public Vector4[] Faces { get; }
@@ -296,8 +295,7 @@ public sealed class SurfaceNetsMesher
                             if (sources.Slice(i * 8, sourceCount[i]).Contains((ushort)overlay))
                                 weights[i] = 1;
                 }
-                var keepSeams = placed && !_content.Block(blockId).SelfBlendWhenPlaced;
-                var faceInfo = new Vector4(blockId, overlay, shade, (keepSeams ? 1 : 0) + 2 * FacingCode(flat));
+                var faceInfo = new Vector4(blockId, overlay, shade, FacingCode(flat));
 
                 var start = positions.Count;
                 for (var i = 0; i < 4; i++)
