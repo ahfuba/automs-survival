@@ -698,6 +698,8 @@ public partial class NetSession : Node
     /// </summary>
     public void AfterRemoved(BlockPos cut, ushort cutId, Vector3? cutter, bool drops)
     {
+        if (!FallingBlocks)
+            return;
         var tree = _felling.Detached(World!, cut, cutId);
         if (tree.Count > 0)
         {
@@ -712,6 +714,13 @@ public partial class NetSession : Node
         foreach (var group in _ground.Floating(World!, cut))
             Bodies.Spawn(TakeOut(group), drops);
     }
+
+    /// <summary>
+    /// Whether blocks that lose their footing fall as physics bodies (felled trees, undercut
+    /// builds and rock). Off for now: the physics is too janky, so blocks stay put, as in
+    /// Minecraft. Bodies already in a save still load and behave as before.
+    /// </summary>
+    public bool FallingBlocks { get; set; }
 
     private const float TreeTipSpeed = 0.35f; // radians per second, the nudge that starts a felled tree's fall
 

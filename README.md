@@ -9,8 +9,7 @@ A procedurally generated survival builder, made for multiplayer. Gather, build, 
 - Seeded terrain with smooth natural shapes, and crisp blocks wherever a player has dug or built
 - Mining with break times, placing blocks, item drops and pickup
 - Inventory, hotbar, and crafting (2 × 2 in the inventory, 3 × 3 at a workbench)
-- Trees that fall when cut. Anything that loses its connection to the ground falls as a physics body, and each block can break on impact.
-- Footstep sounds for each ground type, plus impact sounds
+- Footstep sounds for each ground type, and leaves rustle when broken
 - Multiplayer: host a game, join one, or run a dedicated server
 
 The full design and roadmap are in [PLAN.md](PLAN.md).

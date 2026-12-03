@@ -20,7 +20,7 @@ namespace Automs.Game;
 /// <item>Mode: none (single-player), <c>--host</c>, <c>--server</c> (dedicated, run with --headless),
 /// <c>--join=address</c>, or <c>--bot=address</c> (a scripted test player).</item>
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
-/// <c>--creative</c> (single-player or host).</item>
+/// <c>--creative</c> (single-player or host), <c>--falling-blocks</c> (turns on falling blocks, which are off for now).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
 /// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-float[=seconds] --demo-undercut[=seconds] --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
@@ -52,6 +52,8 @@ public partial class Main : Node3D
         if (_args.TryGetValue("shaping", out var sh) && float.TryParse(sh, CultureInfo.InvariantCulture, out var shaping))
             _net.Mesher.Shaping = shaping;
         _net.StartCreative = _args.ContainsKey("creative");
+        _net.FallingBlocks = _args.ContainsKey("falling-blocks")
+            || _args.ContainsKey("demo-fell") || _args.ContainsKey("demo-float") || _args.ContainsKey("demo-undercut");
         _net.StatusChanged += text => _status.Text = text;
         _net.WorldReady += OnWorldReady;
 
