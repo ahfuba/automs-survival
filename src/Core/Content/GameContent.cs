@@ -64,6 +64,8 @@ public sealed class GameContent
 
         _blockDrops = Blocks.Select(e =>
         {
+            if (!e.Value.DropsItem)
+                return NoItem;
             var drop = e.Value.Drops ?? e.Id;
             if (Items.TryGet(drop, out var item))
                 return item.RuntimeId;

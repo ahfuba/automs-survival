@@ -13,9 +13,16 @@ public static class BaseBlocks
     public static readonly ResourceId StoneId = ResourceId.Base("stone");
     public static readonly ResourceId DeepslateId = ResourceId.Base("deepslate");
     public static readonly ResourceId BedrockId = ResourceId.Base("bedrock");
+    public static readonly ResourceId OakLogId = ResourceId.Base("oak_log");
+    public static readonly ResourceId OakLeavesId = ResourceId.Base("oak_leaves");
+    public static readonly ResourceId PineLogId = ResourceId.Base("pine_log");
+    public static readonly ResourceId PineLeavesId = ResourceId.Base("pine_leaves");
 
     public static readonly TagKey MineableShovel = TagKey.Parse("#base:mineable/shovel");
     public static readonly TagKey MineablePickaxe = TagKey.Parse("#base:mineable/pickaxe");
+    public static readonly TagKey MineableAxe = TagKey.Parse("#base:mineable/axe");
+    public static readonly TagKey Logs = TagKey.Parse("#base:logs");
+    public static readonly TagKey Leaves = TagKey.Parse("#base:leaves");
 
     public static void Register(GameContent content)
     {
@@ -26,11 +33,19 @@ public static class BaseBlocks
         blocks.Register(SandId, new BlockType { Hardness = 0.5f, Smoothness = 1f, Color = (0.80f, 0.72f, 0.48f) });
         blocks.Register(StoneId, new BlockType { Hardness = 1.5f, Smoothness = 0.35f, Jaggedness = 0.7f, Color = (0.46f, 0.46f, 0.48f) });
         blocks.Register(DeepslateId, new BlockType { Hardness = 3f, Smoothness = 0.25f, Jaggedness = 0.8f, Color = (0.24f, 0.24f, 0.28f) });
+        // Trees: blocky trunks, soft fluffy canopies. Leaves are quick to clear and drop nothing yet.
+        blocks.Register(OakLogId, new BlockType { Hardness = 2f, Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.36f, 0.26f, 0.16f) });
+        blocks.Register(OakLeavesId, new BlockType { Hardness = 0.2f, Smoothness = 1f, Jaggedness = 0.6f, DropsItem = false, Color = (0.22f, 0.42f, 0.14f) });
+        blocks.Register(PineLogId, new BlockType { Hardness = 2f, Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.28f, 0.20f, 0.14f) });
+        blocks.Register(PineLeavesId, new BlockType { Hardness = 0.2f, Smoothness = 0.8f, Jaggedness = 0.7f, DropsItem = false, Color = (0.12f, 0.29f, 0.17f) });
         blocks.Register(BedrockId, new BlockType { Hardness = -1f, Smoothness = 0.15f, Jaggedness = 0.9f, Color = (0.10f, 0.10f, 0.11f) });
 
         content.BlockTags.Define(MineableShovel, [
             TagEntry.Parse("base:grass"), TagEntry.Parse("base:dirt"), TagEntry.Parse("base:sand"),
         ]);
+        content.BlockTags.Define(Logs, [TagEntry.Parse("base:oak_log"), TagEntry.Parse("base:pine_log")]);
+        content.BlockTags.Define(Leaves, [TagEntry.Parse("base:oak_leaves"), TagEntry.Parse("base:pine_leaves")]);
+        content.BlockTags.Define(MineableAxe, [TagEntry.Parse("#base:logs")]);
         content.BlockTags.Define(MineablePickaxe, [
             TagEntry.Parse("base:stone"), TagEntry.Parse("base:deepslate"),
         ]);

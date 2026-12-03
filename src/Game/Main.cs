@@ -22,7 +22,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
 /// <c>--creative</c> (single-player or host).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --demo-drops --inventory
+/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --demo-drops --demo-crack --inventory
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -117,6 +117,18 @@ public partial class Main : Node3D
 
         var streamer = new ChunkStreamer(world, _net.Mesher) { Name = "Terrain" };
         AddChild(streamer);
+        var cracks = new BreakCracks(world) { Name = "Cracks" };
+        AddChild(cracks);
+        _net.Cracks = cracks;
+        if (_args.ContainsKey("demo-crack"))
+        {
+            // Debug: cracks at three stages on blocks in front of spawn.
+            for (var i = 0; i < 3; i++)
+            {
+                var x = -1 + i;
+                cracks.Show(-1 - i, new BlockPos(x, world.Generator.SurfaceHeight(x, -3), -3), 0.3f + i * 0.3f);
+            }
+        }
 
         _player = new PlayerController(world, streamer, _net, PlayerAvatar.ColorFor(_net.LocalId))
         {

@@ -34,6 +34,7 @@ public partial class PlayerController : CharacterBody3D
     private const float Reach = 5f;
     private const float LookSensitivity = 0.0025f;
     private const double ActionRepeat = 0.22;
+    private const double BreakDelay = 0.25; // pause after breaking a block before the next one starts
     private const float ThirdPersonDistance = 4f;
 
     private readonly VoxelWorld _world;
@@ -45,6 +46,8 @@ public partial class PlayerController : CharacterBody3D
     private MeshInstance3D _highlight = null!;
     private PlayerAvatar _avatar = null!;
     private double _actionCooldown;
+    private BlockPos? _breakingPos;
+    private ushort _breakingBlock;
 
     public PlayerController(VoxelWorld world, ChunkStreamer streamer, NetSession net, Color color)
     {
@@ -70,6 +73,9 @@ public partial class PlayerController : CharacterBody3D
 
     /// <summary>False until the terrain under the player has loaded; until then the player is held in place.</summary>
     public bool TerrainReady { get; private set; }
+
+    /// <summary>How far through breaking the targeted block (0–1), or 0 when not breaking.</summary>
+    public float BreakProgress { get; private set; }
 
     /// <summary>The selected hotbar slot (0–8).</summary>
     public int SelectedSlot { get; private set; }
@@ -249,23 +255,75 @@ public partial class PlayerController : CharacterBody3D
         _actionCooldown = Math.Max(0, _actionCooldown - delta);
         _avatar.SetState(GlobalPosition, Yaw, Pitch, Sneaking, smooth: false);
         UpdateTarget();
-        if (InputBlocked || Input.MouseMode != Input.MouseModeEnum.Captured || Target is not { } hit || _actionCooldown > 0)
+        var active = !InputBlocked && Input.MouseMode == Input.MouseModeEnum.Captured && Target is not null;
+        if (active && Input.IsMouseButtonPressed(MouseButton.Left))
+        {
+            Break(Target!.Value.Block, delta);
+            return;
+        }
+        StopBreaking();
+        if (!active || _actionCooldown > 0 || !Input.IsMouseButtonPressed(MouseButton.Right))
             return;
 
-        if (Input.IsMouseButtonPressed(MouseButton.Left))
+        var place = Target!.Value.Adjacent;
+        var stack = _net.LocalInventory[SelectedSlot];
+        if (!stack.IsEmpty && _world.Content.BlockOf(stack.Item) >= 0 && !_world.IsSolid(place) && !OverlapsBody(place))
+            _net.RequestPlace(place, SelectedSlot);
+        _actionCooldown = ActionRepeat;
+    }
+
+    /// <summary>
+    /// Holding the button on a block: cracks spread over it, and when they finish it breaks.
+    /// Creative mode breaks at once. Moving to another block starts over.
+    /// </summary>
+    private void Break(BlockPos pos, double delta)
+    {
+        var id = _world.GetBlock(pos);
+        var block = _world.Content.Block(id);
+        if (!block.IsBreakable)
         {
-            if (_world.Content.Block(_world.GetBlock(hit.Block)).IsBreakable)
-                _net.RequestBreak(hit.Block);
-            _actionCooldown = ActionRepeat;
+            StopBreaking();
+            return;
         }
-        else if (Input.IsMouseButtonPressed(MouseButton.Right))
+        if (_net.LocalCreative)
         {
-            var place = hit.Adjacent;
-            var stack = _net.LocalInventory[SelectedSlot];
-            if (!stack.IsEmpty && _world.Content.BlockOf(stack.Item) >= 0 && !_world.IsSolid(place) && !OverlapsBody(place))
-                _net.RequestPlace(place, SelectedSlot);
+            if (_actionCooldown > 0)
+                return;
+            _net.RequestBreak(pos);
             _actionCooldown = ActionRepeat;
+            return;
         }
+
+        if (_breakingPos != pos || _breakingBlock != id)
+        {
+            if (_actionCooldown > 0)
+                return;
+            StopBreaking();
+            _breakingPos = pos;
+            _breakingBlock = id;
+            BreakProgress = 0;
+            _net.StartBreaking(pos);
+        }
+
+        BreakProgress += (float)(delta / Math.Max(block.BreakSeconds, 1e-3f));
+        _net.Cracks?.Show(_net.LocalId, pos, BreakProgress);
+        if (BreakProgress < 1)
+            return;
+        _net.RequestBreak(pos);
+        _breakingPos = null;
+        BreakProgress = 0;
+        _net.Cracks?.Hide(_net.LocalId);
+        _actionCooldown = BreakDelay;
+    }
+
+    private void StopBreaking()
+    {
+        if (_breakingPos is null)
+            return;
+        _breakingPos = null;
+        BreakProgress = 0;
+        _net.Cracks?.Hide(_net.LocalId);
+        _net.StopBreaking();
     }
 
     /// <summary>Middle click: select the looked-at block's item if it is on the hotbar, else fetch it.</summary>

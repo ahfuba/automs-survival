@@ -28,11 +28,12 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 4;
+    public const int ProtocolVersion = 5;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
     private const float EditReachSlack = 3f;
+    private const double BreakTimeSlack = 0.75; // accept breaks this fraction of the full time in (network jitter)
 
     public enum Role { Offline, Host, DedicatedServer, Client, Bot }
 
@@ -74,6 +75,9 @@ public partial class NetSession : Node
 
     /// <summary>Terrain colliders: around every player on a server, around the local player on a client.</summary>
     public TerrainCollision? Collision { get; private set; }
+
+    /// <summary>Where breaking cracks are drawn (set by the game once there is something to draw).</summary>
+    public BreakCracks? Cracks { get; set; }
 
     /// <summary>Items lying in the world.</summary>
     public ItemSync Items { get; private set; } = null!;
@@ -234,8 +238,18 @@ public partial class NetSession : Node
     {
         if (_save?.FindPlayer(name) is { } record)
             return (new Vector3((float)record.X, (float)record.Y, (float)record.Z), record.Yaw, record.Pitch);
-        var surface = World!.Generator.SurfaceHeight(0, 0);
-        return (new Vector3(0.5f, surface + 1.05f, 0.5f), 0, 0);
+        // The nearest column to the world's middle with room to stand (not inside a tree).
+        for (var r = 0; r <= 12; r++)
+        for (var dz = -r; dz <= r; dz++)
+        for (var dx = -r; dx <= r; dx++)
+        {
+            if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != r)
+                continue;
+            var surface = World!.Generator.SurfaceHeight(dx, dz);
+            if (!World.IsSolid(new BlockPos(dx, surface + 1, dz)) && !World.IsSolid(new BlockPos(dx, surface + 2, dz)))
+                return (new Vector3(dx + 0.5f, surface + 1.05f, dz + 0.5f), 0, 0);
+        }
+        return (new Vector3(0.5f, World!.Generator.SurfaceHeight(0, 0) + 1.05f, 0.5f), 0, 0);
     }
 
     // ── Saving ──────────────────────────────────────────────────────────────
@@ -285,7 +299,24 @@ public partial class NetSession : Node
 
     // ── What the local player does ──────────────────────────────────────────
 
-    /// <summary>Asks to break a block. Applied only if the server agrees; the block drops as an item.</summary>
+    /// <summary>Tells the server (and so other players) that the local player started breaking a block.</summary>
+    public void StartBreaking(BlockPos pos)
+    {
+        if (IsAuthority)
+            HandleBreakStart(LocalId, pos);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitBreakStart, pos.X, pos.Y, pos.Z);
+    }
+
+    public void StopBreaking()
+    {
+        if (IsAuthority)
+            HandleBreakStop(LocalId);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitBreakStop);
+    }
+
+    /// <summary>Asks to break a block once its break time has passed. The block drops as an item.</summary>
     public void RequestBreak(BlockPos pos)
     {
         if (IsAuthority)
@@ -401,20 +432,32 @@ public partial class NetSession : Node
         }
         SendLocalState(feet, yaw, 0);
 
+        // Breaking takes time now: start, wait out the break time, then break.
+        var second = new BlockPos(-4, World.Generator.SurfaceHeight(-4, -9), -9);
         if (_botStep == 0 && _botTime > 1.5)
         {
             _botStep = 1;
-            RequestBreak(hole);
-            RequestBreak(new BlockPos(-4, World.Generator.SurfaceHeight(-4, -9), -9));
+            StartBreaking(hole);
         }
-        else if (_botStep == 1 && _botTime > 4.5 && !_clientInventory[0].IsEmpty)
+        else if (_botStep == 1 && _botTime > 2.6)
         {
             _botStep = 2;
-            RequestPlace(new BlockPos(-3, World.Generator.SurfaceHeight(-3, -9) + 1, -9), 0);
+            RequestBreak(hole);
+            StartBreaking(second);
         }
-        else if (_botStep == 2 && _botTime > 7)
+        else if (_botStep == 2 && _botTime > 3.7)
         {
             _botStep = 3;
+            RequestBreak(second);
+        }
+        else if (_botStep == 3 && _botTime > 4.8 && !_clientInventory[0].IsEmpty)
+        {
+            _botStep = 4;
+            RequestPlace(new BlockPos(-3, World.Generator.SurfaceHeight(-3, -9) + 1, -9), 0);
+        }
+        else if (_botStep == 4 && _botTime > 7)
+        {
+            _botStep = 5;
             Act(new InventoryAction(InventoryActionKind.Drop, 0, 0));
         }
     }
@@ -434,6 +477,10 @@ public partial class NetSession : Node
         public bool Sneaking { get; set; }
         public bool Creative { get; set; }
         public Inventory Inventory { get; } = new();
+
+        /// <summary>The block they are breaking and when they started (server clock, seconds).</summary>
+        public BlockPos? BreakingPos { get; set; }
+        public double BreakingSince { get; set; }
 
         /// <summary>The last inventory action of theirs that was applied, echoed in snapshots.</summary>
         public int LastAction { get; set; }
@@ -572,11 +619,61 @@ public partial class NetSession : Node
         var current = World.GetBlock(pos);
         if (!_content.IsSolid(current) || !_content.Block(current).IsBreakable)
             return;
+        if (!player.Creative)
+        {
+            // Breaking takes time: the player must have started on this block long enough ago.
+            var elapsed = Now - player.BreakingSince;
+            if (player.BreakingPos != pos || elapsed < _content.Block(current).BreakSeconds * BreakTimeSlack)
+                return;
+        }
+        HandleBreakStop(sender);
         if (!SetBlockEverywhere(pos, GameContent.Air))
             return;
         var drop = _content.DropOf(current);
         if (!player.Creative && drop != GameContent.NoItem)
             Items.DropFromBlock(pos, new ItemStack(drop, 1));
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitBreakStart(int x, int y, int z)
+    {
+        if (IsAuthority)
+            HandleBreakStart(Multiplayer.GetRemoteSenderId(), new BlockPos(x, y, z));
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitBreakStop()
+    {
+        if (IsAuthority)
+            HandleBreakStop(Multiplayer.GetRemoteSenderId());
+    }
+
+    private static double Now => Time.GetTicksMsec() / 1000.0;
+
+    private void HandleBreakStart(long id, BlockPos pos)
+    {
+        if (World is null || !_players.TryGetValue(id, out var player) || !CanReach(player, pos))
+            return;
+        player.BreakingPos = pos;
+        player.BreakingSince = Now;
+        var seconds = _content.Block(World.GetBlock(pos)).BreakSeconds;
+        if (float.IsInfinity(seconds))
+            return;
+        if (Mode is Role.Host or Role.DedicatedServer)
+            Rpc(MethodName.BreakingStarted, id, pos.X, pos.Y, pos.Z, seconds);
+        if (id != LocalId)
+            Cracks?.ShowTimed(id, pos, seconds);
+    }
+
+    private void HandleBreakStop(long id)
+    {
+        if (!_players.TryGetValue(id, out var player) || player.BreakingPos is null)
+            return;
+        player.BreakingPos = null;
+        if (Mode is Role.Host or Role.DedicatedServer)
+            Rpc(MethodName.BreakingStopped, id);
+        if (id != LocalId)
+            Cracks?.Hide(id);
     }
 
     private void HandlePlace(long sender, int x, int y, int z, int slot)
@@ -747,6 +844,20 @@ public partial class NetSession : Node
     private void BlockChanged(int x, int y, int z, int id) => World?.SetBlock(new BlockPos(x, y, z), (ushort)id);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void BreakingStarted(long id, int x, int y, int z, float seconds)
+    {
+        if (id != LocalId)
+            Cracks?.ShowTimed(id, new BlockPos(x, y, z), seconds);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void BreakingStopped(long id)
+    {
+        if (id != LocalId)
+            Cracks?.Hide(id);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void PlayerJoined(long id, string name)
     {
         if (id == LocalId)
@@ -788,6 +899,7 @@ public partial class NetSession : Node
 
     private void DespawnAvatar(long id)
     {
+        Cracks?.Hide(id);
         if (_avatars.Remove(id, out var avatar))
             avatar.QueueFree();
     }

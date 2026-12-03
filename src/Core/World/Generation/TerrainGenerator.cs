@@ -10,8 +10,8 @@ namespace Automs.Core.World.Generation;
 /// </summary>
 /// <remarks>
 /// Layers (top to bottom): surface (grass/sand over a few blocks of dirt), stone (the bulk),
-/// deepslate (blending in around Y −160), bedrock (the bottom few blocks).
-/// Caves, ores, biomes and water come later.
+/// deepslate (blending in around Y −160), bedrock (the bottom few blocks). Trees on top come
+/// from <see cref="TreeGenerator"/>. Caves, ores, biomes and water come later.
 /// </remarks>
 public sealed class TerrainGenerator
 {
@@ -46,7 +46,10 @@ public sealed class TerrainGenerator
         _stone = content.BlockId(BaseBlocks.StoneId);
         _deepslate = content.BlockId(BaseBlocks.DeepslateId);
         _bedrock = content.BlockId(BaseBlocks.BedrockId);
+        Trees = new TreeGenerator(settings, content, this);
     }
+
+    public TreeGenerator Trees { get; }
 
     /// <summary>The Y of the topmost solid block in a column.</summary>
     public int SurfaceHeight(int x, int z)
@@ -67,7 +70,10 @@ public sealed class TerrainGenerator
     {
         if (y < _settings.MinY || y >= _settings.MaxY)
             return GameContent.Air;
-        return ColumnBlock(x, y, z, SurfaceHeight(x, z), SurfaceDepth(x, z), DeepslateTop(x, z));
+        var height = SurfaceHeight(x, z);
+        if (y > height)
+            return y <= height + TreeGenerator.MaxHeight ? Trees.BlockAt(x, y, z) : GameContent.Air;
+        return ColumnBlock(x, y, z, height, SurfaceDepth(x, z), DeepslateTop(x, z));
     }
 
     public Chunk Generate(ChunkPos pos)
@@ -75,7 +81,7 @@ public sealed class TerrainGenerator
         var size = _settings.ChunkSize;
         var chunk = new Chunk(pos, size);
         int minY = pos.Y * size, maxY = minY + size - 1;
-        if (minY > MaxTerrainHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
+        if (minY > MaxTerrainHeight + TreeGenerator.MaxHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
             return chunk; // all air, nothing to compute
 
         int baseX = pos.X * size, baseZ = pos.Z * size;
@@ -88,9 +94,18 @@ public sealed class TerrainGenerator
             heights[x + z * size] = h;
             highest = Math.Max(highest, h);
         }
-        if (minY > highest)
+        if (minY > highest + TreeGenerator.MaxHeight)
             return chunk;
 
+        if (minY <= highest)
+            FillTerrain(chunk, heights, baseX, baseZ, minY, maxY);
+        PlaceTrees(chunk, baseX, baseZ, minY, maxY);
+        return chunk;
+    }
+
+    private void FillTerrain(Chunk chunk, ReadOnlySpan<int> heights, int baseX, int baseZ, int minY, int maxY)
+    {
+        var size = _settings.ChunkSize;
         var cells = chunk.AllocateForGeneration();
         for (var z = 0; z < size; z++)
         for (var x = 0; x < size; x++)
@@ -105,8 +120,24 @@ public sealed class TerrainGenerator
             for (var wy = minY; wy <= top; wy++)
                 cells[chunk.Index(x, wy - minY, z)] = ColumnBlock(wx, wy, wz, height, depth, deepslateTop);
         }
-        return chunk;
     }
+
+    /// <summary>Adds the parts of any trees (rooted here or next door) that fall in this chunk.</summary>
+    private void PlaceTrees(Chunk chunk, int baseX, int baseZ, int minY, int maxY)
+    {
+        var size = _settings.ChunkSize;
+        Trees.ForEachBlock(baseX, minY, baseZ, baseX + size - 1, maxY, baseZ + size - 1, (x, y, z, id) =>
+        {
+            var cells = chunk.AllocateForGeneration();
+            var index = chunk.Index(x - baseX, y - minY, z - baseZ);
+            var existing = cells[index];
+            if (existing != GameContent.Air && !IsTreeBlock(existing))
+                return; // never carve into terrain
+            cells[index] = Trees.Combine(existing, id);
+        });
+    }
+
+    private bool IsTreeBlock(ushort id) => id != _grass && id != _dirt && id != _sand && id != _stone && id != _deepslate && id != _bedrock;
 
     private ushort ColumnBlock(int x, int y, int z, int height, int surfaceDepth, int deepslateTop)
     {

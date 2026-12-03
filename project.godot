@@ -19,3 +19,4 @@ project/assembly_name="AutomsSurvival"
 [rendering]
 
 textures/canvas_textures/default_texture_filter=0
+textures/decals/filter=2
