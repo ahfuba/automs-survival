@@ -14,7 +14,7 @@ uniform float edge_noise = 0.55;
 
 varying vec3 world_pos;
 varying vec3 world_normal;
-varying flat vec4 face;    // block ID, overlay ID (−1 none), shade, player-placed
+varying flat vec4 face;    // block ID, overlay ID (−1 none), shade, keep seams (no self blending)
 varying flat vec4 corners; // overlay weight at face UV (0,0), (1,0), (1,1), (0,1)
 
 void vertex() {

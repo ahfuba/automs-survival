@@ -36,6 +36,12 @@ public sealed class BlockType
     public bool SelfBlend { get; init; }
 
     /// <summary>
+    /// Whether <see cref="SelfBlend"/> still applies when a player placed the block. On for loose
+    /// materials (a dumped pile of dirt looks like ground); off for ones that should read as built.
+    /// </summary>
+    public bool SelfBlendWhenPlaced { get; init; }
+
+    /// <summary>
     /// Global blending: how strongly this material spreads over its neighbors' faces in natural terrain: where two
     /// materials meet, the higher priority creeps over the lower along a ragged pixel edge.
     /// Zero (stone, deepslate) neither spreads nor is spread over: hard edges.

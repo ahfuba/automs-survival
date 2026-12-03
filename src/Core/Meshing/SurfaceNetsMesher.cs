@@ -33,7 +33,7 @@ public sealed class MeshData
 
     /// <summary>
     /// Per face (same on its four vertices): X = block ID, Y = blend overlay block ID or −1,
-    /// Z = shade multiplier, W = 1 if a player placed this block (drawn crisp: no blending).
+    /// Z = shade multiplier, W = 1 to keep straight seams between blocks (placed blocks that don't self-blend when placed).
     /// </summary>
     public Vector4[] Faces { get; }
 
@@ -294,7 +294,8 @@ public sealed class SurfaceNetsMesher
                             if (sources.Slice(i * 8, sourceCount[i]).Contains((ushort)overlay))
                                 weights[i] = 1;
                 }
-                var faceInfo = new Vector4(blockId, overlay, shade, placed ? 1 : 0);
+                var keepSeams = placed && !_content.Block(blockId).SelfBlendWhenPlaced;
+                var faceInfo = new Vector4(blockId, overlay, shade, keepSeams ? 1 : 0);
 
                 var start = positions.Count;
                 for (var i = 0; i < 4; i++)
