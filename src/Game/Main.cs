@@ -126,7 +126,9 @@ public partial class Main : Node3D
             for (var i = 0; i < 3; i++)
             {
                 var x = -1 + i;
-                cracks.Show(-1 - i, new BlockPos(x, world.Generator.SurfaceHeight(x, -3), -3), 0.3f + i * 0.3f);
+                var pos = new BlockPos(x, world.Generator.SurfaceHeight(x, -3), -3);
+                cracks.Show(-1 - i, pos, 0.3f + i * 0.3f);
+                GD.Print($"Demo crack at {pos.X},{pos.Y},{pos.Z}");
             }
         }
 

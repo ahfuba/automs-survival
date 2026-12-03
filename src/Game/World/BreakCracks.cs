@@ -8,13 +8,19 @@ namespace Automs.Game.World;
 /// Drawn with decals, so they follow the real surface whether it is smooth or blocky.
 /// </summary>
 /// <remarks>
-/// The crack art is generated (pixel-art random cracks in 10 stages) until real textures exist.
+/// The stages are <c>assets/textures/util/breaking_1.png</c>, <c>breaking_2.png</c>, … (as many as
+/// exist); if there are none, generated random cracks stand in.
 /// </remarks>
 public partial class BreakCracks : Node3D
 {
-    public const int Stages = 10;
+    private const string Folder = "res://assets/textures/util/";
+    private const int GeneratedStages = 10;
     private const int TextureSize = 16;
-    private const float BoxSize = 1.2f; // a little over a block, to catch rounded surfaces
+    // The decal box is a little over a block, to catch rounded surfaces. The texture gets a
+    // transparent border to match, so its 16 pixels still cover exactly one block and line up
+    // with the block's own texture pixels.
+    private const int Padding = 2;
+    private const float BoxSize = (TextureSize + 2f * Padding) / TextureSize;
 
     private static ImageTexture[]? _textures;
 
@@ -54,7 +60,8 @@ public partial class BreakCracks : Node3D
         {
             if (entry.Duration > 0)
                 entry.Progress = (float)Math.Min(0.99, entry.Progress + delta / entry.Duration);
-            var stage = Math.Clamp((int)(entry.Progress * Stages), 0, Stages - 1);
+            var stages = Textures().Length;
+            var stage = Math.Clamp((int)(entry.Progress * stages), 0, stages - 1);
             if (stage == entry.Stage)
                 continue;
             entry.Stage = stage;
@@ -107,12 +114,39 @@ public partial class BreakCracks : Node3D
             Hide(key);
     }
 
-    /// <summary>Ten crack stages from one random crack pattern, revealed a bit more each stage.</summary>
+    /// <summary>The crack stages, loaded (or generated) on first use, each padded to the decal box.</summary>
     private static ImageTexture[] Textures()
     {
         if (_textures is not null)
             return _textures;
 
+        var images = new List<Image>();
+        for (var n = 1; BlockTextureAtlas.Load($"{Folder}breaking_{n}.png") is { } image; n++)
+            images.Add(image);
+        if (images.Count == 0)
+            images = Generated();
+        else
+            GD.Print($"Breaking stages: {images.Count} loaded from {Folder}");
+
+        _textures = [.. images.Select(image => ImageTexture.CreateFromImage(Padded(image)))];
+        return _textures;
+    }
+
+    /// <summary>The 16 × 16 image centered in a transparent border, with mipmaps.</summary>
+    private static Image Padded(Image image)
+    {
+        var size = TextureSize + 2 * Padding;
+        var source = (Image)image.Duplicate();
+        source.ClearMipmaps();
+        var padded = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
+        padded.BlitRect(source, new Rect2I(0, 0, TextureSize, TextureSize), new Vector2I(Padding, Padding));
+        padded.GenerateMipmaps();
+        return padded;
+    }
+
+    /// <summary>Stand-in stages from one random crack pattern, revealed a bit more each stage.</summary>
+    private static List<Image> Generated()
+    {
         // Random walks branching out from near the middle; each pixel remembers when it appeared.
         var order = new int[TextureSize * TextureSize];
         Array.Fill(order, int.MaxValue);
@@ -135,17 +169,17 @@ public partial class BreakCracks : Node3D
             }
         }
 
-        _textures = new ImageTexture[Stages];
-        for (var stage = 0; stage < Stages; stage++)
+        var images = new List<Image>();
+        for (var stage = 0; stage < GeneratedStages; stage++)
         {
-            var shown = step * (stage + 1) / Stages;
+            var shown = step * (stage + 1) / GeneratedStages;
             var image = Image.CreateEmpty(TextureSize, TextureSize, false, Image.Format.Rgba8);
             for (var y = 0; y < TextureSize; y++)
             for (var x = 0; x < TextureSize; x++)
                 image.SetPixel(x, y, order[x + y * TextureSize] < shown ? new Color(0.05f, 0.04f, 0.03f, 0.8f) : Colors.Transparent);
-            _textures[stage] = ImageTexture.CreateFromImage(image);
+            images.Add(image);
         }
-        return _textures;
+        return images;
     }
 
     private sealed class Entry(BlockPos pos, Node3D root, List<Decal> decals)

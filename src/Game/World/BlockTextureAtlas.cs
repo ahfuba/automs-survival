@@ -103,7 +103,7 @@ public sealed class BlockTextureAtlas
     /// Loads through Godot's importer when the file has been imported, else straight from the PNG
     /// (so a new texture shows up before the editor has seen it). Always 16 × 16 RGBA with mipmaps.
     /// </summary>
-    private static Image? Load(string path)
+    internal static Image? Load(string path)
     {
         Image? image = null;
         if (ResourceLoader.Exists(path))
