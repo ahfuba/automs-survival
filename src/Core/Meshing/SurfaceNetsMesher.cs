@@ -8,19 +8,40 @@ namespace Automs.Core.Meshing;
 /// <summary>Triangle mesh data for one chunk, in chunk-local meters. Engine-independent.</summary>
 public sealed class MeshData
 {
-    public static readonly MeshData Empty = new([], [], [], []);
+    public static readonly MeshData Empty = new([], [], [], [], [], [], []);
 
-    public MeshData(Vector3[] positions, Vector3[] normals, Vector3[] colors, int[] indices)
+    public MeshData(Vector3[] positions, Vector3[] normals, Vector3[] colors, Vector2[] faceUvs,
+        Vector4[] faces, Vector4[] corners, int[] indices)
     {
         Positions = positions;
         Normals = normals;
         Colors = colors;
+        FaceUvs = faceUvs;
+        Faces = faces;
+        Corners = corners;
         Indices = indices;
     }
 
     public Vector3[] Positions { get; }
     public Vector3[] Normals { get; }
+
+    /// <summary>The block's fallback color (sRGB) times its shade, for faces without a texture.</summary>
     public Vector3[] Colors { get; }
+
+    /// <summary>Where the vertex sits on its block face: (0, 0) to (1, 1). Used to place blend edges.</summary>
+    public Vector2[] FaceUvs { get; }
+
+    /// <summary>
+    /// Per face (same on its four vertices): X = block ID, Y = blend overlay block ID or −1,
+    /// Z = shade multiplier, W unused.
+    /// </summary>
+    public Vector4[] Faces { get; }
+
+    /// <summary>
+    /// Per face: how much the overlay reaches each corner (1 = touches the overlay material),
+    /// for face UVs (0, 0), (1, 0), (1, 1), (0, 1) in X, Y, Z, W.
+    /// </summary>
+    public Vector4[] Corners { get; }
 
     /// <summary>Triangles, three indices each, clockwise when seen from outside (Godot's front-face order).</summary>
     public int[] Indices { get; }
@@ -89,6 +110,7 @@ public sealed class SurfaceNetsMesher
         var solid = _content.SolidTable;
         var smoothTable = _content.SmoothnessTable;
         var jagTable = _content.JaggednessTable;
+        var priority = _content.BlendPriorityTable;
         var n = size + 2;
         var shaping = Shaping;
 
@@ -182,8 +204,16 @@ public sealed class SurfaceNetsMesher
         var positions = new List<Vector3>();
         var normals = new List<Vector3>();
         var colors = new List<Vector3>();
+        var faceUvs = new List<Vector2>();
+        var faces = new List<Vector4>();
+        var corners = new List<Vector4>();
         var indices = new List<int>();
         Span<int> quad = stackalloc int[4];
+        Span<ushort> sources = stackalloc ushort[32];
+        Span<int> sourceCount = stackalloc int[4];
+        Span<int> blockPos = stackalloc int[3];
+        Span<Vector2> quadUv = stackalloc Vector2[4];
+        ReadOnlySpan<Vector2> uvOf = [new(0, 0), new(1, 0), new(1, 1), new(0, 1)];
 
         // Quads: one per block face between solid and air. This chunk owns faces whose lower
         // sample is inside it (0..size−1), so neighbors never duplicate faces.
@@ -208,13 +238,16 @@ public sealed class SurfaceNetsMesher
                 var b = CellAround(x, y, z, u, v, 0, -1, cellsPerAxis);
                 var c = CellAround(x, y, z, u, v, 0, 0, cellsPerAxis);
                 var d = CellAround(x, y, z, u, v, -1, 0, cellsPerAxis);
+                // Face UVs follow a→b→c→d whatever the winding.
                 if (here)
                 {
                     quad[0] = a; quad[1] = d; quad[2] = c; quad[3] = b;
+                    quadUv[0] = uvOf[0]; quadUv[1] = uvOf[3]; quadUv[2] = uvOf[2]; quadUv[3] = uvOf[1];
                 }
                 else
                 {
                     quad[0] = a; quad[1] = b; quad[2] = c; quad[3] = d;
+                    uvOf.CopyTo(quadUv);
                 }
 
                 var facing = Axis(axis) * (here ? 1f : -1f);
@@ -235,19 +268,96 @@ public sealed class SurfaceNetsMesher
                 var (r, g, bl) = _content.Block(blockId).Color;
                 var color = new Vector3(r, g, bl) * shade;
 
-                var start = positions.Count;
-                foreach (var cell in quad)
+                // Blending: a higher-priority material next to this face creeps over it from the
+                // corners it touches. Player-worked faces keep hard edges.
+                var overlay = -1;
+                var weights = Vector4.Zero;
+                if (!faceWorked && priority[blockId] > 0)
                 {
+                    var outward = here ? 1 : -1;
+                    blockPos[0] = bx; blockPos[1] = by; blockPos[2] = bz;
+                    for (var i = 0; i < 4; i++)
+                    {
+                        var count = CornerSources(samples, worked, n, blockPos, axis, u, v, i, outward, solid, sources[(i * 8)..]);
+                        sourceCount[i] = count;
+                        for (var k = 0; k < count; k++)
+                        {
+                            var id = sources[i * 8 + k];
+                            if (priority[id] > priority[blockId] && (overlay < 0 || priority[id] > priority[overlay]))
+                                overlay = id;
+                        }
+                    }
+                    if (overlay >= 0)
+                        for (var i = 0; i < 4; i++)
+                            if (sources.Slice(i * 8, sourceCount[i]).Contains((ushort)overlay))
+                                weights[i] = 1;
+                }
+                var faceInfo = new Vector4(blockId, overlay, shade, 0);
+
+                var start = positions.Count;
+                for (var i = 0; i < 4; i++)
+                {
+                    var cell = quad[i];
                     positions.Add(cellVertex[cell]);
                     normals.Add(Vector3.Normalize(Vector3.Lerp(flat, cellNormal[cell], cellSmooth[cell])));
                     colors.Add(color);
+                    faceUvs.Add(quadUv[i]);
+                    faces.Add(faceInfo);
+                    corners.Add(weights);
                 }
                 indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
                 indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
             }
         }
 
-        return new MeshData(positions.ToArray(), normals.ToArray(), colors.ToArray(), indices.ToArray());
+        return new MeshData(positions.ToArray(), normals.ToArray(), colors.ToArray(), faceUvs.ToArray(),
+            faces.ToArray(), corners.ToArray(), indices.ToArray());
+    }
+
+    /// <summary>
+    /// The blocks that can blend onto one corner of a block face: those around the corner in the
+    /// face's own layer whose same side is open, and those in the layer outside it (steps up)
+    /// that are open toward the air in front of the face.
+    /// Worked cells don't count. Fills <paramref name="found"/> and returns how many.
+    /// </summary>
+    private static int CornerSources(ushort[] samples, bool[]? worked, int n, ReadOnlySpan<int> block,
+        int axis, int u, int v, int corner, int outward, ReadOnlySpan<bool> solid, Span<ushort> found)
+    {
+        var (du, dv) = corner switch { 0 => (-1, -1), 1 => (0, -1), 2 => (0, 0), _ => (-1, 0) };
+        Span<int> p = stackalloc int[3];
+        var count = 0;
+        for (var layer = 0; layer <= 1; layer++)
+        for (var j = 0; j < 4; j++)
+        {
+            int su = du + (j & 1), sv = dv + (j >> 1); // offset from the block, −1 to 1
+            block.CopyTo(p);
+            p[axis] += layer * outward;
+            p[u] += su;
+            p[v] += sv;
+            var index = SampleIndex(p[0], p[1], p[2], n);
+            var id = samples[index];
+            if (!solid[id] || (worked is not null && worked[index]))
+                continue;
+            // Only blocks whose surface meets ours count; buried ones don't show.
+            bool open;
+            if (layer == 0)
+            {
+                p[axis] += outward; // same layer: open on the side our face looks out of
+                open = !solid[samples[SampleIndex(p[0], p[1], p[2], n)]];
+            }
+            else
+            {
+                // A step up: open toward the air in front of our face.
+                open = false;
+                if (su != 0)
+                    open |= !solid[samples[SampleIndex(p[0] - (u == 0 ? su : 0), p[1] - (u == 1 ? su : 0), p[2] - (u == 2 ? su : 0), n)]];
+                if (sv != 0)
+                    open |= !solid[samples[SampleIndex(p[0] - (v == 0 ? sv : 0), p[1] - (v == 1 ? sv : 0), p[2] - (v == 2 ? sv : 0), n)]];
+            }
+            if (open)
+                found[count++] = id;
+        }
+        return count;
     }
 
     /// <summary>

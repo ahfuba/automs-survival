@@ -18,7 +18,7 @@ public partial class ChunkStreamer : Node3D
 
     private readonly VoxelWorld _world;
     private readonly SurfaceNetsMesher _mesher;
-    private readonly StandardMaterial3D _material;
+    private readonly ShaderMaterial _material;
     private readonly int _maxInFlight = Math.Max(1, System.Environment.ProcessorCount - 2);
 
     private readonly Dictionary<ChunkPos, ChunkView> _views = [];
@@ -34,12 +34,7 @@ public partial class ChunkStreamer : Node3D
     {
         _world = world;
         _mesher = mesher;
-        _material = new StandardMaterial3D
-        {
-            VertexColorUseAsAlbedo = true,
-            VertexColorIsSrgb = true,
-            Roughness = 1f,
-        };
+        _material = BlockTextureAtlas.For(world.Content).CreateTerrainMaterial();
         _world.BlockChanged += OnBlockChanged;
     }
 
@@ -220,31 +215,43 @@ public partial class ChunkStreamer : Node3D
         var origin = new Vector3(pos.X, pos.Y, pos.Z) * _world.ChunkSize;
         var vertices = new Vector3[mesh.Positions.Length];
         var normals = new Vector3[mesh.Normals.Length];
-        var colors = new Color[mesh.Colors.Length];
+        var uvs = new Vector2[mesh.FaceUvs.Length];
+        var faces = new float[vertices.Length * 4];
+        var corners = new float[vertices.Length * 4];
         for (var i = 0; i < vertices.Length; i++)
         {
             var v = mesh.Positions[i];
             var n = mesh.Normals[i];
-            var c = mesh.Colors[i];
             vertices[i] = new Vector3(v.X, v.Y, v.Z);
             normals[i] = new Vector3(n.X, n.Y, n.Z);
-            colors[i] = new Color(c.X, c.Y, c.Z);
+            uvs[i] = new Vector2(mesh.FaceUvs[i].X, mesh.FaceUvs[i].Y);
+            var f = mesh.Faces[i];
+            var c = mesh.Corners[i];
+            faces[i * 4] = f.X; faces[i * 4 + 1] = f.Y; faces[i * 4 + 2] = f.Z; faces[i * 4 + 3] = f.W;
+            corners[i * 4] = c.X; corners[i * 4 + 1] = c.Y; corners[i * 4 + 2] = c.Z; corners[i * 4 + 3] = c.W;
         }
 
         var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
         arrays[(int)Mesh.ArrayType.Vertex] = vertices;
         arrays[(int)Mesh.ArrayType.Normal] = normals;
-        arrays[(int)Mesh.ArrayType.Color] = colors;
+        arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.Custom0] = faces;
+        arrays[(int)Mesh.ArrayType.Custom1] = corners;
         arrays[(int)Mesh.ArrayType.Index] = mesh.Indices;
 
         var arrayMesh = new ArrayMesh();
-        arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, flags: CustomFormats);
         arrayMesh.SurfaceSetMaterial(0, _material);
 
         view.Mesh = new MeshInstance3D { Mesh = arrayMesh, Position = origin };
         AddChild(view.Mesh);
     }
+
+    /// <summary>Both custom vertex channels hold four full floats (block IDs need the precision).</summary>
+    private static readonly Mesh.ArrayFormat CustomFormats =
+        (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift) |
+        (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom1Shift);
 
     private sealed class ChunkView
     {

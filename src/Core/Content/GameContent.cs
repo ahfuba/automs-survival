@@ -18,6 +18,8 @@ public sealed class GameContent
     private bool[] _solid = [];
     private float[] _smoothness = [];
     private float[] _jaggedness = [];
+    private int[] _blendPriority = [];
+    private float[] _blendReach = [];
     private BlockType[] _blocks = [];
     private ItemType[] _items = [];
     private int[] _blockDrops = [];
@@ -67,6 +69,8 @@ public sealed class GameContent
         _solid = _blocks.Select(b => b.IsSolid).ToArray();
         _smoothness = _blocks.Select(b => Math.Clamp(b.Smoothness, 0f, 1f)).ToArray();
         _jaggedness = _blocks.Select(b => Math.Clamp(b.Jaggedness, 0f, 1f)).ToArray();
+        _blendPriority = _blocks.Select(b => b.IsSolid ? Math.Max(0, b.BlendPriority) : 0).ToArray();
+        _blendReach = _blocks.Select(b => Math.Clamp(b.BlendReach, 0f, 1f)).ToArray();
 
         _blockDrops = Blocks.Select(e =>
         {
@@ -131,4 +135,6 @@ public sealed class GameContent
 
     public ReadOnlySpan<float> SmoothnessTable => _smoothness;
     public ReadOnlySpan<float> JaggednessTable => _jaggedness;
+    public ReadOnlySpan<int> BlendPriorityTable => _blendPriority;
+    public ReadOnlySpan<float> BlendReachTable => _blendReach;
 }

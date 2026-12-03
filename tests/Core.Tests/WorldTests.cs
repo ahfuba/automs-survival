@@ -123,6 +123,39 @@ public class MeshingTests
     }
 
     [Fact]
+    public void Higher_priority_materials_blend_onto_neighbor_faces()
+    {
+        // A flat floor at y = 0: sand for x < 2, dirt from x = 2, and a stone strip at z = 3.
+        var size = 4;
+        var n = size + 2;
+        var samples = new ushort[n * n * n];
+        ushort sand = Content.BlockId(BaseBlocks.SandId), dirt = Content.BlockId(BaseBlocks.DirtId), stone = Content.BlockId(BaseBlocks.StoneId);
+        for (var z = -1; z <= size; z++)
+        for (var x = -1; x <= size; x++)
+            samples[(x + 1) + 1 * n + (z + 1) * n * n] = z == 3 ? stone : x < 2 ? sand : dirt;
+
+        var mesh = new SurfaceNetsMesher(Content) { Shaping = 0 }.Mesh(samples, size);
+
+        // Top faces (four vertices each, all at y = 1), keyed by the block under them.
+        var tops = new Dictionary<(int, int), (Vector4 Face, Vector4 Corners)>();
+        for (var i = 0; i < mesh.Positions.Length; i += 4)
+        {
+            if (mesh.Normals[i].Y < 0.9f)
+                continue;
+            var min = Enumerable.Range(i, 4).Select(k => mesh.Positions[k]).Aggregate(Vector3.Min);
+            tops[((int)min.X, (int)min.Z)] = (mesh.Faces[i], mesh.Corners[i]);
+        }
+
+        var next = tops[(2, 1)]; // dirt right next to sand: sand creeps over its x = 2 edge
+        Assert.Equal(dirt, (ushort)next.Face.X);
+        Assert.Equal(sand, (ushort)next.Face.Y);
+        Assert.Equal(2f, next.Corners.X + next.Corners.Y + next.Corners.Z + next.Corners.W);
+        Assert.Equal(-1f, tops[(3, 1)].Face.Y); // one block further: untouched
+        Assert.Equal(-1f, tops[(1, 1)].Face.Y); // sand is never covered by dirt
+        Assert.Equal(-1f, tops[(2, 3)].Face.Y); // stone keeps hard edges
+    }
+
+    [Fact]
     public void Empty_and_full_chunks_have_no_mesh()
     {
         var mesher = new SurfaceNetsMesher(Content);

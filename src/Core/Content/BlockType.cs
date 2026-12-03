@@ -15,7 +15,24 @@ public sealed class BlockType
     /// </summary>
     public float Hardness { get; init; } = 1f;
 
-    /// <summary>Placeholder color (linear RGB, 0–1) until the user's pixel textures exist.</summary>
+    /// <summary>
+    /// Which textures (in <c>assets/textures/blocks</c>, without ".png") the faces use. Unset faces
+    /// look for <c>name_top</c>, <c>name_side</c> or <c>name_bottom</c>, then <c>name</c>, where name is the
+    /// block's ID path. A block with no texture file is drawn in <see cref="Color"/>.
+    /// </summary>
+    public BlockTextures Textures { get; init; } = new();
+
+    /// <summary>
+    /// How strongly this material spreads over its neighbors' faces in natural terrain: where two
+    /// materials meet, the higher priority creeps over the lower along a ragged pixel edge.
+    /// Zero (stone, deepslate) neither spreads nor is spread over: hard edges.
+    /// </summary>
+    public int BlendPriority { get; init; }
+
+    /// <summary>How far, in blocks (0–1), this material spreads onto a neighbor's face.</summary>
+    public float BlendReach { get; init; } = 0.5f;
+
+    /// <summary>Fallback color (sRGB, 0–1) for faces without a texture, and for item icons until they use textures.</summary>
     public (float R, float G, float B) Color { get; init; } = (1f, 0f, 1f);
 
     /// <summary>
@@ -38,3 +55,6 @@ public sealed class BlockType
     /// <summary>Seconds to break by hand.</summary>
     public float BreakSeconds => IsBreakable ? Hardness * 1.5f : float.PositiveInfinity;
 }
+
+/// <summary>Texture names for a block's faces. Null means "find it by the block's name".</summary>
+public sealed record BlockTextures(string? Top = null, string? Side = null, string? Bottom = null);

@@ -1,5 +1,6 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
+using Automs.Game.World;
 using Godot;
 
 namespace Automs.Game.Ui;
@@ -43,9 +44,26 @@ public static class SlotPainter
             return;
         }
         var w = s * 0.87f;
-        canvas.DrawColoredPolygon([new(c.X, c.Y - s), new(c.X + w, c.Y - s / 2), c, new(c.X - w, c.Y - s / 2)], color.Lightened(0.25f));
-        canvas.DrawColoredPolygon([new(c.X - w, c.Y - s / 2), c, new(c.X, c.Y + s), new(c.X - w, c.Y + s / 2)], color);
-        canvas.DrawColoredPolygon([c, new(c.X + w, c.Y - s / 2), new(c.X + w, c.Y + s / 2), new(c.X, c.Y + s)], color.Darkened(0.3f));
+        var block = (ushort)content.BlockOf(item);
+        var atlas = BlockTextureAtlas.For(content);
+        Vector2[] top = [new(c.X, c.Y - s), new(c.X + w, c.Y - s / 2), c, new(c.X - w, c.Y - s / 2)];
+        Vector2[] left = [new(c.X - w, c.Y - s / 2), c, new(c.X, c.Y + s), new(c.X - w, c.Y + s / 2)];
+        Vector2[] right = [c, new(c.X + w, c.Y - s / 2), new(c.X + w, c.Y + s / 2), new(c.X, c.Y + s)];
+        Face(canvas, top, atlas.Face(block, 0), color, 1f, [new(0, 0), new(1, 0), new(1, 1), new(0, 1)]);
+        Face(canvas, left, atlas.Face(block, 1), color, 0.8f, [new(0, 0), new(1, 0), new(1, 1), new(0, 1)]);
+        Face(canvas, right, atlas.Face(block, 1), color, 0.6f, [new(0, 0), new(1, 0), new(1, 1), new(0, 1)]);
+    }
+
+    /// <summary>One cube face: textured and shaded if the block has a texture, else flat color.</summary>
+    private static void Face(CanvasItem canvas, Vector2[] points, Texture2D? texture, Color color, float light, Vector2[] uvs)
+    {
+        if (texture is null)
+        {
+            canvas.DrawColoredPolygon(points, light >= 1f ? color.Lightened(0.25f) : color.Darkened(1f - light));
+            return;
+        }
+        var shade = new Color(light, light, light);
+        canvas.DrawPolygon(points, new[] { shade, shade, shade, shade }, uvs, texture);
     }
 
     private static void DrawCount(CanvasItem canvas, Rect2 rect, string text)

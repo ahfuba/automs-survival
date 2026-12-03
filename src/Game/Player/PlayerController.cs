@@ -121,6 +121,14 @@ public partial class PlayerController : CharacterBody3D
     }
 
     /// <summary>Points the view: yaw and pitch in degrees.</summary>
+    /// <summary>Debug: puts the player somewhere, flying so they stay there.</summary>
+    public void PlaceAt(Vector3 feet)
+    {
+        Flying = true;
+        Velocity = Vector3.Zero;
+        GlobalPosition = feet;
+    }
+
     public void Look(float yawDegrees, float pitchDegrees)
     {
         Rotation = new Vector3(0, Mathf.DegToRad(yawDegrees), 0);

@@ -22,7 +22,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
 /// <c>--creative</c> (single-player or host).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --demo-drops --demo-crack --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --wait=frames --demo-edits --demo-drops --demo-crack --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -149,6 +149,11 @@ public partial class Main : Node3D
             float.TryParse(yaw, CultureInfo.InvariantCulture, out var yawDegrees) &&
             float.TryParse(pitch, CultureInfo.InvariantCulture, out var pitchDegrees))
             _player.Look(yawDegrees, pitchDegrees);
+        if (_args.TryGetValue("at", out var at) && at.Split(',') is [var ax, var ay, var az] &&
+            float.TryParse(ax, CultureInfo.InvariantCulture, out var atX) &&
+            float.TryParse(ay, CultureInfo.InvariantCulture, out var atY) &&
+            float.TryParse(az, CultureInfo.InvariantCulture, out var atZ))
+            _player.PlaceAt(new Vector3(atX, atY, atZ));
         if (_args.ContainsKey("third-person"))
             _player.SetThirdPerson(true);
         if (_args.ContainsKey("inventory"))
