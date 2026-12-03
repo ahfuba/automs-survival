@@ -213,6 +213,14 @@ public partial class ChunkStreamer : Node3D
             return;
 
         var origin = new Vector3(pos.X, pos.Y, pos.Z) * _world.ChunkSize;
+        var arrayMesh = ToArrayMesh(mesh, _material);
+        view.Mesh = new MeshInstance3D { Mesh = arrayMesh, Position = origin };
+        AddChild(view.Mesh);
+    }
+
+    /// <summary>Turns mesher output into a drawable mesh for the terrain shader.</summary>
+    public static ArrayMesh ToArrayMesh(MeshData mesh, Material material)
+    {
         var vertices = new Vector3[mesh.Positions.Length];
         var normals = new Vector3[mesh.Normals.Length];
         var uvs = new Vector2[mesh.FaceUvs.Length];
@@ -242,10 +250,8 @@ public partial class ChunkStreamer : Node3D
 
         var arrayMesh = new ArrayMesh();
         arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, flags: CustomFormats);
-        arrayMesh.SurfaceSetMaterial(0, _material);
-
-        view.Mesh = new MeshInstance3D { Mesh = arrayMesh, Position = origin };
-        AddChild(view.Mesh);
+        arrayMesh.SurfaceSetMaterial(0, material);
+        return arrayMesh;
     }
 
     /// <summary>Both custom vertex channels hold four full floats (block IDs need the precision).</summary>

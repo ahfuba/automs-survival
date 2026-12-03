@@ -22,7 +22,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
 /// <c>--creative</c> (single-player or host).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -156,6 +156,8 @@ public partial class Main : Node3D
             float.TryParse(ay, CultureInfo.InvariantCulture, out var atY) &&
             float.TryParse(az, CultureInfo.InvariantCulture, out var atZ))
             _player.PlaceAt(new Vector3(atX, atY, atZ));
+        if (_args.TryGetValue("demo-fell", out var fell) && _net.IsAuthority)
+            DemoFell(world, double.TryParse(fell, CultureInfo.InvariantCulture, out var delay) ? delay : 1.0);
         if (_args.ContainsKey("third-person"))
             _player.SetThirdPerson(true);
         if (_args.ContainsKey("inventory"))
@@ -199,6 +201,47 @@ public partial class Main : Node3D
                 Slots: [Inventory.CraftSlot(0, row), Inventory.CraftSlot(1, row)]));
             _net.Act(new InventoryAction(InventoryActionKind.Click, park));
         }
+    }
+
+    /// <summary>
+    /// Debug: finds the tree nearest spawn, stands the player a little way south of it looking at
+    /// it, and after <paramref name="delay"/> seconds cuts its bottom log so it falls east, across the view.
+    /// </summary>
+    private void DemoFell(VoxelWorld world, double delay)
+    {
+        var logs = new[] { _content.BlockId(BaseBlocks.OakLogId), _content.BlockId(BaseBlocks.PineLogId) };
+        var spawn = _net.LocalSpawn.Feet;
+        BlockPos? found = null;
+        for (var r = 0; r <= 40 && found is null; r++)
+        for (var dz = -r; dz <= r && found is null; dz++)
+        for (var dx = -r; dx <= r && found is null; dx++)
+        {
+            if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != r)
+                continue;
+            var x = Mathf.FloorToInt(spawn.X) + dx;
+            var z = Mathf.FloorToInt(spawn.Z) + dz;
+            var pos = new BlockPos(x, world.Generator.SurfaceHeight(x, z) + 1, z);
+            if (logs.Contains(world.GetBlock(pos)))
+                found = pos;
+        }
+        if (found is not { } bottom)
+        {
+            GD.Print("Demo fell: no tree near spawn.");
+            return;
+        }
+        var standX = bottom.X;
+        var standZ = bottom.Z + 10;
+        _player!.PlaceAt(new Vector3(standX + 0.5f, world.Generator.SurfaceHeight(standX, standZ) + 1.5f, standZ + 0.5f));
+        _player.Look(0, 12);
+        GD.Print($"Demo fell: tree at {bottom.X},{bottom.Y},{bottom.Z}.");
+        GetTree().CreateTimer(delay).Timeout += () =>
+        {
+            var id = world.GetBlock(bottom);
+            if (!logs.Contains(id))
+                return;
+            _net.SetBlocksEverywhere([bottom], GameContent.Air);
+            _net.FellTree(bottom, id, new Vector3(bottom.X - 2, bottom.Y, bottom.Z + 0.5f), drops: true);
+        };
     }
 
     /// <summary>Debug: digs a pit and builds a small wall in front of spawn, to check how player work looks.</summary>

@@ -77,6 +77,15 @@ public sealed class VoxelWorld
 
     public bool IsSolid(BlockPos pos) => Content.IsSolid(GetBlock(pos));
 
+    /// <summary>Whether a player has dug or placed this cell (it is no longer as generated).</summary>
+    public bool IsWorked(BlockPos pos)
+    {
+        if (!Topology.Contains(pos))
+            return false;
+        var (x, y, z) = Topology.LocalInChunk(pos);
+        return GetOrGenerate(Topology.ChunkOf(pos)).IsWorked(x, y, z);
+    }
+
     /// <summary>Sets a block. Returns false if the position is outside the world or nothing changed.</summary>
     public bool SetBlock(BlockPos pos, ushort id)
     {

@@ -206,7 +206,7 @@ The foundations everything else is built on:
 
 ### Gathering and building
 - Break blocks with tools; tool tier sets what you can mine
-- Trees are felled as a whole and drop logs
+- **Trees are felled as a whole and drop logs.** Cutting a natural log brings down everything above it that no longer stands on the ground, with its crown. It tips away from the player as one rigid body, and when it lands or is caught on something it bursts into leaves and drops its logs. Placed logs never fall this way (builds follow the ground rule below). Leaves left hanging after a fell wait for leaf decay.
 - **Terrain and builds are separate grids.** The world's terrain grid is fixed and axis-aligned. That's what you mine, and placing dirt or stone back goes into it. Building blocks (planks, logs, machines and so on) go into **build grids**, which can face any direction.
 - **Choosing a build's angle.** The first block of a new build starts a new build grid. Its rotation is set by a placement mode:
   - **Cardinal:** snaps to N, E, S, W (lines up with the world)

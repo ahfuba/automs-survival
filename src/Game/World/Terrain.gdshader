@@ -11,13 +11,17 @@ uniform sampler2D block_info : filter_nearest;
 uniform float texture_size = 16.0;
 // How ragged blend edges are (0 = straight).
 uniform float edge_noise = 0.55;
+// For terrain pieces that move (a falling tree): texture from the mesh's own vertices plus where
+// it was cut from the world, so textures ride along with the piece instead of sliding over it.
+uniform bool object_space = false;
+uniform vec3 grid_offset = vec3(0.0);
 
 varying vec3 world_pos;
 varying flat vec4 face;    // block ID, overlay ID (−1 none), shade, facing (0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z)
 varying flat vec4 corners; // overlay weight at face UV (0,0), (1,0), (1,1), (0,1)
 
 void vertex() {
-	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	world_pos = object_space ? VERTEX + grid_offset : (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	face = CUSTOM0;
 	corners = CUSTOM1;
 }

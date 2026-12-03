@@ -52,4 +52,76 @@ public sealed class TreeTests
         Assert.Equal(Content.ItemId(BaseBlocks.OakLogId), Content.DropOf(Content.BlockId(BaseBlocks.OakLogId)));
         Assert.Equal(3f, Content.Block(Content.BlockId(BaseBlocks.OakLogId)).BreakSeconds);
     }
+
+    private static VoxelWorld NewWorld() =>
+        new(new WorldTopology(new WorldSettings { Seed = 99 }), Content, new TerrainGenerator(new WorldSettings { Seed = 99 }, Content));
+
+    /// <summary>The bottom log of some generated tree, and the tree's trunk height.</summary>
+    private static (BlockPos Base, int Trunk) FindTree(VoxelWorld world)
+    {
+        var felling = new TreeFelling(Content);
+        for (var z = -40; z <= 40; z++)
+        for (var x = -40; x <= 40; x++)
+        {
+            var ground = world.Generator.SurfaceHeight(x, z);
+            var pos = new BlockPos(x, ground + 1, z);
+            if (!felling.IsLog(world.GetBlock(pos)))
+                continue;
+            var trunk = 0;
+            while (felling.IsLog(world.GetBlock(pos with { Y = pos.Y + trunk })))
+                trunk++;
+            return (pos, trunk);
+        }
+        throw new InvalidOperationException("no tree near the origin");
+    }
+
+    [Fact]
+    public void Cutting_the_bottom_log_fells_the_whole_tree_with_its_leaves()
+    {
+        var world = NewWorld();
+        var felling = new TreeFelling(Content);
+        var (bottom, trunk) = FindTree(world);
+        var id = world.GetBlock(bottom);
+        world.SetBlock(bottom, GameContent.Air);
+
+        var falling = felling.Detached(world, bottom, id);
+        var logs = falling.Where(f => felling.IsLog(f.Id)).ToList();
+        Assert.Equal(trunk - 1, logs.Count);
+        Assert.All(logs, l => Assert.Equal(bottom.X, l.Pos.X));
+        Assert.True(falling.Count > logs.Count + 10, $"only {falling.Count - logs.Count} leaves came along");
+        Assert.All(falling, f => Assert.Contains(Content.Blocks.Get(f.Id).Id.Path, new[] { "oak_log", "oak_leaves", "pine_log", "pine_leaves" }));
+    }
+
+    [Fact]
+    public void Cutting_higher_up_leaves_the_stump_standing()
+    {
+        var world = NewWorld();
+        var felling = new TreeFelling(Content);
+        var (bottom, trunk) = FindTree(world);
+        var cut = bottom with { Y = bottom.Y + 2 };
+        var id = world.GetBlock(cut);
+        world.SetBlock(cut, GameContent.Air);
+
+        var logs = felling.Detached(world, cut, id).Where(f => felling.IsLog(f.Id)).ToList();
+        Assert.Equal(trunk - 3, logs.Count);
+        Assert.All(logs, l => Assert.True(l.Pos.Y > cut.Y));
+    }
+
+    [Fact]
+    public void Placed_logs_and_cut_leaves_never_fell_anything()
+    {
+        var world = NewWorld();
+        var felling = new TreeFelling(Content);
+        var log = Content.BlockId(BaseBlocks.OakLogId);
+        var ground = world.Generator.SurfaceHeight(0, 0);
+        for (var y = 1; y <= 4; y++)
+            world.SetBlock(new BlockPos(0, ground + y, 0), log);
+        var bottom = new BlockPos(0, ground + 1, 0);
+        world.SetBlock(bottom, GameContent.Air);
+        Assert.Empty(felling.Detached(world, bottom, log));
+
+        var (treeBottom, trunk) = FindTree(world);
+        var leaf = treeBottom with { Y = treeBottom.Y + trunk + 1 };
+        Assert.Empty(felling.Detached(world, leaf, world.GetBlock(leaf)));
+    }
 }

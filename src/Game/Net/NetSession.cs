@@ -28,7 +28,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 6;
+    public const int ProtocolVersion = 7;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -82,6 +82,10 @@ public partial class NetSession : Node
     /// <summary>Items lying in the world.</summary>
     public ItemSync Items { get; private set; } = null!;
 
+    /// <summary>Trees that were cut down and are falling.</summary>
+    public FallingTrees Trees { get; private set; } = null!;
+    private TreeFelling _felling = null!;
+
     /// <summary>The local player's inventory (the real one on a server, a predicted copy on a client).</summary>
     public Inventory LocalInventory =>
         IsAuthority ? _players.GetValueOrDefault(LocalId)?.Inventory ?? _noInventory : _clientInventory;
@@ -125,6 +129,9 @@ public partial class NetSession : Node
         Items = new ItemSync(_content) { Name = "Items" };
         AddChild(Items);
         Items.PlayerCenter = PlayerCenter;
+        Trees = new FallingTrees(_content, Mesher, Items) { Name = "Trees" };
+        AddChild(Trees);
+        _felling = new TreeFelling(_content);
     }
 
     // ── Starting ─────────────────────────────────────────────────────────────
@@ -173,6 +180,7 @@ public partial class NetSession : Node
         Mode = bot ? Role.Bot : Role.Client;
         _localName = name;
         Items.Draw = !bot;
+        Trees.Draw = !bot;
         Multiplayer.ConnectedToServer += () =>
         {
             StatusChanged?.Invoke("Connected, joining…");
@@ -217,6 +225,10 @@ public partial class NetSession : Node
         Items.Players = () => _players.Values.Select(p => (p.Id, p.Feet));
         Items.Give = GiveItem;
         Items.Attach(World);
+        Trees.IsServer = true;
+        Trees.Networked = Items.Networked;
+        Trees.Draw = Items.Draw;
+        Trees.Collision = Collision;
         if (_save is not null)
             Items.Load(_save.Items);
 
@@ -261,6 +273,7 @@ public partial class NetSession : Node
             return;
         foreach (var player in _players.Values)
             RecordPlayer(player);
+        Trees.FinishAll(); // falling trees become their drops, so a save never loses one mid-fall
         _save.Items = Items.ToRecords();
         var count = _save.Save(World);
         _sinceSave = 0;
@@ -529,6 +542,7 @@ public partial class NetSession : Node
                 SendChunk(peer, World.GetOrGenerate(pos));
 
         Items.SendAllTo(peer);
+        Trees.SendAllTo(peer);
 
         foreach (var other in _players.Values)
             RpcId(peer, MethodName.PlayerJoined, other.Id, other.Name);
@@ -636,6 +650,22 @@ public partial class NetSession : Node
         var drop = _content.DropOf(current);
         if (!player.Creative && drop != GameContent.NoItem)
             Items.DropFromBlock(pos, new ItemStack(drop, 1));
+        FellTree(pos, current, player.HasState ? player.Feet : null, drops: !player.Creative);
+    }
+
+    /// <summary>
+    /// After a log is cut: whatever part of the tree lost its footing comes out of the world and
+    /// falls, tipping away from the player who cut it.
+    /// </summary>
+    public void FellTree(BlockPos cut, ushort cutId, Vector3? cutter, bool drops)
+    {
+        var falling = _felling.Detached(World!, cut, cutId);
+        if (falling.Count == 0)
+            return;
+        SetBlocksEverywhere(falling.Select(f => f.Pos).ToList(), GameContent.Air);
+        var center = new Vector3(cut.X + 0.5f, cut.Y, cut.Z + 0.5f);
+        var away = cutter is { } feet ? center - feet : new Vector3(Random.Shared.NextSingle() - 0.5f, 0, Random.Shared.NextSingle() - 0.5f);
+        Trees.Fell(falling, away, drops);
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -703,6 +733,21 @@ public partial class NetSession : Node
             player.Inventory.Take(slot, 1);
             SendInventory(sender);
         }
+    }
+
+    /// <summary>Sets many blocks at once, with one message to clients.</summary>
+    public void SetBlocksEverywhere(List<BlockPos> positions, ushort id)
+    {
+        var changed = positions.Where(p => World!.SetBlock(p, id)).ToList();
+        if (changed.Count > 0 && Mode is Role.Host or Role.DedicatedServer)
+            Rpc(MethodName.BlocksChanged, changed.SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray(), (int)id);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void BlocksChanged(int[] xyz, int id)
+    {
+        for (var i = 0; i + 2 < xyz.Length; i += 3)
+            World?.SetBlock(new BlockPos(xyz[i], xyz[i + 1], xyz[i + 2]), (ushort)id);
     }
 
     private bool SetBlockEverywhere(BlockPos pos, ushort id)
