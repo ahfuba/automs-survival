@@ -65,3 +65,7 @@ Add `-Name Alex` to set your player name, or `-Seed 12345` to pick a world seed.
 Textures by the developer. All sounds are CC0, from Freesound; see [assets/sounds/CREDITS.md](assets/sounds/CREDITS.md).
 
 This game was developed with AI.
+
+## License
+
+MIT, see [LICENSE](LICENSE). The sounds keep their own CC0 licenses.
