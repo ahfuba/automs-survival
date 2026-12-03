@@ -184,17 +184,18 @@ public class MeshingTests
         dug[Index(2, 1, 1, n)] = true; // the air above the dirt was dug out
         var dugFace = TopOf(mesher.Mesh(samples, size, default, dug), 2, 1);
         Assert.Equal(sand, (ushort)dugFace.Y);
-        Assert.Equal(0f, dugFace.W);
+        Assert.Equal(0, (int)dugFace.W & 1);
 
         var placed = new bool[samples.Length];
         placed[Index(2, 0, 1, n)] = true; // the dirt block itself was placed
         var placedFace = TopOf(mesher.Mesh(samples, size, default, placed), 2, 1);
         Assert.Equal(-1f, placedFace.Y);  // no global blending on placed blocks
-        Assert.Equal(0f, placedFace.W);   // but placed dirt still self-blends
+        Assert.Equal(0, (int)placedFace.W & 1);   // but placed dirt still self-blends
+        Assert.Equal(2, (int)placedFace.W / 2);   // and its top projects from above
 
         ushort stone = Content.BlockId(BaseBlocks.StoneId);
         samples[Index(2, 0, 1, n)] = stone;
-        Assert.Equal(1f, TopOf(mesher.Mesh(samples, size, default, placed), 2, 1).W); // placed stone keeps its seams
+        Assert.Equal(1, (int)TopOf(mesher.Mesh(samples, size, default, placed), 2, 1).W & 1); // placed stone keeps its seams
     }
 
     [Fact]

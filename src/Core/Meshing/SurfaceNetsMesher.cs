@@ -33,7 +33,9 @@ public sealed class MeshData
 
     /// <summary>
     /// Per face (same on its four vertices): X = block ID, Y = blend overlay block ID or −1,
-    /// Z = shade multiplier, W = 1 to keep straight seams between blocks (placed blocks that don't self-blend when placed).
+    /// Z = shade multiplier, W = flags: bit 0 keeps straight seams between blocks (placed blocks that
+    /// don't self-blend when placed); W / 2 is the face's facing (see <see cref="SurfaceNetsMesher.FacingCode"/>),
+    /// which picks the texture projection for the whole face.
     /// </summary>
     public Vector4[] Faces { get; }
 
@@ -295,7 +297,7 @@ public sealed class SurfaceNetsMesher
                                 weights[i] = 1;
                 }
                 var keepSeams = placed && !_content.Block(blockId).SelfBlendWhenPlaced;
-                var faceInfo = new Vector4(blockId, overlay, shade, keepSeams ? 1 : 0);
+                var faceInfo = new Vector4(blockId, overlay, shade, (keepSeams ? 1 : 0) + 2 * FacingCode(flat));
 
                 var start = positions.Count;
                 for (var i = 0; i < 4; i++)
@@ -407,6 +409,20 @@ public sealed class SurfaceNetsMesher
                 worked[index] = chunk.IsWorked(lx, ly, lz);
         }
         return worked;
+    }
+
+    /// <summary>
+    /// The axis a face points along most: 0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z. Textures are projected
+    /// along it for the whole face, so a face never splits between projections.
+    /// </summary>
+    public static int FacingCode(Vector3 normal)
+    {
+        var a = Vector3.Abs(normal);
+        if (a.Y >= a.X && a.Y >= a.Z)
+            return normal.Y > 0 ? 2 : 3;
+        if (a.X >= a.Z)
+            return normal.X > 0 ? 0 : 1;
+        return normal.Z > 0 ? 4 : 5;
     }
 
     private static int SampleIndex(int x, int y, int z, int n) => (x + 1) + (y + 1) * n + (z + 1) * n * n;

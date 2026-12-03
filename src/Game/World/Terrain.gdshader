@@ -15,13 +15,11 @@ uniform float edge_noise = 0.55;
 uniform float seam_pixels = 3.0;
 
 varying vec3 world_pos;
-varying vec3 world_normal;
-varying flat vec4 face;    // block ID, overlay ID (−1 none), shade, keep seams (no self blending)
+varying flat vec4 face;    // block ID, overlay ID (−1 none), shade, flags (bit 0 keep seams; / 2 = facing)
 varying flat vec4 corners; // overlay weight at face UV (0,0), (1,0), (1,1), (0,1)
 
 void vertex() {
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-	world_normal = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 	face = CUSTOM0;
 	corners = CUSTOM1;
 }
@@ -79,8 +77,13 @@ float layer_of(float id, int projection) {
 }
 
 void fragment() {
-	// Project along the axis the surface faces most.
-	vec3 n = world_normal;
+	// Project along the axis the whole face points most (from the mesher), so a face never
+	// splits between projections the way smoothed lighting normals would make it.
+	int flags_w = int(round(face.w));
+	bool keep_seams = (flags_w & 1) != 0;
+	int facing = flags_w >> 1;
+	vec3 n = facing == 0 ? vec3(1, 0, 0) : facing == 1 ? vec3(-1, 0, 0) : facing == 2 ? vec3(0, 1, 0)
+		: facing == 3 ? vec3(0, -1, 0) : facing == 4 ? vec3(0, 0, 1) : vec3(0, 0, -1);
 	vec3 a = abs(n);
 	int projection;
 	vec2 uv;
@@ -128,7 +131,7 @@ void fragment() {
 		vec2 tile = floor(uv);
 		// Self blending: a ragged pixel seam between this block's copy of the texture and its
 		// same-material neighbor's, instead of a straight one.
-		if ((flags & 4) != 0 && face.w < 0.5)
+		if ((flags & 4) != 0 && !keep_seams)
 			tile = ragged_tile(pixel, float(projection) * 211.0 + (a.x > a.z ? 0.0 : 517.0));
 		vec2 local = uv - tile; // may poke past 0–1 into the neighbor; textures repeat
 		if (orientation > 0) {
@@ -145,6 +148,8 @@ void fragment() {
 		// No texture yet: the block's fallback color (row 1 of the info texture).
 		albedo = srgb_to_linear(texelFetch(block_info, ivec2(int(material), 1), 0).rgb);
 	}
-	ALBEDO = albedo * face.z;
+	// Per-block brightness only for untextured blocks: on textures it changes at straight block
+	// edges, which fights ragged self-blend seams.
+	ALBEDO = layer >= 0.0 ? albedo : albedo * face.z;
 	ROUGHNESS = 1.0;
 }

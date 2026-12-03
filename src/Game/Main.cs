@@ -22,7 +22,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
 /// <c>--creative</c> (single-player or host).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --wait=frames --demo-edits --demo-drops --demo-crack --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -143,7 +143,7 @@ public partial class Main : Node3D
 
         var hud = new Hud(_player, _net, _content) { Name = "Hud" };
         AddChild(hud);
-        AddChild(new DebugOverlay(world, _player, streamer, _net) { Name = "DebugOverlay" });
+        AddChild(new DebugOverlay(world, _player, streamer, _net) { Name = "DebugOverlay", Visible = !_args.ContainsKey("no-overlay") });
 
         if (_args.TryGetValue("look", out var look) && look.Split(',') is [var yaw, var pitch] &&
             float.TryParse(yaw, CultureInfo.InvariantCulture, out var yawDegrees) &&
