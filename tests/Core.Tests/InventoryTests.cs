@@ -16,9 +16,11 @@ public sealed class InventoryTests
         inv.Apply(new InventoryAction(kind, slot, arg, slots), Content, creative);
 
     [Fact]
-    public void Blocks_have_items_and_grass_drops_dirt()
+    public void Blocks_have_items_grass_drops_dirt_and_stone_drops_cobblestone()
     {
-        Assert.Equal(Stone, Content.DropOf(Content.BlockId(BaseBlocks.StoneId)));
+        var cobblestone = Content.ItemId(BaseBlocks.CobblestoneId);
+        Assert.Equal(cobblestone, Content.DropOf(Content.BlockId(BaseBlocks.StoneId)));
+        Assert.Equal(cobblestone, Content.DropOf(Content.BlockId(BaseBlocks.CobblestoneId)));
         Assert.Equal(Dirt, Content.DropOf(Content.BlockId(BaseBlocks.GrassId)));
         Assert.Equal(GameContent.NoItem, Content.DropOf(Content.BlockId(BaseBlocks.BedrockId)));
         Assert.Equal(Content.BlockId(BaseBlocks.StoneId), Content.BlockOf(Stone));

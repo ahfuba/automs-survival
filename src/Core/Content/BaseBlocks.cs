@@ -20,6 +20,7 @@ public static class BaseBlocks
     public static readonly ResourceId OakPlanksId = ResourceId.Base("oak_planks");
     public static readonly ResourceId PinePlanksId = ResourceId.Base("pine_planks");
     public static readonly ResourceId WorkbenchId = ResourceId.Base("workbench");
+    public static readonly ResourceId CobblestoneId = ResourceId.Base("cobblestone");
 
     public static readonly TagKey MineableShovel = TagKey.Parse("#base:mineable/shovel");
     public static readonly TagKey MineablePickaxe = TagKey.Parse("#base:mineable/pickaxe");
@@ -38,7 +39,7 @@ public static class BaseBlocks
         blocks.Register(GrassId, new BlockType { RandomTextureOrientation = true, Hardness = 0.6f, Smoothness = 0.9f, Drops = DirtId, BlendPriority = 1, Textures = new(Bottom: "dirt"), Color = (0.30f, 0.50f, 0.18f) });
         blocks.Register(DirtId, new BlockType { RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 0.85f, Jaggedness = 0.1f, BlendPriority = 2, BlendReach = 0.45f, Color = (0.42f, 0.29f, 0.18f) });
         blocks.Register(SandId, new BlockType { RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 1f, BlendPriority = 3, BlendReach = 0.6f, Color = (0.80f, 0.72f, 0.48f) });
-        blocks.Register(StoneId, new BlockType { Hardness = 1.5f, Smoothness = 0.35f, Jaggedness = 0.7f, Color = (0.46f, 0.46f, 0.48f) });
+        blocks.Register(StoneId, new BlockType { Drops = CobblestoneId, Hardness = 1.5f, Smoothness = 0.35f, Jaggedness = 0.7f, Color = (0.46f, 0.46f, 0.48f) });
         blocks.Register(DeepslateId, new BlockType { RandomTextureOrientation = true, Hardness = 3f, Smoothness = 0.25f, Jaggedness = 0.8f, Color = (0.24f, 0.24f, 0.28f) });
         // Trees: blocky trunks, soft fluffy canopies. Leaves are quick to clear and drop nothing yet.
         blocks.Register(OakLogId, new BlockType { RandomTextureOrientation = true, Hardness = 2f, Textures = new(Side: "oak_log_bark"), Smoothness = 0.1f, Jaggedness = 0.15f, Color = (0.36f, 0.26f, 0.16f) });
@@ -49,6 +50,8 @@ public static class BaseBlocks
         blocks.Register(OakPlanksId, new BlockType { Hardness = 2f, Smoothness = 0f, Color = (0.62f, 0.47f, 0.29f) });
         blocks.Register(PinePlanksId, new BlockType { Hardness = 2f, Smoothness = 0f, Color = (0.50f, 0.36f, 0.22f) });
         blocks.Register(WorkbenchId, new BlockType { Hardness = 2.5f, Smoothness = 0f, Color = (0.55f, 0.38f, 0.22f) });
+        // What mined stone gives: rough building stone.
+        blocks.Register(CobblestoneId, new BlockType { Hardness = 2f, Smoothness = 0f, Color = (0.50f, 0.50f, 0.50f) });
         blocks.Register(BedrockId, new BlockType { RandomTextureOrientation = true, Hardness = -1f, Smoothness = 0.15f, Jaggedness = 0.9f, Color = (0.10f, 0.10f, 0.11f) });
 
         content.BlockTags.Define(MineableShovel, [
@@ -60,7 +63,7 @@ public static class BaseBlocks
         content.BlockTags.Define(Workbenches, [TagEntry.Parse("base:workbench")]);
         content.BlockTags.Define(MineableAxe, [TagEntry.Parse("#base:logs"), TagEntry.Parse("#base:planks"), TagEntry.Parse("base:workbench")]);
         content.BlockTags.Define(MineablePickaxe, [
-            TagEntry.Parse("base:stone"), TagEntry.Parse("base:deepslate"),
+            TagEntry.Parse("base:stone"), TagEntry.Parse("base:cobblestone"), TagEntry.Parse("base:deepslate"),
         ]);
     }
 }
