@@ -197,6 +197,8 @@ The foundations everything else is built on:
 - **Hunger is Minecraft-style:** a hunger bar (10 drumsticks) plus hidden saturation. Health regenerates while the bar is nearly full, sprinting and fighting drain it faster, and an empty bar causes starvation damage.
 - **Buffs on top:** besides filling hunger, some meals **and drinks** give temporary buffs (for example regeneration, resistance, speed, or mining speed). Better cooking gives better buffs. Clean water, tea, juice and others are drinks in this system. There's no thirst meter and no dying of thirst.
 - Inventory, hotbar, equipment slots
+- **Inventory feel is Minecraft's** (9-slot hotbar, 27 main slots, the same mouse handling: take/put/half/one, drag to split, shift-click, double-click to gather, number-key swap), plus a sort button and locked slots. Stack size is set per item. Item stacks carry named components (durability, names, fluids, mod data).
+- **Dropped items are physical:** small, low-detail models (block items are little cubes, other items will be their pixel icon with depth) that tumble, roll and settle. Bigger stacks show as a small pile. Items that settle next to each other merge. Walking within 1.5 m picks them up, with a short pull. They despawn after 5 minutes, blinking first.
 - Experience points (used for later progression, such as enchanting or upgrades, to be designed)
 - **Death:** as in Minecraft, you drop your inventory and lose experience, then respawn. A server option, "keep inventory", turns that off.
 
@@ -302,10 +304,10 @@ Each phase ends in a **playable build** that you test and give feedback on.
 - **Done when:** two players can walk the same world, dig, and build, with no visible hitches.
 
 ### Phase 2: Survival loop
-- Inventory, hotbar, item drops, pickup
+- [x] Inventory, hotbar, item drops, pickup
 - Tools and tiers, trees, crafting stations and recipes
 - Day/night cycle, health, hunger, food buffs
-- Saving and loading
+- [x] Saving and loading
 - **Done when:** you can start with nothing, build a shelter and survive a day.
 
 ### Phase 3: Threats

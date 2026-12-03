@@ -7,9 +7,10 @@ using Godot;
 namespace Automs.Game.World;
 
 /// <summary>
-/// Keeps chunks around a target (the player) generated, meshed and collidable. Generation and
-/// meshing run on worker threads; turning results into Godot meshes and colliders happens on
-/// the main thread under a per-frame time budget so streaming never causes hitches.
+/// Keeps chunks around a target (the player) generated and drawn. Generation and meshing run on
+/// worker threads; turning results into Godot meshes happens on the main thread under a
+/// per-frame time budget so streaming never causes hitches. Colliders are
+/// <see cref="TerrainCollision"/>'s job.
 /// </summary>
 public partial class ChunkStreamer : Node3D
 {
@@ -67,13 +68,6 @@ public partial class ChunkStreamer : Node3D
     }
 
     public override void _ExitTree() => _world.BlockChanged -= OnBlockChanged;
-
-    /// <summary>True when the chunks at and just below a position have their colliders built.</summary>
-    public bool IsReadyAt(Vector3 position)
-    {
-        var chunk = _world.Topology.ChunkOf(_world.Topology.BlockAt(position.X, position.Y, position.Z));
-        return _views.ContainsKey(chunk) && _views.ContainsKey(chunk with { Y = chunk.Y - 1 });
-    }
 
     public override void _Process(double delta)
     {
@@ -250,27 +244,13 @@ public partial class ChunkStreamer : Node3D
 
         view.Mesh = new MeshInstance3D { Mesh = arrayMesh, Position = origin };
         AddChild(view.Mesh);
-
-        var faces = new Vector3[mesh.Indices.Length];
-        for (var i = 0; i < faces.Length; i++)
-            faces[i] = vertices[mesh.Indices[i]];
-        var shape = new ConcavePolygonShape3D();
-        shape.SetFaces(faces);
-        view.Body = new StaticBody3D { Position = origin };
-        view.Body.AddChild(new CollisionShape3D { Shape = shape });
-        AddChild(view.Body);
     }
 
     private sealed class ChunkView
     {
         public MeshInstance3D? Mesh;
-        public StaticBody3D? Body;
 
-        public void Free()
-        {
-            Mesh?.QueueFree();
-            Body?.QueueFree();
-        }
+        public void Free() => Mesh?.QueueFree();
     }
 
     private readonly record struct MeshResult(ChunkPos Pos, int Version, MeshData Mesh, Exception? Error);

@@ -1,5 +1,7 @@
 using Automs.Core.Content;
+using Automs.Core.Items;
 using Automs.Core.World;
+using Automs.Game.Net;
 using Automs.Game.World;
 using Godot;
 
@@ -11,7 +13,8 @@ namespace Automs.Game.Player;
 /// </summary>
 /// <remarks>
 /// Edits are requests: they go to the server (or the local server in single-player), which
-/// checks and applies them. F5 switches to a third-person view of your own avatar.
+/// checks and applies them. Placing uses the selected hotbar slot's block item. F5 switches
+/// to a third-person view of your own avatar.
 /// </remarks>
 public partial class PlayerController : CharacterBody3D
 {
@@ -30,8 +33,7 @@ public partial class PlayerController : CharacterBody3D
 
     private readonly VoxelWorld _world;
     private readonly ChunkStreamer _streamer;
-    private readonly ushort[] _hotbar;
-    private readonly Action<BlockPos, ushort> _requestEdit;
+    private readonly NetSession _net;
     private readonly Color _color;
 
     private Node3D _head = null!;
@@ -39,20 +41,12 @@ public partial class PlayerController : CharacterBody3D
     private PlayerAvatar _avatar = null!;
     private double _actionCooldown;
 
-    public PlayerController(VoxelWorld world, ChunkStreamer streamer, Action<BlockPos, ushort> requestEdit, Color color)
+    public PlayerController(VoxelWorld world, ChunkStreamer streamer, NetSession net, Color color)
     {
         _world = world;
         _streamer = streamer;
-        _requestEdit = requestEdit;
+        _net = net;
         _color = color;
-        _hotbar =
-        [
-            world.Content.BlockId(BaseBlocks.GrassId),
-            world.Content.BlockId(BaseBlocks.DirtId),
-            world.Content.BlockId(BaseBlocks.SandId),
-            world.Content.BlockId(BaseBlocks.StoneId),
-            world.Content.BlockId(BaseBlocks.DeepslateId),
-        ];
     }
 
     public PlayerController() : this(null!, null!, null!, Colors.White) { }
@@ -70,9 +64,14 @@ public partial class PlayerController : CharacterBody3D
     /// <summary>False until the terrain under the player has loaded; until then the player is held in place.</summary>
     public bool TerrainReady { get; private set; }
 
+    /// <summary>The selected hotbar slot (0–8).</summary>
     public int SelectedSlot { get; private set; }
-    public IReadOnlyList<ushort> Hotbar => _hotbar;
     public VoxelHit? Target { get; private set; }
+
+    /// <summary>True while a screen (the inventory) has the mouse and keyboard.</summary>
+    public bool InputBlocked { get; set; }
+
+    public void Select(int slot) => SelectedSlot = Math.Clamp(slot, 0, Inventory.HotbarSize - 1);
 
     public override void _Ready()
     {
@@ -114,6 +113,8 @@ public partial class PlayerController : CharacterBody3D
 
     public override void _UnhandledInput(InputEvent @event)
     {
+        if (InputBlocked)
+            return;
         switch (@event)
         {
             case InputEventMouseButton { Pressed: true } when Input.MouseMode != Input.MouseModeEnum.Captured:
@@ -130,14 +131,21 @@ public partial class PlayerController : CharacterBody3D
                 _head.Rotation = new Vector3(pitch, 0, 0);
                 break;
             case InputEventMouseButton { ButtonIndex: MouseButton.WheelDown, Pressed: true }:
-                SelectedSlot = (SelectedSlot + 1) % _hotbar.Length;
+                SelectedSlot = (SelectedSlot + 1) % Inventory.HotbarSize;
                 break;
             case InputEventMouseButton { ButtonIndex: MouseButton.WheelUp, Pressed: true }:
-                SelectedSlot = (SelectedSlot + _hotbar.Length - 1) % _hotbar.Length;
+                SelectedSlot = (SelectedSlot + Inventory.HotbarSize - 1) % Inventory.HotbarSize;
+                break;
+            case InputEventMouseButton { ButtonIndex: MouseButton.Middle, Pressed: true }:
+                PickBlock();
                 break;
             case InputEventKey { Pressed: true, Echo: false } key:
                 if (key.Keycode == Key.F)
                     Flying = !Flying;
+                else if (key.Keycode == Key.Q)
+                    _net.Act(new InventoryAction(InventoryActionKind.Drop, SelectedSlot, key.CtrlPressed ? 1 : 0));
+                else if (key.Keycode == Key.F4)
+                    _net.ToggleCreative();
                 else if (key.Keycode == Key.F5)
                     SetThirdPerson(!ThirdPerson);
                 else if (key.Keycode is Key.Bracketleft or Key.Bracketright)
@@ -145,8 +153,9 @@ public partial class PlayerController : CharacterBody3D
                     var step = key.Keycode == Key.Bracketright ? 0.1f : -0.1f;
                     _streamer.Mesher.Shaping = MathF.Round((_streamer.Mesher.Shaping + step) * 20) / 20;
                     _streamer.RemeshAll();
+                    _net.Collision?.RebuildAll();
                 }
-                else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + _hotbar.Length)
+                else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + Inventory.HotbarSize)
                     SelectedSlot = (int)(key.Keycode - Key.Key1);
                 break;
         }
@@ -156,16 +165,19 @@ public partial class PlayerController : CharacterBody3D
     {
         if (!TerrainReady)
         {
-            TerrainReady = _streamer.IsReadyAt(GlobalPosition);
+            TerrainReady = _net.Collision?.IsReadyAt(GlobalPosition) ?? false;
             return;
         }
 
         var dt = (float)delta;
         var input = Vector2.Zero;
-        if (Input.IsKeyPressed(Key.W)) input.Y -= 1;
-        if (Input.IsKeyPressed(Key.S)) input.Y += 1;
-        if (Input.IsKeyPressed(Key.A)) input.X -= 1;
-        if (Input.IsKeyPressed(Key.D)) input.X += 1;
+        if (!InputBlocked)
+        {
+            if (Input.IsKeyPressed(Key.W)) input.Y -= 1;
+            if (Input.IsKeyPressed(Key.S)) input.Y += 1;
+            if (Input.IsKeyPressed(Key.A)) input.X -= 1;
+            if (Input.IsKeyPressed(Key.D)) input.X += 1;
+        }
         var wish = Transform.Basis * new Vector3(input.X, 0, input.Y);
         wish.Y = 0;
         if (wish != Vector3.Zero)
@@ -175,7 +187,7 @@ public partial class PlayerController : CharacterBody3D
         if (Flying)
         {
             var speed = Input.IsKeyPressed(Key.Shift) ? FlySpeed * 4 : FlySpeed;
-            var vertical = (Input.IsKeyPressed(Key.Space) ? 1 : 0) - (Input.IsKeyPressed(Key.Ctrl) ? 1 : 0);
+            var vertical = InputBlocked ? 0 : (Input.IsKeyPressed(Key.Space) ? 1 : 0) - (Input.IsKeyPressed(Key.Ctrl) ? 1 : 0);
             velocity = wish * speed + Vector3.Up * vertical * speed;
         }
         else
@@ -186,7 +198,7 @@ public partial class PlayerController : CharacterBody3D
             velocity.X = Mathf.Lerp(velocity.X, target.X, Mathf.Min(1, 12 * control * dt));
             velocity.Z = Mathf.Lerp(velocity.Z, target.Z, Mathf.Min(1, 12 * control * dt));
             velocity.Y -= Gravity * dt;
-            if (IsOnFloor() && Input.IsKeyPressed(Key.Space))
+            if (IsOnFloor() && !InputBlocked && Input.IsKeyPressed(Key.Space))
                 velocity.Y = JumpVelocity;
         }
 
@@ -199,22 +211,41 @@ public partial class PlayerController : CharacterBody3D
         _actionCooldown = Math.Max(0, _actionCooldown - delta);
         _avatar.SetState(GlobalPosition, Yaw, Pitch, smooth: false);
         UpdateTarget();
-        if (Input.MouseMode != Input.MouseModeEnum.Captured || Target is not { } hit || _actionCooldown > 0)
+        if (InputBlocked || Input.MouseMode != Input.MouseModeEnum.Captured || Target is not { } hit || _actionCooldown > 0)
             return;
 
         if (Input.IsMouseButtonPressed(MouseButton.Left))
         {
             if (_world.Content.Block(_world.GetBlock(hit.Block)).IsBreakable)
-                _requestEdit(hit.Block, GameContent.Air);
+                _net.RequestBreak(hit.Block);
             _actionCooldown = ActionRepeat;
         }
         else if (Input.IsMouseButtonPressed(MouseButton.Right))
         {
             var place = hit.Adjacent;
-            if (!_world.IsSolid(place) && !OverlapsBody(place))
-                _requestEdit(place, _hotbar[SelectedSlot]);
+            var stack = _net.LocalInventory[SelectedSlot];
+            if (!stack.IsEmpty && _world.Content.BlockOf(stack.Item) >= 0 && !_world.IsSolid(place) && !OverlapsBody(place))
+                _net.RequestPlace(place, SelectedSlot);
             _actionCooldown = ActionRepeat;
         }
+    }
+
+    /// <summary>Middle click: select the looked-at block's item if it is on the hotbar, else fetch it.</summary>
+    private void PickBlock()
+    {
+        if (Target is not { } hit)
+            return;
+        var item = _world.Content.DropOf(_world.GetBlock(hit.Block));
+        var blockItem = _world.Content.Items.TryGet(_world.Content.Blocks.Get(_world.GetBlock(hit.Block)).Id, out var own)
+            ? own.RuntimeId
+            : item;
+        if (blockItem == GameContent.NoItem)
+            return;
+        var slot = _net.LocalInventory.FindInHotbar(blockItem);
+        if (slot >= 0)
+            SelectedSlot = slot;
+        else
+            _net.Act(new InventoryAction(InventoryActionKind.PickBlock, SelectedSlot, blockItem));
     }
 
     private void UpdateTarget()

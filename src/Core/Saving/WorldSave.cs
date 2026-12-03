@@ -14,11 +14,16 @@ public sealed record PlayerRecord
     public double Z { get; init; }
     public float Yaw { get; init; }
     public float Pitch { get; init; }
+    public bool Creative { get; init; }
+    public List<SlotRecord>? Inventory { get; init; }
+
+    /// <summary>What was held on the mouse cursor when saved.</summary>
+    public StackRecord? Cursor { get; init; }
 }
 
 /// <summary>
 /// One saved world on disk: a folder with <c>world.json</c> (settings and seed),
-/// <c>players.json</c>, and a <c>regions</c> folder of modified chunks.
+/// <c>players.json</c>, <c>items.json</c> (items lying around) and a <c>regions</c> folder of modified chunks.
 /// </summary>
 /// <remarks>
 /// Every file carries a format version. When a format changes, a migration step will upgrade
@@ -32,7 +37,7 @@ public sealed class WorldSave
     {
         WriteIndented = true,
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
-        DefaultIgnoreCondition = JsonIgnoreCondition.Never,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
 
     private readonly Dictionary<string, PlayerRecord> _players = new(StringComparer.OrdinalIgnoreCase);
@@ -76,8 +81,12 @@ public sealed class WorldSave
 
         var save = new WorldSave(directory, meta.Settings, content);
         save.ReadPlayers();
+        save.ReadItems();
         return save;
     }
+
+    /// <summary>Items lying in the world. Set before <see cref="Save"/>; filled when a world is opened.</summary>
+    public List<DroppedItemRecord> Items { get; set; } = [];
 
     public PlayerRecord? FindPlayer(string name) => _players.GetValueOrDefault(name);
 
@@ -90,6 +99,8 @@ public sealed class WorldSave
         Chunks.Save(dirty);
         WriteAtomic(Path.Combine(Directory, "players.json"),
             JsonSerializer.Serialize(new PlayersFile { FormatVersion = FormatVersion, Players = [.. _players.Values] }, Json));
+        WriteAtomic(Path.Combine(Directory, "items.json"),
+            JsonSerializer.Serialize(new ItemsFile { FormatVersion = FormatVersion, Items = Items }, Json));
         return dirty.Count;
     }
 
@@ -107,6 +118,13 @@ public sealed class WorldSave
             _players[record.Name] = record;
     }
 
+    private void ReadItems()
+    {
+        var path = Path.Combine(Directory, "items.json");
+        if (File.Exists(path))
+            Items = JsonSerializer.Deserialize<ItemsFile>(File.ReadAllText(path), Json)?.Items ?? [];
+    }
+
     private static void WriteAtomic(string path, string text)
     {
         var temp = path + ".tmp";
@@ -118,6 +136,12 @@ public sealed class WorldSave
     {
         public int FormatVersion { get; init; }
         public required WorldSettings Settings { get; init; }
+    }
+
+    private sealed class ItemsFile
+    {
+        public int FormatVersion { get; init; }
+        public List<DroppedItemRecord> Items { get; init; } = [];
     }
 
     private sealed class PlayersFile

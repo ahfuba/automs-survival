@@ -1,0 +1,423 @@
+using Automs.Core.Content;
+using Automs.Core.Items;
+using Automs.Core.Saving;
+using Automs.Core.World;
+using Automs.Game.World;
+using Godot;
+
+namespace Automs.Game.Items;
+
+/// <summary>
+/// All items lying in the world. The server simulates them as rigid bodies, merges ones that
+/// come to rest together, hands them to players who walk close, and despawns old ones. Clients
+/// draw mirrors that follow the poses the server sends.
+/// </summary>
+/// <remarks>
+/// Only moving items are sent, 20 times a second; an item that comes to rest sends its final pose
+/// once, reliably, then costs nothing. Every machine sees every item for now (no interest
+/// management yet), which is fine for the item counts the cap allows.
+/// </remarks>
+public partial class ItemSync : Node3D
+{
+    public const float PickupRange = 1.5f;
+    private const double Lifetime = 300;
+    private const double BlinkTime = 10;
+    private const int MaxItems = 2000;
+    private const double StateInterval = 0.05;
+    private const double MergeInterval = 0.5;
+    private const float MergeDistance = 0.45f;
+    private const double BlockDropPickupDelay = 0.4;
+    private const double ThrowPickupDelay = 1.5;
+
+    private readonly GameContent _content;
+    private readonly Dictionary<int, ItemEntity> _entities = [];   // server
+    private readonly Dictionary<int, ItemView> _views = [];        // clients
+    private VoxelWorld? _world;
+    private int _nextId = 1;
+    private double _sinceState;
+    private double _sinceMerge;
+
+    public ItemSync(GameContent content) => _content = content;
+
+    public ItemSync() : this(null!) { }
+
+    /// <summary>True on the machine that simulates items (server or single-player).</summary>
+    public bool IsServer { get; set; }
+
+    /// <summary>True when there are remote players to tell about items.</summary>
+    public bool Networked { get; set; }
+
+    /// <summary>False on a dedicated server or bot, which draw nothing.</summary>
+    public bool Draw { get; set; } = true;
+
+    public TerrainCollision? Collision { get; set; }
+
+    /// <summary>Server: every player who can pick things up (id and feet position).</summary>
+    public Func<IEnumerable<(long Id, Vector3 Feet)>> Players { get; set; } = () => [];
+
+    /// <summary>Server: offers a stack to a player; returns how many they took.</summary>
+    public Func<long, ItemStack, int> Give { get; set; } = (_, _) => 0;
+
+    /// <summary>The middle of a player's body as drawn here, for the pickup flight.</summary>
+    public Func<long, Vector3?> PlayerCenter { get; set; } = _ => null;
+
+    public int Count => IsServer ? _entities.Count : _views.Count;
+
+    public void Attach(VoxelWorld world)
+    {
+        _world = world;
+        world.BlockChanged += OnBlockChanged;
+    }
+
+    public override void _ExitTree()
+    {
+        if (_world is not null)
+            _world.BlockChanged -= OnBlockChanged;
+    }
+
+    // ── Server: creating items ─────────────────────────────────────────────
+
+    /// <summary>A broken block's item pops out of where the block was.</summary>
+    public void DropFromBlock(BlockPos block, ItemStack stack)
+    {
+        var random = Random.Shared;
+        var center = new Vector3(block.X + 0.5f, block.Y + 0.5f, block.Z + 0.5f);
+        var velocity = new Vector3(random.NextSingle() * 2 - 1, 2f + random.NextSingle(), random.NextSingle() * 2 - 1);
+        Spawn(stack, center, RandomRotation(), velocity, RandomSpin(), BlockDropPickupDelay);
+    }
+
+    /// <summary>Throws a stack forward from a player's chest, where they are looking.</summary>
+    public void Throw(Vector3 feet, float yaw, float pitch, ItemStack stack)
+    {
+        var forward = new Vector3(-Mathf.Sin(yaw) * Mathf.Cos(pitch), Mathf.Sin(pitch), -Mathf.Cos(yaw) * Mathf.Cos(pitch));
+        var start = feet + new Vector3(0, 1.35f, 0) + forward * 0.35f;
+        Spawn(stack, start, RandomRotation(), forward * 4.5f + Vector3.Up * 1.5f, RandomSpin(), ThrowPickupDelay);
+    }
+
+    public void Spawn(ItemStack stack, Vector3 position, Quaternion rotation, Vector3 velocity, Vector3 spin,
+        double pickupDelay, double age = 0)
+    {
+        if (!IsServer || stack.IsEmpty)
+            return;
+        if (_entities.Count >= MaxItems)
+            Remove(_entities.Values.MaxBy(e => e.Age)!.NetId, 0);
+
+        var entity = new ItemEntity(_content, _nextId++, stack, Draw)
+        {
+            Name = $"Item{_nextId - 1}",
+            Position = position,
+            Quaternion = rotation,
+            LinearVelocity = velocity,
+            AngularVelocity = spin,
+            PickupDelay = pickupDelay,
+            Age = age,
+        };
+        AddChild(entity);
+        _entities[entity.NetId] = entity;
+        if (Networked)
+            Rpc(MethodName.ItemSpawned, entity.NetId, EncodeStack(stack), position, Pack(rotation), (float)age);
+    }
+
+    private static Quaternion RandomRotation()
+    {
+        var r = Random.Shared;
+        return new Quaternion(new Vector3(r.NextSingle(), r.NextSingle(), r.NextSingle()).Normalized(), r.NextSingle() * Mathf.Tau)
+            .Normalized();
+    }
+
+    private static Vector3 RandomSpin()
+    {
+        var r = Random.Shared;
+        return new Vector3(r.NextSingle() - 0.5f, r.NextSingle() - 0.5f, r.NextSingle() - 0.5f) * 10f;
+    }
+
+    // ── Server: simulation ──────────────────────────────────────────────────
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (!IsServer)
+            return;
+
+        var minY = (_world?.Topology.Settings.MinY ?? -256) - 32;
+        var expired = new List<int>();
+        foreach (var e in _entities.Values)
+        {
+            e.Age += delta;
+            e.PickupDelay -= delta;
+            if (e.Age > Lifetime || e.Position.Y < minY)
+            {
+                expired.Add(e.NetId);
+                continue;
+            }
+            // Hold items still where there is no ground to land on yet (far from players, or loading).
+            var ready = Collision?.IsReadyAt(e.Position) ?? true;
+            if (e.Freeze == ready)
+                e.Freeze = !ready;
+            if (e.Model is not null)
+                e.Model.Visible = !Blinking(e.Age);
+        }
+        foreach (var id in expired)
+            Remove(id, 0);
+
+        _sinceState += delta;
+        if (_sinceState >= StateInterval)
+        {
+            _sinceState = 0;
+            Pickups();
+            if (Networked)
+                SendPoses();
+        }
+
+        _sinceMerge += delta;
+        if (_sinceMerge >= MergeInterval)
+        {
+            _sinceMerge = 0;
+            Merge();
+        }
+    }
+
+    private static bool Blinking(double age) =>
+        age > Lifetime - BlinkTime && (int)(age * (age > Lifetime - 3 ? 8 : 4)) % 2 == 0;
+
+    private void Pickups()
+    {
+        var players = Players().ToList();
+        if (players.Count == 0)
+            return;
+        foreach (var e in _entities.Values.ToList())
+        {
+            if (e.PickupDelay > 0)
+                continue;
+            foreach (var (id, feet) in players)
+            {
+                if (DistanceToBody(e.Position, feet) > PickupRange)
+                    continue;
+                var taken = Give(id, e.Stack);
+                if (taken >= e.Stack.Count)
+                    Remove(e.NetId, id);
+                else if (taken > 0)
+                    ChangeStack(e, e.Stack.WithCount(e.Stack.Count - taken));
+                break;
+            }
+        }
+    }
+
+    /// <summary>Distance from a point to a player's body, a line from knee to shoulder height.</summary>
+    private static float DistanceToBody(Vector3 point, Vector3 feet)
+    {
+        var y = Mathf.Clamp(point.Y, feet.Y + 0.3f, feet.Y + 1.5f);
+        return point.DistanceTo(new Vector3(feet.X, y, feet.Z));
+    }
+
+    /// <summary>Items of the same kind that come to rest next to each other become one stack.</summary>
+    private void Merge()
+    {
+        var resting = _entities.Values.Where(e => e.Resting && e.Age > 0.3).ToList();
+        foreach (var group in resting.GroupBy(e => e.Stack.Item))
+        {
+            var items = group.OrderByDescending(e => e.Stack.Count).ToList();
+            for (var i = 0; i < items.Count; i++)
+            {
+                var a = items[i];
+                if (!_entities.ContainsKey(a.NetId))
+                    continue;
+                var max = a.Stack.MaxStack(_content);
+                for (var j = i + 1; j < items.Count && a.Stack.Count < max; j++)
+                {
+                    var b = items[j];
+                    if (!_entities.ContainsKey(b.NetId) || !a.Stack.CanStackWith(b.Stack) ||
+                        a.Position.DistanceTo(b.Position) > MergeDistance)
+                        continue;
+                    var move = Math.Min(max - a.Stack.Count, b.Stack.Count);
+                    ChangeStack(a, a.Stack.WithCount(a.Stack.Count + move));
+                    a.Age = Math.Min(a.Age, b.Age);
+                    if (move >= b.Stack.Count)
+                        Remove(b.NetId, 0);
+                    else
+                        ChangeStack(b, b.Stack.WithCount(b.Stack.Count - move));
+                }
+            }
+        }
+    }
+
+    private void ChangeStack(ItemEntity e, ItemStack stack)
+    {
+        e.SetStack(stack);
+        if (Networked)
+            Rpc(MethodName.ItemStackChanged, e.NetId, EncodeStack(stack));
+    }
+
+    /// <summary>Removes an item; if a player picked it up, it flies into them first.</summary>
+    public void Remove(int id, long picker)
+    {
+        if (!_entities.Remove(id, out var e))
+            return;
+        if (Draw && picker != 0)
+            StartFlight(e.Position, e.Quaternion, e.Stack, picker);
+        e.QueueFree();
+        if (Networked)
+            Rpc(MethodName.ItemRemoved, id, picker);
+    }
+
+    private void SendPoses()
+    {
+        var moving = new List<ItemEntity>();
+        var settled = new List<ItemEntity>();
+        foreach (var e in _entities.Values)
+        {
+            if (!e.Resting)
+            {
+                moving.Add(e);
+                e.SentResting = false;
+            }
+            else if (!e.SentResting)
+            {
+                settled.Add(e);
+                e.SentResting = true;
+            }
+        }
+        if (moving.Count > 0)
+            Rpc(MethodName.ItemPoses, Ids(moving), Positions(moving), Rotations(moving));
+        if (settled.Count > 0)
+            Rpc(MethodName.ItemPosesSettled, Ids(settled), Positions(settled), Rotations(settled));
+    }
+
+    private static int[] Ids(List<ItemEntity> list) => list.Select(e => e.NetId).ToArray();
+    private static Vector3[] Positions(List<ItemEntity> list) => list.Select(e => e.Position).ToArray();
+    private static Vector4[] Rotations(List<ItemEntity> list) => list.Select(e => Pack(e.Quaternion)).ToArray();
+
+    /// <summary>When the ground changes, items nearby wake up and fall or settle again.</summary>
+    private void OnBlockChanged(BlockPos pos, ushort oldId, ushort newId)
+    {
+        if (!IsServer)
+            return;
+        var center = new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f);
+        foreach (var e in _entities.Values)
+        {
+            if (e.Position.DistanceTo(center) > 2.5f)
+                continue;
+            // A new block placed over an item pushes it up on top.
+            if (newId != GameContent.Air &&
+                e.Position.X >= pos.X && e.Position.X <= pos.X + 1 &&
+                e.Position.Y >= pos.Y && e.Position.Y <= pos.Y + 1 &&
+                e.Position.Z >= pos.Z && e.Position.Z <= pos.Z + 1)
+                e.Position = e.Position with { Y = pos.Y + 1 + ItemModel.BlockSize };
+            e.Sleeping = false;
+        }
+    }
+
+    // ── Server: saving and joining ──────────────────────────────────────────
+
+    public List<DroppedItemRecord> ToRecords() =>
+        _entities.Values.Select(e => new DroppedItemRecord
+        {
+            Stack = StackRecord.From(e.Stack, _content)!,
+            X = e.Position.X, Y = e.Position.Y, Z = e.Position.Z,
+            Qx = e.Quaternion.X, Qy = e.Quaternion.Y, Qz = e.Quaternion.Z, Qw = e.Quaternion.W,
+            Age = e.Age,
+        }).ToList();
+
+    public void Load(IEnumerable<DroppedItemRecord> records)
+    {
+        foreach (var r in records)
+        {
+            var stack = r.Stack.ToStack(_content);
+            var rotation = new Quaternion(r.Qx, r.Qy, r.Qz, r.Qw);
+            if (!rotation.IsNormalized())
+                rotation = Quaternion.Identity;
+            Spawn(stack, new Vector3((float)r.X, (float)r.Y, (float)r.Z), rotation, Vector3.Zero, Vector3.Zero, 0, r.Age);
+        }
+    }
+
+    /// <summary>Tells a joining player about every item.</summary>
+    public void SendAllTo(long peer)
+    {
+        foreach (var e in _entities.Values)
+            RpcId(peer, MethodName.ItemSpawned, e.NetId, EncodeStack(e.Stack), e.Position, Pack(e.Quaternion), (float)e.Age);
+    }
+
+    // ── Clients ─────────────────────────────────────────────────────────────
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ItemSpawned(int id, byte[] stack, Vector3 position, Vector4 rotation, float age)
+    {
+        if (!Draw)
+            return;
+        if (_views.Remove(id, out var old))
+            old.QueueFree();
+        var view = new ItemView { Name = $"ItemView{id}", Age = age };
+        view.Model = ItemModel.Build(_content, DecodeStack(stack));
+        view.AddChild(view.Model);
+        view.SetPose(position, Unpack(rotation), snap: true);
+        AddChild(view);
+        _views[id] = view;
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
+    private void ItemPoses(int[] ids, Vector3[] positions, Vector4[] rotations) => ApplyPoses(ids, positions, rotations);
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ItemPosesSettled(int[] ids, Vector3[] positions, Vector4[] rotations) => ApplyPoses(ids, positions, rotations);
+
+    private void ApplyPoses(int[] ids, Vector3[] positions, Vector4[] rotations)
+    {
+        var count = Math.Min(ids.Length, Math.Min(positions.Length, rotations.Length));
+        for (var i = 0; i < count; i++)
+            if (_views.TryGetValue(ids[i], out var view))
+                view.SetPose(positions[i], Unpack(rotations[i]));
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ItemStackChanged(int id, byte[] stack)
+    {
+        if (_views.TryGetValue(id, out var view) && view.Model is not null)
+            ItemModel.Fill(view.Model, _content, DecodeStack(stack));
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ItemRemoved(int id, long picker)
+    {
+        if (!_views.Remove(id, out var view))
+            return;
+        if (picker != 0 && PlayerCenter(picker) is not null)
+            view.FlyTo(() => PlayerCenter(picker));
+        else
+            view.QueueFree();
+    }
+
+    public override void _Process(double delta)
+    {
+        foreach (var view in _views.Values)
+            if (view.Model is not null)
+                view.Model.Visible = !Blinking(view.Age);
+    }
+
+    private void StartFlight(Vector3 position, Quaternion rotation, ItemStack stack, long picker)
+    {
+        var view = new ItemView();
+        view.Model = ItemModel.Build(_content, stack);
+        view.AddChild(view.Model);
+        view.SetPose(position, rotation, snap: true);
+        AddChild(view);
+        view.FlyTo(() => PlayerCenter(picker));
+    }
+
+    // ── Encoding ────────────────────────────────────────────────────────────
+
+    private static Vector4 Pack(Quaternion q) => new(q.X, q.Y, q.Z, q.W);
+    private static Quaternion Unpack(Vector4 v) => new Quaternion(v.X, v.Y, v.Z, v.W).Normalized();
+
+    private static byte[] EncodeStack(ItemStack stack)
+    {
+        using var memory = new MemoryStream();
+        using (var writer = new BinaryWriter(memory))
+            InventoryCodec.WriteStack(writer, stack);
+        return memory.ToArray();
+    }
+
+    private ItemStack DecodeStack(byte[] data)
+    {
+        using var reader = new BinaryReader(new MemoryStream(data));
+        return InventoryCodec.ReadStack(reader, _content);
+    }
+}

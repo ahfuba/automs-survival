@@ -1,0 +1,73 @@
+using Automs.Core.Content;
+using Automs.Core.Items;
+using Godot;
+
+namespace Automs.Game.Ui;
+
+/// <summary>
+/// Draws inventory slots and item icons. Placeholder look until the real UI art exists:
+/// block items show as a small shaded cube, other items as a colored tile.
+/// </summary>
+public static class SlotPainter
+{
+    public static readonly Color SlotColor = new(0.12f, 0.12f, 0.14f, 0.82f);
+    public static readonly Color SlotBorder = new(0.45f, 0.45f, 0.5f, 0.9f);
+    public static readonly Color SelectedBorder = new(1f, 1f, 1f, 1f);
+    public static readonly Color LockedColor = new(0.55f, 0.35f, 0.12f, 0.85f);
+    public static readonly Color HoverColor = new(1f, 1f, 1f, 0.12f);
+
+    public static void DrawSlot(CanvasItem canvas, Rect2 rect, bool selected = false, bool locked = false, bool hovered = false)
+    {
+        canvas.DrawRect(rect, locked ? LockedColor : SlotColor);
+        if (hovered)
+            canvas.DrawRect(rect, HoverColor);
+        canvas.DrawRect(rect, selected ? SelectedBorder : SlotBorder, filled: false, width: selected ? 3 : 1);
+    }
+
+    public static void DrawStack(CanvasItem canvas, Rect2 rect, ItemStack stack, GameContent content)
+    {
+        if (stack.IsEmpty)
+            return;
+        DrawIcon(canvas, rect.GetCenter(), rect.Size.X * 0.3f, stack.Item, content);
+        if (stack.Count > 1)
+            DrawCount(canvas, rect, stack.Count.ToString());
+    }
+
+    public static void DrawIcon(CanvasItem canvas, Vector2 c, float s, int item, GameContent content)
+    {
+        var (r, g, b) = content.Item(item).Color;
+        var color = new Color(r, g, b);
+        if (content.BlockOf(item) < 0)
+        {
+            canvas.DrawRect(new Rect2(c - new Vector2(s, s) * 0.8f, new Vector2(s, s) * 1.6f), color);
+            return;
+        }
+        var w = s * 0.87f;
+        canvas.DrawColoredPolygon([new(c.X, c.Y - s), new(c.X + w, c.Y - s / 2), c, new(c.X - w, c.Y - s / 2)], color.Lightened(0.25f));
+        canvas.DrawColoredPolygon([new(c.X - w, c.Y - s / 2), c, new(c.X, c.Y + s), new(c.X - w, c.Y + s / 2)], color);
+        canvas.DrawColoredPolygon([c, new(c.X + w, c.Y - s / 2), new(c.X + w, c.Y + s / 2), new(c.X, c.Y + s)], color.Darkened(0.3f));
+    }
+
+    private static void DrawCount(CanvasItem canvas, Rect2 rect, string text)
+    {
+        var font = ThemeDB.FallbackFont;
+        const int size = 15;
+        var position = new Vector2(rect.Position.X, rect.End.Y - 4);
+        canvas.DrawStringOutline(font, position, text, HorizontalAlignment.Right, rect.Size.X - 4, size, 4, Colors.Black);
+        canvas.DrawString(font, position, text, HorizontalAlignment.Right, rect.Size.X - 4, size, Colors.White);
+    }
+
+    /// <summary>"base:deepslate_bricks" → "Deepslate bricks" (until names are translated text).</summary>
+    public static string DisplayName(int item, GameContent content)
+    {
+        var path = content.Items.Get(item).Id.Path.Replace('_', ' ').Replace('/', ' ');
+        return path.Length == 0 ? path : char.ToUpperInvariant(path[0]) + path[1..];
+    }
+
+    public static void DrawLabel(CanvasItem canvas, Vector2 position, string text, int size = 16)
+    {
+        var font = ThemeDB.FallbackFont;
+        canvas.DrawStringOutline(font, position, text, HorizontalAlignment.Left, -1, size, 5, Colors.Black);
+        canvas.DrawString(font, position, text, HorizontalAlignment.Left, -1, size, Colors.White);
+    }
+}

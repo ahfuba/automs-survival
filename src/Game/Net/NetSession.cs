@@ -1,9 +1,13 @@
 using System.Text.Json;
 using Automs.Core.Content;
+using Automs.Core.Items;
+using Automs.Core.Meshing;
 using Automs.Core.Saving;
 using Automs.Core.World;
 using Automs.Core.World.Generation;
+using Automs.Game.Items;
 using Automs.Game.Player;
+using Automs.Game.World;
 using Godot;
 
 namespace Automs.Game.Net;
@@ -17,11 +21,14 @@ namespace Automs.Game.Net;
 /// <para>World sync: terrain comes from the seed, so a joining player gets the world settings
 /// plus every chunk players have changed, never untouched terrain.</para>
 /// <para>Movement is trusted from clients for now (position, view). Server-side movement checks
-/// come later; edits are already validated.</para>
+/// come later; edits and inventory actions are already validated.</para>
+/// <para>Inventories live on the server. A client applies its own inventory actions at once
+/// (prediction), sends them numbered, and replaces its copy with each snapshot the server sends
+/// back, re-applying any actions the server has not answered yet.</para>
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 2;
+    public const int ProtocolVersion = 3;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -33,6 +40,9 @@ public partial class NetSession : Node
     private readonly Dictionary<long, ServerPlayer> _players = [];   // server side
     private readonly Dictionary<long, PlayerAvatar> _avatars = [];   // what this machine draws
     private readonly Dictionary<long, string> _names = [];          // client side
+    private readonly Inventory _clientInventory = new();             // client side
+    private readonly List<(int Seq, InventoryAction Action)> _pending = [];
+    private readonly Inventory _noInventory = new();
 
     private WorldSave? _save;
     private string _localName = "Player";
@@ -40,9 +50,16 @@ public partial class NetSession : Node
     private double _sinceSave;
     private double _lastSaveAge = double.NaN;
     private double _botTime;
-    private bool _botEdited;
+    private int _botStep;
+    private int _actionSeq;
+    private bool _clientCreative;
+    private bool _startCreative;
 
-    public NetSession(GameContent content) => _content = content;
+    public NetSession(GameContent content)
+    {
+        _content = content;
+        Mesher = new SurfaceNetsMesher(content);
+    }
 
     public NetSession() : this(null!) { }
 
@@ -51,6 +68,25 @@ public partial class NetSession : Node
     public bool IsAuthority => Mode is Role.Offline or Role.Host or Role.DedicatedServer;
     public long LocalId => Multiplayer.GetUniqueId();
     public int PlayerCount => IsAuthority ? _players.Count : _names.Count + 1;
+
+    /// <summary>Turns terrain into meshes, for both drawing and collision.</summary>
+    public SurfaceNetsMesher Mesher { get; }
+
+    /// <summary>Terrain colliders: around every player on a server, around the local player on a client.</summary>
+    public TerrainCollision? Collision { get; private set; }
+
+    /// <summary>Items lying in the world.</summary>
+    public ItemSync Items { get; private set; } = null!;
+
+    /// <summary>The local player's inventory (the real one on a server, a predicted copy on a client).</summary>
+    public Inventory LocalInventory =>
+        IsAuthority ? _players.GetValueOrDefault(LocalId)?.Inventory ?? _noInventory : _clientInventory;
+
+    /// <summary>Whether the local player is in creative mode (place without using up, take anything).</summary>
+    public bool LocalCreative => IsAuthority ? _players.GetValueOrDefault(LocalId)?.Creative ?? false : _clientCreative;
+
+    /// <summary>Set before starting: the local player begins in creative mode (single-player or host only).</summary>
+    public bool StartCreative { set => _startCreative = value; }
 
     /// <summary>Folder of the world save (servers only). Null runs without saving.</summary>
     public string? SaveDirectory { get; set; }
@@ -79,6 +115,13 @@ public partial class NetSession : Node
 
     /// <summary>Human-readable connection status changes ("Connecting…", "Disconnected").</summary>
     public event Action<string>? StatusChanged;
+
+    public override void _Ready()
+    {
+        Items = new ItemSync(_content) { Name = "Items" };
+        AddChild(Items);
+        Items.PlayerCenter = PlayerCenter;
+    }
 
     // ── Starting ─────────────────────────────────────────────────────────────
 
@@ -125,6 +168,7 @@ public partial class NetSession : Node
         Multiplayer.MultiplayerPeer = peer;
         Mode = bot ? Role.Bot : Role.Client;
         _localName = name;
+        Items.Draw = !bot;
         Multiplayer.ConnectedToServer += () =>
         {
             StatusChanged?.Invoke("Connected, joining…");
@@ -160,11 +204,25 @@ public partial class NetSession : Node
         }
         World = CreateWorld(_content, settings, _save?.Chunks);
 
+        Collision = new TerrainCollision(World, Mesher, () => _players.Values.Select(p => p.Feet)) { Name = "Collision" };
+        AddChild(Collision);
+        Items.IsServer = true;
+        Items.Networked = Mode is Role.Host or Role.DedicatedServer;
+        Items.Draw = Mode != Role.DedicatedServer;
+        Items.Collision = Collision;
+        Items.Players = () => _players.Values.Select(p => (p.Id, p.Feet));
+        Items.Give = GiveItem;
+        Items.Attach(World);
+        if (_save is not null)
+            Items.Load(_save.Items);
+
         if (localName is not null)
         {
             _localName = localName;
             LocalSpawn = SpawnFor(localName);
-            AddPlayer(1, localName);
+            AddPlayer(1, localName, LocalSpawn.Feet);
+            if (_startCreative)
+                _players[1].Creative = true;
         }
         WorldReady?.Invoke(World);
     }
@@ -189,6 +247,7 @@ public partial class NetSession : Node
             return;
         foreach (var player in _players.Values)
             RecordPlayer(player);
+        _save.Items = Items.ToRecords();
         var count = _save.Save(World);
         _sinceSave = 0;
         _lastSaveAge = 0;
@@ -202,7 +261,7 @@ public partial class NetSession : Node
 
     private void RecordPlayer(ServerPlayer player)
     {
-        if (_save is null || !player.HasState)
+        if (_save is null)
             return;
         _save.SetPlayer(new PlayerRecord
         {
@@ -212,6 +271,9 @@ public partial class NetSession : Node
             Z = player.Feet.Z,
             Yaw = player.Yaw,
             Pitch = player.Pitch,
+            Creative = player.Creative,
+            Inventory = InventoryCodec.ToRecords(player.Inventory, _content),
+            Cursor = StackRecord.From(player.Inventory.Cursor, _content),
         });
     }
 
@@ -223,13 +285,60 @@ public partial class NetSession : Node
 
     // ── What the local player does ──────────────────────────────────────────
 
-    /// <summary>Asks to change a block. Applied only if the server agrees.</summary>
-    public void RequestEdit(BlockPos pos, ushort id)
+    /// <summary>Asks to break a block. Applied only if the server agrees; the block drops as an item.</summary>
+    public void RequestBreak(BlockPos pos)
     {
         if (IsAuthority)
-            HandleEdit(LocalId, pos.X, pos.Y, pos.Z, id);
-        else if (Mode == Role.Client || Mode == Role.Bot)
-            RpcId(1, MethodName.SubmitEdit, pos.X, pos.Y, pos.Z, (int)id);
+            HandleBreak(LocalId, pos.X, pos.Y, pos.Z);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitBreak, pos.X, pos.Y, pos.Z);
+    }
+
+    /// <summary>Asks to place the block item in a hotbar slot. Uses one up unless in creative.</summary>
+    public void RequestPlace(BlockPos pos, int hotbarSlot)
+    {
+        if (IsAuthority)
+            HandlePlace(LocalId, pos.X, pos.Y, pos.Z, hotbarSlot);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitPlace, pos.X, pos.Y, pos.Z, hotbarSlot);
+    }
+
+    /// <summary>Does something to the local inventory: at once here, confirmed by the server.</summary>
+    public void Act(InventoryAction action)
+    {
+        if (IsAuthority)
+        {
+            HandleAction(LocalId, action);
+            return;
+        }
+        if (!IsConnectedToServer)
+            return;
+        _actionSeq++;
+        _pending.Add((_actionSeq, action));
+        _clientInventory.Apply(action, _content, _clientCreative);
+        RpcId(1, MethodName.SubmitInventoryAction, _actionSeq, (int)action.Kind, action.Slot, action.Arg, action.Slots ?? []);
+    }
+
+    /// <summary>Switches the local player between survival and creative (single-player or host only).</summary>
+    public void ToggleCreative()
+    {
+        if (IsAuthority && _players.TryGetValue(LocalId, out var player))
+            player.Creative = !player.Creative;
+    }
+
+    private bool IsConnectedToServer =>
+        Mode is Role.Client or Role.Bot &&
+        Multiplayer.MultiplayerPeer.GetConnectionStatus() == MultiplayerPeer.ConnectionStatus.Connected;
+
+    /// <summary>The middle of a player's body as drawn on this machine.</summary>
+    private Vector3? PlayerCenter(long id)
+    {
+        var up = new Vector3(0, 0.9f, 0);
+        if (id == LocalId && LocalPlayer is not null)
+            return LocalPlayer.GlobalPosition + up;
+        if (_avatars.TryGetValue(id, out var avatar))
+            return avatar.GlobalPosition + up;
+        return _players.TryGetValue(id, out var player) ? player.Feet + up : null;
     }
 
     public override void _Process(double delta)
@@ -264,38 +373,69 @@ public partial class NetSession : Node
             RpcId(1, MethodName.SubmitState, feet, yaw, pitch);
     }
 
-    /// <summary>Debug bot: walks in a circle in front of spawn and places one block, to test sync.</summary>
+    /// <summary>
+    /// Debug bot, to test sync: walks a circle in front of spawn, digs two blocks, stands over
+    /// the drops to pick them up, places one as a pillar, then throws the other.
+    /// </summary>
     private void RunBot(double delta)
     {
         if (World is null)
             return;
         _botTime += delta;
-        var angle = (float)_botTime * 0.8f;
-        var x = -5f + Mathf.Cos(angle) * 2.5f;
-        var z = -9f + Mathf.Sin(angle) * 2.5f;
-        var surface = World.Generator.SurfaceHeight(Mathf.FloorToInt(x), Mathf.FloorToInt(z)) + 1;
-        var feet = new Vector3(x, surface, z);
-        var yaw = -angle; // walking along the circle
-        SendLocalState(feet, yaw, Mathf.Sin((float)_botTime) * 0.4f);
-
-        if (!_botEdited && _botTime > 1.5)
+        var top = World.Generator.SurfaceHeight(-5, -9);
+        var hole = new BlockPos(-5, top, -9);
+        Vector3 feet;
+        float yaw;
+        if (_botTime < 2 || _botTime > 6)
         {
-            _botEdited = true;
-            var top = World.Generator.SurfaceHeight(-5, -9);
-            RequestEdit(new BlockPos(-5, top + 1, -9), _content.BlockId(BaseBlocks.StoneId));
+            var angle = (float)_botTime * 0.8f;
+            var x = -5f + Mathf.Cos(angle) * 2.5f;
+            var z = -9f + Mathf.Sin(angle) * 2.5f;
+            feet = new Vector3(x, World.Generator.SurfaceHeight(Mathf.FloorToInt(x), Mathf.FloorToInt(z)) + 1, z);
+            yaw = -angle; // walking along the circle
+        }
+        else
+        {
+            feet = new Vector3(-4.5f, top + 1, -8.5f); // standing over the hole
+            yaw = 0;
+        }
+        SendLocalState(feet, yaw, 0);
+
+        if (_botStep == 0 && _botTime > 1.5)
+        {
+            _botStep = 1;
+            RequestBreak(hole);
+            RequestBreak(new BlockPos(-4, World.Generator.SurfaceHeight(-4, -9), -9));
+        }
+        else if (_botStep == 1 && _botTime > 4.5 && !_clientInventory[0].IsEmpty)
+        {
+            _botStep = 2;
+            RequestPlace(new BlockPos(-3, World.Generator.SurfaceHeight(-3, -9) + 1, -9), 0);
+        }
+        else if (_botStep == 2 && _botTime > 7)
+        {
+            _botStep = 3;
+            Act(new InventoryAction(InventoryActionKind.Drop, 0, 0));
         }
     }
 
     // ── Server side ─────────────────────────────────────────────────────────
 
-    private sealed class ServerPlayer(long id, string name)
+    private sealed class ServerPlayer(long id, string name, Vector3 spawn)
     {
         public long Id { get; } = id;
         public string Name { get; } = name;
-        public Vector3 Feet { get; set; }
+
+        /// <summary>Where the player stands; their spawn until the first update arrives.</summary>
+        public Vector3 Feet { get; set; } = spawn;
         public float Yaw { get; set; }
         public float Pitch { get; set; }
         public bool HasState { get; set; }
+        public bool Creative { get; set; }
+        public Inventory Inventory { get; } = new();
+
+        /// <summary>The last inventory action of theirs that was applied, echoed in snapshots.</summary>
+        public int LastAction { get; set; }
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -326,8 +466,7 @@ public partial class NetSession : Node
 
         var spawn = SpawnFor(name);
         var settings = JsonSerializer.Serialize(World.Topology.Settings);
-        var blockNames = _content.Blocks.Select(e => e.Id.ToString()).ToArray();
-        RpcId(peer, MethodName.Welcome, settings, blockNames, spawn.Feet, spawn.Yaw, spawn.Pitch);
+        RpcId(peer, MethodName.Welcome, settings, ContentNames(), spawn.Feet, spawn.Yaw, spawn.Pitch);
 
         // Every chunk players have changed, from memory and from the save.
         var sent = new HashSet<ChunkPos>();
@@ -338,18 +477,31 @@ public partial class NetSession : Node
             if (sent.Add(pos))
                 SendChunk(peer, World.GetOrGenerate(pos));
 
+        Items.SendAllTo(peer);
+
         foreach (var other in _players.Values)
             RpcId(peer, MethodName.PlayerJoined, other.Id, other.Name);
+        AddPlayer(peer, name, spawn.Feet);
+        SendInventory(peer);
         RpcId(peer, MethodName.JoinComplete);
-        AddPlayer(peer, name);
     }
+
+    /// <summary>Every block and item name in registry order. Both sides must match exactly.</summary>
+    private string[] ContentNames() =>
+        _content.Blocks.Select(e => "block " + e.Id).Concat(_content.Items.Select(e => "item " + e.Id)).ToArray();
 
     private void SendChunk(long peer, Chunk chunk) =>
         RpcId(peer, MethodName.ChunkData, chunk.Pos.X, chunk.Pos.Y, chunk.Pos.Z, ChunkCodec.Encode(chunk, _content));
 
-    private void AddPlayer(long id, string name)
+    private void AddPlayer(long id, string name, Vector3 spawn)
     {
-        _players[id] = new ServerPlayer(id, name);
+        var player = new ServerPlayer(id, name, spawn);
+        if (_save?.FindPlayer(name) is { } record)
+        {
+            InventoryCodec.FromRecords(player.Inventory, record.Inventory, record.Cursor, _content);
+            player.Creative = record.Creative;
+        }
+        _players[id] = player;
         GD.Print($"{name} joined (id {id}).");
         if (Mode is Role.Host or Role.DedicatedServer)
             Rpc(MethodName.PlayerJoined, id, name);
@@ -385,47 +537,123 @@ public partial class NetSession : Node
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void SubmitEdit(int x, int y, int z, int id)
+    private void SubmitBreak(int x, int y, int z)
     {
         if (IsAuthority)
-            HandleEdit(Multiplayer.GetRemoteSenderId(), x, y, z, id);
+            HandleBreak(Multiplayer.GetRemoteSenderId(), x, y, z);
     }
 
-    /// <summary>Checks an edit request and, if allowed, applies it and tells everyone.</summary>
-    private void HandleEdit(long sender, int x, int y, int z, int id)
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitPlace(int x, int y, int z, int slot)
     {
-        if (World is null || !_players.TryGetValue(sender, out var player) || id < 0 || id >= _content.Blocks.Count)
-            return;
+        if (IsAuthority)
+            HandlePlace(Multiplayer.GetRemoteSenderId(), x, y, z, slot);
+    }
+
+    /// <summary>Checks that a player may touch a block: inside the world and within reach (with slack for delay).</summary>
+    private bool CanReach(ServerPlayer player, BlockPos pos)
+    {
+        if (World is null || !World.Topology.Contains(pos))
+            return false;
+        if (!player.HasState)
+            return true;
+        var eye = player.Feet + new Vector3(0, 1.62f, 0);
+        var center = new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f);
+        return eye.DistanceTo(center) <= 5f + EditReachSlack;
+    }
+
+    private void HandleBreak(long sender, int x, int y, int z)
+    {
         var pos = new BlockPos(x, y, z);
-        if (!World.Topology.Contains(pos))
+        if (World is null || !_players.TryGetValue(sender, out var player) || !CanReach(player, pos))
             return;
-
-        // Reach: measured from the eyes, with slack for network delay.
-        if (player.HasState)
-        {
-            var eye = player.Feet + new Vector3(0, 1.62f, 0);
-            var center = new Vector3(x + 0.5f, y + 0.5f, z + 0.5f);
-            if (eye.DistanceTo(center) > 5f + EditReachSlack)
-                return;
-        }
-
         var current = World.GetBlock(pos);
-        var newId = (ushort)id;
-        if (newId == GameContent.Air)
-        {
-            if (!_content.IsSolid(current) || !_content.Block(current).IsBreakable)
-                return;
-        }
-        else
-        {
-            if (_content.IsSolid(current) || !_content.IsSolid(newId) || OverlapsAnyPlayer(pos))
-                return;
-        }
-
-        if (!World.SetBlock(pos, newId))
+        if (!_content.IsSolid(current) || !_content.Block(current).IsBreakable)
             return;
+        if (!SetBlockEverywhere(pos, GameContent.Air))
+            return;
+        var drop = _content.DropOf(current);
+        if (!player.Creative && drop != GameContent.NoItem)
+            Items.DropFromBlock(pos, new ItemStack(drop, 1));
+    }
+
+    private void HandlePlace(long sender, int x, int y, int z, int slot)
+    {
+        var pos = new BlockPos(x, y, z);
+        if (World is null || !_players.TryGetValue(sender, out var player) || !CanReach(player, pos) ||
+            (uint)slot >= Inventory.HotbarSize)
+            return;
+        var stack = player.Inventory[slot];
+        var block = stack.IsEmpty ? -1 : _content.BlockOf(stack.Item);
+        if (block < 0)
+        {
+            SendInventory(sender); // the client thought it had something; correct it
+            return;
+        }
+        var newId = (ushort)block;
+        if (_content.IsSolid(World.GetBlock(pos)) || !_content.IsSolid(newId) || OverlapsAnyPlayer(pos))
+            return;
+        if (!SetBlockEverywhere(pos, newId))
+            return;
+        if (!player.Creative)
+        {
+            player.Inventory.Take(slot, 1);
+            SendInventory(sender);
+        }
+    }
+
+    private bool SetBlockEverywhere(BlockPos pos, ushort id)
+    {
+        if (!World!.SetBlock(pos, id))
+            return false;
         if (Mode is Role.Host or Role.DedicatedServer)
-            Rpc(MethodName.BlockChanged, x, y, z, id);
+            Rpc(MethodName.BlockChanged, pos.X, pos.Y, pos.Z, (int)id);
+        return true;
+    }
+
+    // ── Server: inventories ─────────────────────────────────────────────────
+
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitInventoryAction(int seq, int kind, int slot, int arg, int[] slots)
+    {
+        if (!IsAuthority)
+            return;
+        var sender = Multiplayer.GetRemoteSenderId();
+        if (!_players.TryGetValue(sender, out var player))
+            return;
+        player.LastAction = seq;
+        if (Enum.IsDefined((InventoryActionKind)kind) && slots.Length <= Inventory.Size)
+            HandleAction(sender, new InventoryAction((InventoryActionKind)kind, slot, arg, slots));
+        SendInventory(sender); // always answer, so the client can drop the pending action
+    }
+
+    private void HandleAction(long id, InventoryAction action)
+    {
+        if (!_players.TryGetValue(id, out var player))
+            return;
+        var drops = new List<ItemStack>();
+        player.Inventory.Apply(action, _content, player.Creative, drops);
+        foreach (var stack in drops)
+            Items.Throw(player.Feet, player.Yaw, player.Pitch, stack);
+    }
+
+    /// <summary>Gives a player as much of a stack as fits. Returns how many they took.</summary>
+    private int GiveItem(long id, ItemStack stack)
+    {
+        if (!_players.TryGetValue(id, out var player))
+            return 0;
+        var rest = player.Inventory.Insert(stack, _content);
+        var taken = stack.Count - rest.Count;
+        if (taken > 0)
+            SendInventory(id);
+        return taken;
+    }
+
+    private void SendInventory(long id)
+    {
+        if (id == LocalId || !_players.TryGetValue(id, out var player) || Mode is not (Role.Host or Role.DedicatedServer))
+            return;
+        RpcId(id, MethodName.InventorySnapshot, player.LastAction, player.Creative, InventoryCodec.Encode(player.Inventory));
     }
 
     private bool OverlapsAnyPlayer(BlockPos block)
@@ -460,12 +688,11 @@ public partial class NetSession : Node
     // ── Client side ─────────────────────────────────────────────────────────
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void Welcome(string settingsJson, string[] blockNames, Vector3 spawnFeet, float spawnYaw, float spawnPitch)
+    private void Welcome(string settingsJson, string[] contentNames, Vector3 spawnFeet, float spawnYaw, float spawnPitch)
     {
-        var ours = _content.Blocks.Select(e => e.Id.ToString()).ToArray();
-        if (!ours.SequenceEqual(blockNames))
+        if (!ContentNames().SequenceEqual(contentNames))
         {
-            StatusChanged?.Invoke("The server has different content (blocks). Disconnecting.");
+            StatusChanged?.Invoke("The server has different content (blocks or items). Disconnecting.");
             Multiplayer.MultiplayerPeer.Close();
             return;
         }
@@ -490,8 +717,24 @@ public partial class NetSession : Node
     {
         if (World is null)
             return;
+        if (Mode == Role.Client)
+        {
+            Collision = new TerrainCollision(World, Mesher,
+                () => [LocalPlayer?.GlobalPosition ?? LocalSpawn.Feet]) { Name = "Collision" };
+            AddChild(Collision);
+        }
         StatusChanged?.Invoke("");
         WorldReady?.Invoke(World);
+    }
+
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void InventorySnapshot(int lastAction, bool creative, byte[] data)
+    {
+        InventoryCodec.Decode(data, _clientInventory, _content);
+        _clientCreative = creative;
+        _pending.RemoveAll(p => p.Seq <= lastAction);
+        foreach (var (_, action) in _pending)
+            _clientInventory.Apply(action, _content, creative);
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -554,6 +797,7 @@ public partial class NetSession : Node
             text += $", ping {enet.GetPeer(1).GetStatistic(ENetPacketPeer.PeerStatistic.RoundTripTime):0} ms";
         if (_save is not null)
             text += double.IsNaN(_lastSaveAge) ? ", not saved yet" : $", saved {_lastSaveAge:0}s ago";
-        return text;
+        return text + $"\n          {Items.Count} item{(Items.Count == 1 ? "" : "s")} on the ground, " +
+               $"{Collision?.ColliderCount ?? 0} terrain colliders";
     }
 }

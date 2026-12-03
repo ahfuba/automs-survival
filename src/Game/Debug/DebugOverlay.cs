@@ -66,7 +66,7 @@ public partial class DebugOverlay : CanvasLayer
             : "none";
 
         _text.Clear()
-            .Append("Automs Survival · Phase 1   (F3 to hide)\n")
+            .Append("Automs Survival · Phase 2   (F3 to hide)\n")
             .Append($"FPS {Engine.GetFramesPerSecond():0}   frame {Performance.GetMonitor(Performance.Monitor.TimeProcess) * 1000:0.0} ms\n")
             .Append($"Feet      {p.X:0.00}, {p.Y:0.00}, {p.Z:0.00}\n")
             .Append($"Block     {block}   chunk {topology.ChunkOf(block)}\n")
@@ -78,7 +78,8 @@ public partial class DebugOverlay : CanvasLayer
             .Append($"Network   {_net.Describe()}\n")
             .Append($"Shaping   {_streamer.Mesher.Shaping:0.0}   ([ and ] to change: 1 = per material, 0 = all cubes)\n")
             .Append("WASD move · Space jump · Shift sprint · F fly (Space/Ctrl up/down) · F5 third person\n")
-            .Append("Left click break · Right click place · 1–5 or wheel pick block · Esc free mouse");
+            .Append("Left click break · Right click place · Middle click pick block · 1–9 or wheel select · Q throw (Ctrl: stack)\n")
+            .Append("E inventory · F4 creative (single-player/host) · Esc free mouse");
         _label.Text = _text.ToString();
     }
 }

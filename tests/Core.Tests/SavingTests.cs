@@ -44,6 +44,7 @@ public sealed class SavingTests : IDisposable
         var modded = new GameContent();
         BaseBlocks.Register(modded);
         var ruby = modded.Blocks.Register(new ResourceId("somemod", "ruby_ore"), new BlockType());
+        BaseItems.Register(modded);
         modded.Freeze();
 
         var chunk = new Chunk(new ChunkPos(0, 0, 0), 16);

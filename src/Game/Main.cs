@@ -1,10 +1,11 @@
 using System.Globalization;
 using Automs.Core.Content;
-using Automs.Core.Meshing;
+using Automs.Core.Items;
 using Automs.Core.World;
 using Automs.Game.Debug;
 using Automs.Game.Net;
 using Automs.Game.Player;
+using Automs.Game.Ui;
 using Automs.Game.World;
 using Godot;
 
@@ -18,9 +19,11 @@ namespace Automs.Game;
 /// <list type="bullet">
 /// <item>Mode: none (single-player), <c>--host</c>, <c>--server</c> (dedicated, run with --headless),
 /// <c>--join=address</c>, or <c>--bot=address</c> (a scripted test player).</item>
-/// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>.</item>
+/// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
+/// <c>--creative</c> (single-player or host).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --third-person --quit-in=seconds</c>.</item>
+/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --demo-drops --inventory
+/// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
 public partial class Main : Node3D
@@ -36,6 +39,7 @@ public partial class Main : Node3D
     private int _framesAfterReady;
     private int _screenshotWait = 120;
     private double _quitIn = double.PositiveInfinity;
+    private InventoryScreen? _openInventory;
 
     public override void _Ready()
     {
@@ -45,6 +49,9 @@ public partial class Main : Node3D
 
         _net = new NetSession(_content) { Name = "Net" };
         AddChild(_net);
+        if (_args.TryGetValue("shaping", out var sh) && float.TryParse(sh, CultureInfo.InvariantCulture, out var shaping))
+            _net.Mesher.Shaping = shaping;
+        _net.StartCreative = _args.ContainsKey("creative");
         _net.StatusChanged += text => _status.Text = text;
         _net.WorldReady += OnWorldReady;
 
@@ -94,6 +101,8 @@ public partial class Main : Node3D
     {
         if (_args.ContainsKey("demo-edits") && _net.IsAuthority)
             MakeDemoEdits(world);
+        if (_args.ContainsKey("demo-drops") && _net.IsAuthority)
+            MakeDemoDrops(world);
         if (_net.Mode is NetSession.Role.DedicatedServer or NetSession.Role.Bot)
             return; // nothing to draw
 
@@ -106,13 +115,10 @@ public partial class Main : Node3D
             DirectionalShadowMaxDistance = 120,
         });
 
-        var mesher = new SurfaceNetsMesher(_content);
-        if (_args.TryGetValue("shaping", out var sh) && float.TryParse(sh, CultureInfo.InvariantCulture, out var shaping))
-            mesher.Shaping = shaping;
-        var streamer = new ChunkStreamer(world, mesher) { Name = "Terrain" };
+        var streamer = new ChunkStreamer(world, _net.Mesher) { Name = "Terrain" };
         AddChild(streamer);
 
-        _player = new PlayerController(world, streamer, _net.RequestEdit, PlayerAvatar.ColorFor(_net.LocalId))
+        _player = new PlayerController(world, streamer, _net, PlayerAvatar.ColorFor(_net.LocalId))
         {
             Name = "Player",
             Position = _net.LocalSpawn.Feet,
@@ -123,7 +129,8 @@ public partial class Main : Node3D
         _net.LocalPlayer = _player;
         _net.AvatarParent = this;
 
-        AddChild(new Hud(_player, _content) { Name = "Hud" });
+        var hud = new Hud(_player, _net, _content) { Name = "Hud" };
+        AddChild(hud);
         AddChild(new DebugOverlay(world, _player, streamer, _net) { Name = "DebugOverlay" });
 
         if (_args.TryGetValue("look", out var look) && look.Split(',') is [var yaw, var pitch] &&
@@ -132,6 +139,8 @@ public partial class Main : Node3D
             _player.Look(yawDegrees, pitchDegrees);
         if (_args.ContainsKey("third-person"))
             _player.SetThirdPerson(true);
+        if (_args.ContainsKey("inventory"))
+            _openInventory = hud.GetNode<InventoryScreen>("Inventory");
         _screenshotPath = _args.GetValueOrDefault("screenshot");
         if (_args.TryGetValue("wait", out var w) && int.TryParse(w, out var frames))
             _screenshotWait = frames;
@@ -145,6 +154,11 @@ public partial class Main : Node3D
             GD.Print("Quit timer reached; exiting.");
             GetTree().Quit();
             return;
+        }
+        if (_openInventory is not null && _player is { TerrainReady: true })
+        {
+            _openInventory.Open();
+            _openInventory = null;
         }
         if (_screenshotPath is null || _player is not { TerrainReady: true } || ++_framesAfterReady < _screenshotWait)
             return;
@@ -172,6 +186,27 @@ public partial class Main : Node3D
             for (var y = top + 1; y <= top + 2; y++)
                 world.SetBlock(new BlockPos(x, y, -5), x == 3 ? sand : stone);
         }
+    }
+
+    /// <summary>Debug: rains a mix of items onto the slope in front of spawn, and a few onto the player.</summary>
+    private void MakeDemoDrops(VoxelWorld world)
+    {
+        var content = world.Content;
+        var items = content.Items.Select(e => e.RuntimeId).ToArray();
+        var random = new Random(7);
+        for (var i = 0; i < 40; i++)
+        {
+            var x = -3 + random.NextSingle() * 6;
+            var z = -9 + random.NextSingle() * 5;
+            var y = world.Generator.SurfaceHeight((int)MathF.Floor(x), (int)MathF.Floor(z)) + 2 + random.NextSingle() * 3;
+            var stack = new ItemStack(items[i % items.Length], 1 + random.Next(i % 3 == 0 ? 40 : 3));
+            _net.Items.Spawn(stack, new Vector3(x, y, z), Quaternion.Identity,
+                new Vector3(random.NextSingle() - 0.5f, 0, random.NextSingle() - 0.5f), Vector3.One * (random.NextSingle() * 4), 0.5);
+        }
+        var feet = _net.LocalSpawn.Feet;
+        for (var i = 0; i < 6; i++)
+            _net.Items.Spawn(new ItemStack(items[i % items.Length], 10 + i * 9), feet + new Vector3(0, 2 + i * 0.3f, 0),
+                Quaternion.Identity, Vector3.Zero, Vector3.Zero, 0.5);
     }
 
     /// <summary>Reads <c>--key=value</c> and bare <c>--flag</c> arguments given after <c>++</c>.</summary>

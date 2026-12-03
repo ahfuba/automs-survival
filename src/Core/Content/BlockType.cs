@@ -24,5 +24,8 @@ public sealed class BlockType
     /// <summary>How much the material's surface is randomly roughened (0 = none, 1 = very jagged). Natural terrain only.</summary>
     public float Jaggedness { get; init; }
 
+    /// <summary>The item dropped when broken. Null means the item with the block's own ID, if there is one.</summary>
+    public Ids.ResourceId? Drops { get; init; }
+
     public bool IsBreakable => Hardness >= 0;
 }
