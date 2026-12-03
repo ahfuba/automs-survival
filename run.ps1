@@ -59,6 +59,19 @@ Write-Host 'Building...' -ForegroundColor Cyan
 dotnet build (Join-Path $root 'AutomsSurvival.csproj') --nologo -v quiet
 if ($LASTEXITCODE -ne 0) { Write-Host 'Build failed.' -ForegroundColor Red; exit $LASTEXITCODE }
 
+# New or changed assets (sounds, textures) must go through Godot's importer before the game can load them.
+$stamp = Join-Path $root '.godot\assets.stamp'
+$assets = Join-Path $root 'assets'
+if (Test-Path $assets) {
+    $newest = Get-ChildItem $assets -Recurse -File | Where-Object { $_.Extension -ne '.import' } |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($newest -and (-not (Test-Path $stamp) -or $newest.LastWriteTime -gt (Get-Item $stamp).LastWriteTime)) {
+        Write-Host 'Importing assets...' -ForegroundColor Cyan
+        & (Find-Godot -Console) --headless --path $root --import *> $null
+        New-Item -ItemType File -Force $stamp | Out-Null
+    }
+}
+
 if ($Editor) {
     Write-Host 'Opening editor...' -ForegroundColor Cyan
     Start-Process (Find-Godot) -ArgumentList '--path', "`"$root`"", '--editor'

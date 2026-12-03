@@ -8,8 +8,10 @@ using Godot;
 namespace Automs.Game.Player;
 
 /// <summary>
-/// First-person player: walking, jumping, sprinting, a debug fly mode, and breaking and
-/// placing terrain blocks. Controls are fixed for now; rebindable input comes later.
+/// First-person player: walking, sneaking, jumping, sprinting, a debug fly mode, and breaking
+/// and placing terrain blocks. Controls are fixed for now; rebindable input comes later.
+/// Ctrl starts a sprint that lasts while you keep moving forward; Shift sneaks (slower, eyes
+/// lower, and you won't walk off edges), or descends while flying.
 /// </summary>
 /// <remarks>
 /// Edits are requests: they go to the server (or the local server in single-player), which
@@ -21,6 +23,9 @@ public partial class PlayerController : CharacterBody3D
     public const float Height = 1.8f;
     public const float Radius = 0.3f;
     private const float EyeHeight = 1.62f;
+    private const float SneakEyeHeight = 1.32f;
+    private const float SneakSpeed = 1.4f;
+    private const float EdgeProbe = 0.6f; // a drop deeper than this is an edge while sneaking
     private const float WalkSpeed = 4.3f;
     private const float SprintSpeed = 5.6f;
     private const float FlySpeed = 11f;
@@ -53,6 +58,8 @@ public partial class PlayerController : CharacterBody3D
 
     public Camera3D Camera { get; private set; } = null!;
     public bool Flying { get; private set; }
+    public bool Sprinting { get; private set; }
+    public bool Sneaking { get; private set; }
     public bool ThirdPerson { get; private set; }
 
     /// <summary>View yaw in radians (0 = facing −Z).</summary>
@@ -183,16 +190,25 @@ public partial class PlayerController : CharacterBody3D
         if (wish != Vector3.Zero)
             wish = wish.Normalized();
 
+        var shift = !InputBlocked && Input.IsKeyPressed(Key.Shift);
+        var ctrl = !InputBlocked && Input.IsKeyPressed(Key.Ctrl);
+        Sneaking = shift && !Flying;
+        // Like Minecraft: Ctrl starts a sprint, which lasts while moving forward.
+        if (ctrl && input.Y < 0 && !Sneaking)
+            Sprinting = true;
+        else if (input.Y >= 0 || Sneaking)
+            Sprinting = false;
+
         var velocity = Velocity;
         if (Flying)
         {
-            var speed = Input.IsKeyPressed(Key.Shift) ? FlySpeed * 4 : FlySpeed;
-            var vertical = InputBlocked ? 0 : (Input.IsKeyPressed(Key.Space) ? 1 : 0) - (Input.IsKeyPressed(Key.Ctrl) ? 1 : 0);
-            velocity = wish * speed + Vector3.Up * vertical * speed;
+            var speed = Sprinting ? FlySpeed * 4 : FlySpeed;
+            var vertical = InputBlocked ? 0 : (Input.IsKeyPressed(Key.Space) ? 1 : 0) - (shift ? 1 : 0);
+            velocity = wish * speed + Vector3.Up * vertical * FlySpeed;
         }
         else
         {
-            var speed = Input.IsKeyPressed(Key.Shift) ? SprintSpeed : WalkSpeed;
+            var speed = Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed;
             var control = IsOnFloor() ? 1f : 0.3f;
             var target = wish * speed;
             velocity.X = Mathf.Lerp(velocity.X, target.X, Mathf.Min(1, 12 * control * dt));
@@ -200,16 +216,38 @@ public partial class PlayerController : CharacterBody3D
             velocity.Y -= Gravity * dt;
             if (IsOnFloor() && !InputBlocked && Input.IsKeyPressed(Key.Space))
                 velocity.Y = JumpVelocity;
+            else if (Sneaking && IsOnFloor())
+                StopAtEdges(ref velocity, dt);
         }
 
         Velocity = velocity;
         MoveAndSlide();
+
+        var eye = Sneaking ? SneakEyeHeight : EyeHeight;
+        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, Mathf.Min(1, 14 * dt)) };
+    }
+
+    /// <summary>While sneaking, cancels any horizontal movement that would step off a ledge.</summary>
+    private void StopAtEdges(ref Vector3 velocity, float dt)
+    {
+        // Look a little further than this frame's step, so fast frames can't slip past.
+        var lookahead = Math.Max(dt, 0.05f);
+        bool Supported(Vector3 offset) => TestMove(GlobalTransform.Translated(offset), Vector3.Down * EdgeProbe);
+
+        var dx = new Vector3(velocity.X * lookahead, 0, 0);
+        var dz = new Vector3(0, 0, velocity.Z * lookahead);
+        if (velocity.X != 0 && !Supported(dx))
+            velocity.X = 0;
+        if (velocity.Z != 0 && !Supported(dz))
+            velocity.Z = 0;
+        if (velocity.X != 0 && velocity.Z != 0 && !Supported(dx + dz))
+            velocity.X = velocity.Z = 0;
     }
 
     public override void _Process(double delta)
     {
         _actionCooldown = Math.Max(0, _actionCooldown - delta);
-        _avatar.SetState(GlobalPosition, Yaw, Pitch, smooth: false);
+        _avatar.SetState(GlobalPosition, Yaw, Pitch, Sneaking, smooth: false);
         UpdateTarget();
         if (InputBlocked || Input.MouseMode != Input.MouseModeEnum.Captured || Target is not { } hit || _actionCooldown > 0)
             return;

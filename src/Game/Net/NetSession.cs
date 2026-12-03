@@ -28,7 +28,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 3;
+    public const int ProtocolVersion = 4;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -359,18 +359,18 @@ public partial class NetSession : Node
         if (Mode == Role.Bot)
             RunBot(StateInterval);
         else if (LocalPlayer is { TerrainReady: true } player)
-            SendLocalState(player.GlobalPosition, player.Yaw, player.Pitch);
+            SendLocalState(player.GlobalPosition, player.Yaw, player.Pitch, player.Sneaking);
 
         if (IsAuthority && Mode != Role.Offline)
             BroadcastStates();
     }
 
-    private void SendLocalState(Vector3 feet, float yaw, float pitch)
+    private void SendLocalState(Vector3 feet, float yaw, float pitch, bool sneaking = false)
     {
         if (IsAuthority)
-            UpdatePlayerState(LocalId, feet, yaw, pitch);
+            UpdatePlayerState(LocalId, feet, yaw, pitch, sneaking);
         else if (Multiplayer.MultiplayerPeer.GetConnectionStatus() == MultiplayerPeer.ConnectionStatus.Connected)
-            RpcId(1, MethodName.SubmitState, feet, yaw, pitch);
+            RpcId(1, MethodName.SubmitState, feet, yaw, pitch, sneaking);
     }
 
     /// <summary>
@@ -431,6 +431,7 @@ public partial class NetSession : Node
         public float Yaw { get; set; }
         public float Pitch { get; set; }
         public bool HasState { get; set; }
+        public bool Sneaking { get; set; }
         public bool Creative { get; set; }
         public Inventory Inventory { get; } = new();
 
@@ -520,19 +521,20 @@ public partial class NetSession : Node
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
-    private void SubmitState(Vector3 feet, float yaw, float pitch)
+    private void SubmitState(Vector3 feet, float yaw, float pitch, bool sneaking)
     {
         if (IsAuthority)
-            UpdatePlayerState(Multiplayer.GetRemoteSenderId(), feet, yaw, pitch);
+            UpdatePlayerState(Multiplayer.GetRemoteSenderId(), feet, yaw, pitch, sneaking);
     }
 
-    private void UpdatePlayerState(long id, Vector3 feet, float yaw, float pitch)
+    private void UpdatePlayerState(long id, Vector3 feet, float yaw, float pitch, bool sneaking)
     {
         if (!_players.TryGetValue(id, out var player))
             return;
         player.Feet = feet;
         player.Yaw = yaw;
         player.Pitch = pitch;
+        player.Sneaking = sneaking;
         player.HasState = true;
     }
 
@@ -680,9 +682,10 @@ public partial class NetSession : Node
         var feet = ready.Select(p => p.Feet).ToArray();
         var yaws = ready.Select(p => p.Yaw).ToArray();
         var pitches = ready.Select(p => p.Pitch).ToArray();
-        Rpc(MethodName.PlayerStates, ids, feet, yaws, pitches);
+        var flags = ready.Select(p => (byte)(p.Sneaking ? 1 : 0)).ToArray();
+        Rpc(MethodName.PlayerStates, ids, feet, yaws, pitches, flags);
         if (Mode == Role.Host)
-            ApplyStates(ids, feet, yaws, pitches);
+            ApplyStates(ids, feet, yaws, pitches, flags);
     }
 
     // ── Client side ─────────────────────────────────────────────────────────
@@ -760,15 +763,16 @@ public partial class NetSession : Node
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
-    private void PlayerStates(long[] ids, Vector3[] feet, float[] yaws, float[] pitches) =>
-        ApplyStates(ids, feet, yaws, pitches);
+    private void PlayerStates(long[] ids, Vector3[] feet, float[] yaws, float[] pitches, byte[] flags) =>
+        ApplyStates(ids, feet, yaws, pitches, flags);
 
-    private void ApplyStates(long[] ids, Vector3[] feet, float[] yaws, float[] pitches)
+    /// <summary>Flags per player: bit 0 = sneaking.</summary>
+    private void ApplyStates(long[] ids, Vector3[] feet, float[] yaws, float[] pitches, byte[] flags)
     {
-        var count = Math.Min(Math.Min(ids.Length, feet.Length), Math.Min(yaws.Length, pitches.Length));
+        var count = Math.Min(Math.Min(ids.Length, feet.Length), Math.Min(Math.Min(yaws.Length, pitches.Length), flags.Length));
         for (var i = 0; i < count; i++)
             if (ids[i] != LocalId && _avatars.TryGetValue(ids[i], out var avatar))
-                avatar.SetState(feet[i], yaws[i], pitches[i]);
+                avatar.SetState(feet[i], yaws[i], pitches[i], (flags[i] & 1) != 0);
     }
 
     private void SpawnAvatar(long id, string name)

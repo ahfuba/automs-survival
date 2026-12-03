@@ -5,7 +5,8 @@ namespace Automs.Game.Player;
 /// <summary>
 /// How a player looks to others: one box for the body and a cube head with two eye slits.
 /// Like Minecraft, the head follows the view directly while the body follows the head only
-/// once it turns past a limit, and turns toward the walking direction while moving.
+/// once it turns past a limit, and turns toward the walking direction while moving. Sneaking
+/// leans the body forward and lowers the head.
 /// </summary>
 public partial class PlayerAvatar : Node3D
 {
@@ -16,6 +17,8 @@ public partial class PlayerAvatar : Node3D
     private const float MaxHeadTurn = 50f * Mathf.Pi / 180f;
     private const float BodyTurnRate = 8f;
     private const float FollowRate = 15f;
+    private const float SneakLean = 0.45f;   // radians the body leans forward
+    private const float SneakDrop = 0.12f;   // meters the whole model sinks
 
     private readonly string _displayName;
     private readonly Color _color;
@@ -32,6 +35,8 @@ public partial class PlayerAvatar : Node3D
     private float _bodyYaw;
     private bool _hasState;
     private bool _smooth = true;
+    private bool _sneaking;
+    private float _crouch; // 0 standing … 1 sneaking, eased
 
     public PlayerAvatar(string displayName, Color color)
     {
@@ -104,9 +109,11 @@ public partial class PlayerAvatar : Node3D
     /// <param name="feet">Position of the feet.</param>
     /// <param name="yaw">View yaw in radians (0 = facing −Z).</param>
     /// <param name="pitch">View pitch in radians (positive = up).</param>
-    public void SetState(Vector3 feet, float yaw, float pitch, bool smooth = true)
+    /// <param name="sneaking">Whether the player is sneaking.</param>
+    public void SetState(Vector3 feet, float yaw, float pitch, bool sneaking, bool smooth = true)
     {
         _smooth = smooth;
+        _sneaking = sneaking;
         _targetPosition = feet;
         _targetYaw = yaw;
         _targetPitch = pitch;
@@ -146,7 +153,14 @@ public partial class PlayerAvatar : Node3D
         if (Mathf.Abs(turn) > MaxHeadTurn)
             _bodyYaw = _headYaw - Mathf.Sign(turn) * MaxHeadTurn;
 
-        _body.Rotation = new Vector3(0, _bodyYaw, 0);
+        _crouch = Mathf.MoveToward(_crouch, _sneaking ? 1 : 0, dt * 8);
+        var lean = _crouch * SneakLean;
+        var drop = _crouch * SneakDrop;
+        _body.Position = new Vector3(0, -drop, 0);
+        _body.Rotation = new Vector3(-lean, _bodyYaw, 0);
+        // The neck sits on top of the leaning body.
+        var neck = new Vector3(0, BodyHeight * Mathf.Cos(lean) - drop, -BodyHeight * Mathf.Sin(lean));
+        _head.Position = new Basis(Vector3.Up, _bodyYaw) * neck;
         _head.Rotation = new Vector3(Mathf.Clamp(_headPitch, -1.4f, 1.4f), _headYaw, 0);
         _label.Visible = ShowName;
     }

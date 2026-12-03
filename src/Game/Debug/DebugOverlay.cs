@@ -74,10 +74,10 @@ public partial class DebugOverlay : CanvasLayer
             .Append($"Target    {target}\n")
             .Append($"Chunks    {_streamer.ViewCount} shown, {_world.LoadedChunkCount} in memory, ")
             .Append($"{_streamer.InFlightCount} meshing, {_streamer.QueuedCount} queued\n")
-            .Append($"Mode      {(_player.Flying ? "flying" : "walking")}{(_player.ThirdPerson ? ", third person" : "")}   seed {topology.Settings.Seed}\n")
+            .Append($"Mode      {(_player.Flying ? "flying" : _player.Sneaking ? "sneaking" : _player.Sprinting ? "sprinting" : "walking")}{(_player.ThirdPerson ? ", third person" : "")}   seed {topology.Settings.Seed}\n")
             .Append($"Network   {_net.Describe()}\n")
             .Append($"Shaping   {_streamer.Mesher.Shaping:0.0}   ([ and ] to change: 1 = per material, 0 = all cubes)\n")
-            .Append("WASD move · Space jump · Shift sprint · F fly (Space/Ctrl up/down) · F5 third person\n")
+            .Append("WASD move · Space jump · Ctrl sprint · Shift sneak · F fly (Space/Shift up/down) · F5 third person\n")
             .Append("Left click break · Right click place · Middle click pick block · 1–9 or wheel select · Q throw (Ctrl: stack)\n")
             .Append("E inventory · F4 creative (single-player/host) · Esc free mouse");
         _label.Text = _text.ToString();

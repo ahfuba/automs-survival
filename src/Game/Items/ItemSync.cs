@@ -2,6 +2,7 @@ using Automs.Core.Content;
 using Automs.Core.Items;
 using Automs.Core.Saving;
 using Automs.Core.World;
+using Automs.Game.Audio;
 using Automs.Game.World;
 using Godot;
 
@@ -380,7 +381,10 @@ public partial class ItemSync : Node3D
         if (!_views.Remove(id, out var view))
             return;
         if (picker != 0 && PlayerCenter(picker) is not null)
+        {
             view.FlyTo(() => PlayerCenter(picker));
+            PlayPickup(view.Position);
+        }
         else
             view.QueueFree();
     }
@@ -400,7 +404,11 @@ public partial class ItemSync : Node3D
         view.SetPose(position, rotation, snap: true);
         AddChild(view);
         view.FlyTo(() => PlayerCenter(picker));
+        PlayPickup(position);
     }
+
+    /// <summary>The pickup pop, its pitch varied a little each time so repeats don't grate.</summary>
+    private void PlayPickup(Vector3 position) => Sounds.PlayAt(this, position, Sounds.ItemPickup, 0.85f, 1.35f);
 
     // ── Encoding ────────────────────────────────────────────────────────────
 
