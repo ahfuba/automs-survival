@@ -25,8 +25,9 @@ public partial class ItemSync : Node3D
     private const double BlinkTime = 10;
     private const int MaxItems = 2000;
     private const double StateInterval = 0.05;
-    private const double MergeInterval = 0.5;
-    private const float MergeDistance = 0.45f;
+    private const double MergeInterval = 0.25;
+    private const float MergeDistance = 1.5f;
+    private const double MergeMinAge = 0.25;
     private const double BlockDropPickupDelay = 0.4;
     private const double ThrowPickupDelay = 1.5;
 
@@ -76,7 +77,7 @@ public partial class ItemSync : Node3D
             _world.BlockChanged -= OnBlockChanged;
     }
 
-    // ── Server: creating items ─────────────────────────────────────────────
+    // â”€â”€ Server: creating items â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     /// <summary>A broken block's item pops out of where the block was.</summary>
     public void DropFromBlock(BlockPos block, ItemStack stack)
@@ -132,7 +133,7 @@ public partial class ItemSync : Node3D
         return new Vector3(r.NextSingle() - 0.5f, r.NextSingle() - 0.5f, r.NextSingle() - 0.5f) * 10f;
     }
 
-    // ── Server: simulation ──────────────────────────────────────────────────
+    // â”€â”€ Server: simulation â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public override void _PhysicsProcess(double delta)
     {
@@ -210,13 +211,17 @@ public partial class ItemSync : Node3D
         return point.DistanceTo(new Vector3(feet.X, y, feet.Z));
     }
 
-    /// <summary>Items of the same kind that come to rest next to each other become one stack.</summary>
+    /// <summary>
+    /// Items of the same kind within 1.5 m of each other become one stack, moving or not:
+    /// the smaller flies into the bigger. Keeps piles of mined blocks down to a few items.
+    /// </summary>
     private void Merge()
     {
-        var resting = _entities.Values.Where(e => e.Resting && e.Age > 0.3).ToList();
-        foreach (var group in resting.GroupBy(e => e.Stack.Item))
+        var candidates = _entities.Values.Where(e => e.Age > MergeMinAge).ToList();
+        foreach (var group in candidates.GroupBy(e => e.Stack.Item))
         {
-            var items = group.OrderByDescending(e => e.Stack.Count).ToList();
+            // Bigger stacks absorb smaller ones; between equals, the one lying still stays put.
+            var items = group.OrderByDescending(e => e.Stack.Count).ThenByDescending(e => e.Resting).ThenBy(e => e.NetId).ToList();
             for (var i = 0; i < items.Count; i++)
             {
                 var a = items[i];
@@ -233,7 +238,7 @@ public partial class ItemSync : Node3D
                     ChangeStack(a, a.Stack.WithCount(a.Stack.Count + move));
                     a.Age = Math.Min(a.Age, b.Age);
                     if (move >= b.Stack.Count)
-                        Remove(b.NetId, 0);
+                        MergeInto(b, a);
                     else
                         ChangeStack(b, b.Stack.WithCount(b.Stack.Count - move));
                 }
@@ -248,13 +253,29 @@ public partial class ItemSync : Node3D
             Rpc(MethodName.ItemStackChanged, e.NetId, EncodeStack(stack));
     }
 
+    /// <summary>Removes an item that merged into another, showing it fly into that one.</summary>
+    private void MergeInto(ItemEntity from, ItemEntity into)
+    {
+        if (!_entities.Remove(from.NetId))
+            return;
+        if (Draw)
+        {
+            var last = into.Position;
+            StartFlight(from.Position, from.Quaternion, from.Stack,
+                () => IsInstanceValid(into) ? last = into.Position : last, sound: false);
+        }
+        from.QueueFree();
+        if (Networked)
+            Rpc(MethodName.ItemMerged, from.NetId, into.NetId);
+    }
+
     /// <summary>Removes an item; if a player picked it up, it flies into them first.</summary>
     public void Remove(int id, long picker)
     {
         if (!_entities.Remove(id, out var e))
             return;
         if (Draw && picker != 0)
-            StartFlight(e.Position, e.Quaternion, e.Stack, picker);
+            StartFlight(e.Position, e.Quaternion, e.Stack, () => PlayerCenter(picker), sound: true);
         e.QueueFree();
         if (Networked)
             Rpc(MethodName.ItemRemoved, id, picker);
@@ -307,7 +328,7 @@ public partial class ItemSync : Node3D
         }
     }
 
-    // ── Server: saving and joining ──────────────────────────────────────────
+    // â”€â”€ Server: saving and joining â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     public List<DroppedItemRecord> ToRecords() =>
         _entities.Values.Select(e => new DroppedItemRecord
@@ -337,7 +358,7 @@ public partial class ItemSync : Node3D
             RpcId(peer, MethodName.ItemSpawned, e.NetId, EncodeStack(e.Stack), e.Position, Pack(e.Quaternion), (float)e.Age);
     }
 
-    // ── Clients ─────────────────────────────────────────────────────────────
+    // â”€â”€ Clients â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void ItemSpawned(int id, byte[] stack, Vector3 position, Vector4 rotation, float age)
@@ -389,6 +410,20 @@ public partial class ItemSync : Node3D
             view.QueueFree();
     }
 
+    [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void ItemMerged(int id, int into)
+    {
+        if (!_views.Remove(id, out var view))
+            return;
+        if (!_views.TryGetValue(into, out var target))
+        {
+            view.QueueFree();
+            return;
+        }
+        var last = target.Position;
+        view.FlyTo(() => IsInstanceValid(target) ? last = target.Position : last);
+    }
+
     public override void _Process(double delta)
     {
         foreach (var view in _views.Values)
@@ -396,21 +431,22 @@ public partial class ItemSync : Node3D
                 view.Model.Visible = !Blinking(view.Age);
     }
 
-    private void StartFlight(Vector3 position, Quaternion rotation, ItemStack stack, long picker)
+    private void StartFlight(Vector3 position, Quaternion rotation, ItemStack stack, Func<Vector3?> target, bool sound)
     {
         var view = new ItemView();
         view.Model = ItemModel.Build(_content, stack);
         view.AddChild(view.Model);
         view.SetPose(position, rotation, snap: true);
         AddChild(view);
-        view.FlyTo(() => PlayerCenter(picker));
-        PlayPickup(position);
+        view.FlyTo(target);
+        if (sound)
+            PlayPickup(position);
     }
 
     /// <summary>The pickup pop, its pitch varied a little each time so repeats don't grate.</summary>
     private void PlayPickup(Vector3 position) => Sounds.PlayAt(this, position, Sounds.ItemPickup, 0.85f, 1.35f);
 
-    // ── Encoding ────────────────────────────────────────────────────────────
+    // â”€â”€ Encoding â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
     private static Vector4 Pack(Quaternion q) => new(q.X, q.Y, q.Z, q.W);
     private static Quaternion Unpack(Vector4 v) => new Quaternion(v.X, v.Y, v.Z, v.W).Normalized();
