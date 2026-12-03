@@ -116,8 +116,8 @@ public partial class PlayerController : CharacterBody3D
                     Flying = !Flying;
                 else if (key.Keycode is Key.Bracketleft or Key.Bracketright)
                 {
-                    var step = key.Keycode == Key.Bracketright ? 0.05f : -0.05f;
-                    _streamer.Mesher.Smoothness = MathF.Round((_streamer.Mesher.Smoothness + step) * 20) / 20;
+                    var step = key.Keycode == Key.Bracketright ? 0.1f : -0.1f;
+                    _streamer.Mesher.Shaping = MathF.Round((_streamer.Mesher.Shaping + step) * 20) / 20;
                     _streamer.RemeshAll();
                 }
                 else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + _hotbar.Length)

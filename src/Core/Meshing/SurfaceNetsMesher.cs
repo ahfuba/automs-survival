@@ -30,26 +30,42 @@ public sealed class MeshData
 
 /// <summary>
 /// Builds terrain meshes from the block grid using surface nets. Each block is a sample at its
-/// cell center; one vertex sits at every block corner where solid meets air, and a quad is
-/// drawn for every block face between solid and air.
+/// cell center; one vertex sits near every block corner where solid meets air, and a quad is
+/// drawn for every block face between solid and air. Mining one block always removes exactly
+/// one block, whatever the surface looks like.
 /// </summary>
 /// <remarks>
-/// <see cref="Smoothness"/> sets how far each corner vertex is pulled toward the smooth
-/// surface: 0 gives exact cubes (Minecraft), 1 gives fully rounded terrain, values between
-/// give cubes with softened edges. Faces are shaded flat so individual blocks stay readable.
+/// <para>Each vertex is shaped by the materials that meet there:</para>
+/// <list type="bullet">
+/// <item>Smoothness pulls it from the exact cube corner toward the smooth surface (sand: fully
+/// smooth, stone: mostly blocky).</item>
+/// <item>Jaggedness adds a fixed random offset so rock looks rough and broken.</item>
+/// <item>Cells a player has dug or placed override both: they are drawn as crisp blocks, so
+/// player work stands out from natural terrain.</item>
+/// </list>
+/// Offsets are hashed from world positions, so neighboring chunks agree on shared vertices.
 /// </remarks>
 public sealed class SurfaceNetsMesher
 {
+    /// <summary>Smoothness for corners touching player-worked cells: almost a cube, with a hint of bevel.</summary>
+    public const float WorkedSmoothness = 0.12f;
+
+    private const float MaxJagOffset = 0.3f;
+    private const float ShadeVariation = 0.12f;
+
     private readonly GameContent _content;
-    private float _smoothness = 0.3f;
+    private float _shaping = 1f;
 
     public SurfaceNetsMesher(GameContent content) => _content = content;
 
-    /// <summary>0 = exact cubes, 1 = fully smooth. Safe to change while meshing runs on other threads.</summary>
-    public float Smoothness
+    /// <summary>
+    /// Global multiplier on material shaping: 1 = as each material defines, 0 = everything exact cubes.
+    /// For testing and tuning. Safe to change while meshing runs on other threads.
+    /// </summary>
+    public float Shaping
     {
-        get => Volatile.Read(ref _smoothness);
-        set => Volatile.Write(ref _smoothness, Math.Clamp(value, 0f, 1f));
+        get => Volatile.Read(ref _shaping);
+        set => Volatile.Write(ref _shaping, Math.Clamp(value, 0f, 1f));
     }
 
     /// <summary>Meshes one chunk, reading a one-block border from its neighbors.</summary>
@@ -58,20 +74,23 @@ public sealed class SurfaceNetsMesher
         var size = world.ChunkSize;
         var n = size + 2;
         var samples = new ushort[n * n * n];
-        Gather(world, pos, samples);
-        return Mesh(samples, size, new BlockPos(pos.X * size, pos.Y * size, pos.Z * size));
+        var worked = Gather(world, pos, samples);
+        return Mesh(samples, size, new BlockPos(pos.X * size, pos.Y * size, pos.Z * size), worked);
     }
 
     /// <summary>
     /// Meshes a sample block of (size + 2)³ IDs covering chunk-local coordinates −1 to size,
     /// indexed <c>(x + 1) + (y + 1)·n + (z + 1)·n²</c> with n = size + 2.
     /// </summary>
-    /// <param name="origin">World position of the chunk's first block, used to vary block shading consistently.</param>
-    public MeshData Mesh(ushort[] samples, int size, BlockPos origin = default)
+    /// <param name="origin">World position of the chunk's first block, for position-based randomness.</param>
+    /// <param name="worked">Same layout as <paramref name="samples"/>: true where a player dug or placed. Null if none.</param>
+    public MeshData Mesh(ushort[] samples, int size, BlockPos origin = default, bool[]? worked = null)
     {
         var solid = _content.SolidTable;
+        var smoothTable = _content.SmoothnessTable;
+        var jagTable = _content.JaggednessTable;
         var n = size + 2;
-        var smoothness = Smoothness;
+        var shaping = Shaping;
 
         // Quick exit: a chunk that is uniformly solid or uniformly empty has no surface.
         var first = solid[samples[0]];
@@ -90,7 +109,10 @@ public sealed class SurfaceNetsMesher
         // Cells sit between samples: cell c spans samples c..c+1 on each axis (c in −1..size−1),
         // and its center c + 1 is a block corner.
         var cellsPerAxis = size + 1;
-        var cellVertex = new Vector3[cellsPerAxis * cellsPerAxis * cellsPerAxis];
+        var cellCount = cellsPerAxis * cellsPerAxis * cellsPerAxis;
+        var cellVertex = new Vector3[cellCount];
+        var cellNormal = new Vector3[cellCount];
+        var cellSmooth = new float[cellCount];
         Span<bool> corner = stackalloc bool[8];
 
         for (var cz = -1; cz < size; cz++)
@@ -98,14 +120,27 @@ public sealed class SurfaceNetsMesher
         for (var cx = -1; cx < size; cx++)
         {
             var mask = 0;
+            var anyWorked = false;
+            float smoothSum = 0, jagSum = 0;
+            var solidCount = 0;
             for (var i = 0; i < 8; i++)
             {
-                corner[i] = solid[samples[SampleIndex(cx + (i & 1), cy + ((i >> 1) & 1), cz + ((i >> 2) & 1), n)]];
-                if (corner[i])
-                    mask |= 1 << i;
+                var index = SampleIndex(cx + (i & 1), cy + ((i >> 1) & 1), cz + ((i >> 2) & 1), n);
+                var id = samples[index];
+                corner[i] = solid[id];
+                anyWorked |= worked is not null && worked[index];
+                if (!corner[i])
+                    continue;
+                mask |= 1 << i;
+                smoothSum += smoothTable[id];
+                jagSum += jagTable[id];
+                solidCount++;
             }
             if (mask is 0 or 255)
                 continue;
+
+            var smoothness = (anyWorked ? WorkedSmoothness : smoothSum / solidCount) * shaping;
+            var jaggedness = (anyWorked ? 0f : jagSum / solidCount) * shaping;
 
             // Smooth position: average of the midpoints of edges that cross the surface.
             var sum = Vector3.Zero;
@@ -123,15 +158,32 @@ public sealed class SurfaceNetsMesher
             }
 
             // Sample i sits at i + 0.5, so cell c starts at c + 0.5; its block corner is at offset 0.5.
-            var cubeCorner = new Vector3(0.5f);
-            var smooth = sum / crossings;
-            vertexOf(cx, cy, cz) = new Vector3(cx + 0.5f, cy + 0.5f, cz + 0.5f) + Vector3.Lerp(cubeCorner, smooth, smoothness);
+            var local = Vector3.Lerp(new Vector3(0.5f), sum / crossings, smoothness);
+            if (jaggedness > 0)
+            {
+                int wx = origin.X + cx, wy = origin.Y + cy, wz = origin.Z + cz;
+                local += new Vector3(
+                    (float)Hashing.Random01(0, wx, wy, wz, 0x1A6) * 2 - 1,
+                    (float)Hashing.Random01(0, wx, wy, wz, 0x2A6) * 2 - 1,
+                    (float)Hashing.Random01(0, wx, wy, wz, 0x3A6) * 2 - 1) * (jaggedness * MaxJagOffset);
+            }
+
+            // Smooth normal: points from solid corners toward empty ones.
+            var normal = Vector3.Zero;
+            for (var i = 0; i < 8; i++)
+                normal += (CornerOffset(i) - new Vector3(0.5f)) * (corner[i] ? -1f : 1f);
+
+            var cell = CellIndex(cx, cy, cz, cellsPerAxis);
+            cellVertex[cell] = new Vector3(cx + 0.5f, cy + 0.5f, cz + 0.5f) + local;
+            cellNormal[cell] = normal.LengthSquared() > 1e-6f ? Vector3.Normalize(normal) : Vector3.UnitY;
+            cellSmooth[cell] = smoothness;
         }
 
         var positions = new List<Vector3>();
         var normals = new List<Vector3>();
         var colors = new List<Vector3>();
         var indices = new List<int>();
+        Span<int> quad = stackalloc int[4];
 
         // Quads: one per block face between solid and air. This chunk owns faces whose lower
         // sample is inside it (0..size−1), so neighbors never duplicate faces.
@@ -139,47 +191,55 @@ public sealed class SurfaceNetsMesher
         for (var y = 0; y < size; y++)
         for (var x = 0; x < size; x++)
         {
-            var hereId = samples[SampleIndex(x, y, z, n)];
-            var here = solid[hereId];
+            var hereIndex = SampleIndex(x, y, z, n);
+            var here = solid[samples[hereIndex]];
             for (var axis = 0; axis < 3; axis++)
             {
                 var (dx, dy, dz) = axis switch { 0 => (1, 0, 0), 1 => (0, 1, 0), _ => (0, 0, 1) };
-                var thereId = samples[SampleIndex(x + dx, y + dy, z + dz, n)];
-                if (here == solid[thereId])
+                var thereIndex = SampleIndex(x + dx, y + dy, z + dz, n);
+                if (here == solid[samples[thereIndex]])
                     continue;
 
                 // The four cells around this face, at offsets (du, dv) ∈ {−1, 0} on the other two axes.
-                int u = (axis + 1) % 3, v = (axis + 2) % 3;
-                var a = At(CellAround(x, y, z, u, v, -1, -1));
-                var b = At(CellAround(x, y, z, u, v, 0, -1));
-                var c = At(CellAround(x, y, z, u, v, 0, 0));
-                var d = At(CellAround(x, y, z, u, v, -1, 0));
-
                 // a→b→c→d runs counter-clockwise seen from +axis. Godot draws clockwise faces,
                 // so a face pointing +axis (solid below, air above) uses a→d→c→b.
-                var facing = Axis(axis) * (here ? 1f : -1f);
-                var normal = Vector3.Cross(c - a, d - b);
-                normal = normal.LengthSquared() > 1e-8f ? Vector3.Normalize(normal) : facing;
-                if (Vector3.Dot(normal, facing) < 0)
-                    normal = -normal;
-
-                var (r, g, bl) = _content.Block(here ? hereId : thereId).Color;
-                // Slight per-block brightness variation so individual blocks read even before textures exist.
-                var (bx, by, bz) = here ? (x, y, z) : (x + dx, y + dy, z + dz);
-                var shade = 0.94f + 0.12f * (float)Hashing.Random01(0, origin.X + bx, origin.Y + by, origin.Z + bz, 0x5AADE);
-                var color = new Vector3(r, g, bl) * shade;
-                var start = positions.Count;
+                int u = (axis + 1) % 3, v = (axis + 2) % 3;
+                var a = CellAround(x, y, z, u, v, -1, -1, cellsPerAxis);
+                var b = CellAround(x, y, z, u, v, 0, -1, cellsPerAxis);
+                var c = CellAround(x, y, z, u, v, 0, 0, cellsPerAxis);
+                var d = CellAround(x, y, z, u, v, -1, 0, cellsPerAxis);
                 if (here)
                 {
-                    positions.Add(a); positions.Add(d); positions.Add(c); positions.Add(b);
+                    quad[0] = a; quad[1] = d; quad[2] = c; quad[3] = b;
                 }
                 else
                 {
-                    positions.Add(a); positions.Add(b); positions.Add(c); positions.Add(d);
+                    quad[0] = a; quad[1] = b; quad[2] = c; quad[3] = d;
                 }
-                for (var k = 0; k < 4; k++)
+
+                var facing = Axis(axis) * (here ? 1f : -1f);
+                var flat = Vector3.Cross(cellVertex[c] - cellVertex[a], cellVertex[d] - cellVertex[b]);
+                flat = flat.LengthSquared() > 1e-8f ? Vector3.Normalize(flat) : facing;
+                if (Vector3.Dot(flat, facing) < 0)
+                    flat = -flat;
+
+                // Face color: the solid block's color, with per-block variation that shows on
+                // blocky surfaces (worked blocks, rock) and fades out on smooth ones (sand).
+                var blockIndex = here ? hereIndex : thereIndex;
+                var blockId = samples[blockIndex];
+                var faceWorked = worked is not null && (worked[hereIndex] || worked[thereIndex]);
+                var blockiness = faceWorked ? 1f : 1f - smoothTable[blockId] * shaping;
+                var (bx, by, bz) = here ? (x, y, z) : (x + dx, y + dy, z + dz);
+                var shade = 1f + ShadeVariation * blockiness *
+                    ((float)Hashing.Random01(0, origin.X + bx, origin.Y + by, origin.Z + bz, 0x5AADE) - 0.5f);
+                var (r, g, bl) = _content.Block(blockId).Color;
+                var color = new Vector3(r, g, bl) * shade;
+
+                var start = positions.Count;
+                foreach (var cell in quad)
                 {
-                    normals.Add(normal);
+                    positions.Add(cellVertex[cell]);
+                    normals.Add(Vector3.Normalize(Vector3.Lerp(flat, cellNormal[cell], cellSmooth[cell])));
                     colors.Add(color);
                 }
                 indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
@@ -188,28 +248,31 @@ public sealed class SurfaceNetsMesher
         }
 
         return new MeshData(positions.ToArray(), normals.ToArray(), colors.ToArray(), indices.ToArray());
-
-        ref Vector3 vertexOf(int cx, int cy, int cz) => ref cellVertex[CellIndex(cx, cy, cz, cellsPerAxis)];
-        Vector3 At((int X, int Y, int Z) cell) => cellVertex[CellIndex(cell.X, cell.Y, cell.Z, cellsPerAxis)];
     }
 
-    /// <summary>Copies the chunk and a one-block border from its 26 neighbors into a sample array.</summary>
-    public static void Gather(VoxelWorld world, ChunkPos pos, ushort[] samples)
+    /// <summary>
+    /// Copies the chunk and a one-block border from its 26 neighbors into a sample array.
+    /// Returns the matching "worked" flags, or null when none of those chunks has player edits.
+    /// </summary>
+    public static bool[]? Gather(VoxelWorld world, ChunkPos pos, ushort[] samples)
     {
         var size = world.ChunkSize;
         var n = size + 2;
         var chunks = new Chunk?[27];
         var bedrock = world.GetBlock(new BlockPos(0, world.Topology.Settings.MinY - 1, 0));
+        var anyWorked = false;
 
         for (var dz = -1; dz <= 1; dz++)
         for (var dy = -1; dy <= 1; dy++)
         for (var dx = -1; dx <= 1; dx++)
         {
             var neighbor = new ChunkPos(pos.X + dx, pos.Y + dy, pos.Z + dz);
-            chunks[(dx + 1) + (dy + 1) * 3 + (dz + 1) * 9] =
-                world.ChunkExists(neighbor) ? world.GetOrGenerate(neighbor) : null;
+            var chunk = world.ChunkExists(neighbor) ? world.GetOrGenerate(neighbor) : null;
+            chunks[(dx + 1) + (dy + 1) * 3 + (dz + 1) * 9] = chunk;
+            anyWorked |= chunk is { HasWorkedCells: true };
         }
 
+        var worked = anyWorked ? new bool[samples.Length] : null;
         var belowWorld = world.Topology.Settings.MinY;
         for (var z = -1; z <= size; z++)
         for (var y = -1; y <= size; y++)
@@ -219,13 +282,18 @@ public sealed class SurfaceNetsMesher
             int cy = y < 0 ? -1 : y >= size ? 1 : 0;
             int cz = z < 0 ? -1 : z >= size ? 1 : 0;
             var chunk = chunks[(cx + 1) + (cy + 1) * 3 + (cz + 1) * 9];
-            ushort id;
-            if (chunk is not null)
-                id = chunk.Get(x - cx * size, y - cy * size, z - cz * size);
-            else
-                id = (pos.Y + cy) * size < belowWorld ? bedrock : GameContent.Air;
-            samples[SampleIndex(x, y, z, n)] = id;
+            var index = SampleIndex(x, y, z, n);
+            if (chunk is null)
+            {
+                samples[index] = (pos.Y + cy) * size < belowWorld ? bedrock : GameContent.Air;
+                continue;
+            }
+            int lx = x - cx * size, ly = y - cy * size, lz = z - cz * size;
+            samples[index] = chunk.Get(lx, ly, lz);
+            if (worked is not null)
+                worked[index] = chunk.IsWorked(lx, ly, lz);
         }
+        return worked;
     }
 
     private static int SampleIndex(int x, int y, int z, int n) => (x + 1) + (y + 1) * n + (z + 1) * n * n;
@@ -233,12 +301,12 @@ public sealed class SurfaceNetsMesher
     private static int CellIndex(int cx, int cy, int cz, int perAxis) =>
         (cx + 1) + (cy + 1) * perAxis + (cz + 1) * perAxis * perAxis;
 
-    private static (int X, int Y, int Z) CellAround(int x, int y, int z, int u, int v, int du, int dv)
+    private static int CellAround(int x, int y, int z, int u, int v, int du, int dv, int perAxis)
     {
         Span<int> p = [x, y, z];
         p[u] += du;
         p[v] += dv;
-        return (p[0], p[1], p[2]);
+        return CellIndex(p[0], p[1], p[2], perAxis);
     }
 
     private static Vector3 CornerOffset(int i) => new(i & 1, (i >> 1) & 1, (i >> 2) & 1);

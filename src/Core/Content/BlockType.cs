@@ -15,5 +15,14 @@ public sealed class BlockType
     /// <summary>Placeholder color (linear RGB, 0–1) until the user's pixel textures exist.</summary>
     public (float R, float G, float B) Color { get; init; } = (1f, 0f, 1f);
 
+    /// <summary>
+    /// How rounded this material looks in natural terrain: 0 = cube corners, 1 = fully smooth.
+    /// Blocks a player has dug next to or placed are always drawn blocky, whatever this says.
+    /// </summary>
+    public float Smoothness { get; init; } = 0.8f;
+
+    /// <summary>How much the material's surface is randomly roughened (0 = none, 1 = very jagged). Natural terrain only.</summary>
+    public float Jaggedness { get; init; }
+
     public bool IsBreakable => Hardness >= 0;
 }

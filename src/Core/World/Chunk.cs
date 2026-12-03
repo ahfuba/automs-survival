@@ -11,6 +11,7 @@ namespace Automs.Core.World;
 public sealed class Chunk
 {
     private ushort[]? _cells;
+    private bool[]? _worked;
 
     public Chunk(ChunkPos pos, int size)
     {
@@ -30,7 +31,10 @@ public sealed class Chunk
 
     public ushort Get(int x, int y, int z) => _cells is null ? (ushort)0 : _cells[Index(x, y, z)];
 
-    /// <summary>Changes a cell after generation. Marks the chunk modified.</summary>
+    /// <summary>
+    /// Changes a cell after generation (a player edit). Marks the chunk modified and the cell
+    /// "worked", so it is drawn as a crisp block instead of natural terrain.
+    /// </summary>
     public void Set(int x, int y, int z, ushort id)
     {
         if (_cells is null)
@@ -39,9 +43,16 @@ public sealed class Chunk
                 return;
             _cells = new ushort[Size * Size * Size];
         }
-        _cells[Index(x, y, z)] = id;
+        var index = Index(x, y, z);
+        _cells[index] = id;
+        (_worked ??= new bool[Size * Size * Size])[index] = true;
         IsModified = true;
     }
+
+    /// <summary>Whether a player has dug or placed this cell. Only chunks with edits store this.</summary>
+    public bool IsWorked(int x, int y, int z) => _worked is not null && _worked[Index(x, y, z)];
+
+    public bool HasWorkedCells => _worked is not null;
 
     /// <summary>Direct access for the generator and mesher. Null when the chunk is all air.</summary>
     public ushort[]? Cells => _cells;

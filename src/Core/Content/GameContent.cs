@@ -11,6 +11,8 @@ namespace Automs.Core.Content;
 public sealed class GameContent
 {
     private bool[] _solid = [];
+    private float[] _smoothness = [];
+    private float[] _jaggedness = [];
     private BlockType[] _blocks = [];
 
     public GameContent()
@@ -46,6 +48,8 @@ public sealed class GameContent
 
         _blocks = Blocks.Select(e => e.Value).ToArray();
         _solid = _blocks.Select(b => b.IsSolid).ToArray();
+        _smoothness = _blocks.Select(b => Math.Clamp(b.Smoothness, 0f, 1f)).ToArray();
+        _jaggedness = _blocks.Select(b => Math.Clamp(b.Jaggedness, 0f, 1f)).ToArray();
     }
 
     public ushort BlockId(ResourceId id) => (ushort)Blocks.Get(id).RuntimeId;
@@ -56,4 +60,7 @@ public sealed class GameContent
 
     /// <summary>A lookup table from runtime ID to solidity, for tight loops on worker threads.</summary>
     public ReadOnlySpan<bool> SolidTable => _solid;
+
+    public ReadOnlySpan<float> SmoothnessTable => _smoothness;
+    public ReadOnlySpan<float> JaggednessTable => _jaggedness;
 }

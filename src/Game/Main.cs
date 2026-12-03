@@ -13,7 +13,7 @@ namespace Automs.Game;
 /// Boots a single-player world: content, terrain, chunk streaming, the player and UI.
 /// </summary>
 /// <remarks>
-/// Command-line options (after <c>++</c>): <c>--seed=N</c>, <c>--smooth=0..1</c>, and for automated checks
+/// Command-line options (after <c>++</c>): <c>--seed=N</c>, <c>--shaping=0..1</c>, and for automated checks
 /// <c>--screenshot=path.png --look=yaw,pitch --wait=frames</c>, which saves one frame once terrain is loaded and quits.
 /// </remarks>
 public partial class Main : Node3D
@@ -46,9 +46,9 @@ public partial class Main : Node3D
         });
 
         var mesher = new SurfaceNetsMesher(content);
-        if (args.TryGetValue("smooth", out var sm) &&
-            float.TryParse(sm, System.Globalization.CultureInfo.InvariantCulture, out var smooth))
-            mesher.Smoothness = smooth;
+        if (args.TryGetValue("shaping", out var sh) &&
+            float.TryParse(sh, System.Globalization.CultureInfo.InvariantCulture, out var shaping))
+            mesher.Shaping = shaping;
         var streamer = new ChunkStreamer(world, mesher) { Name = "Terrain" };
         AddChild(streamer);
 
@@ -68,6 +68,8 @@ public partial class Main : Node3D
             float.TryParse(pitch, System.Globalization.CultureInfo.InvariantCulture, out var p))
             _player.Look(y, p);
         _screenshotPath = args.GetValueOrDefault("screenshot");
+        if (args.ContainsKey("demo-edits"))
+            MakeDemoEdits(world, generator);
         if (args.TryGetValue("wait", out var w) && int.TryParse(w, out var frames))
             _screenshotWait = frames;
     }
@@ -79,6 +81,27 @@ public partial class Main : Node3D
         GetViewport().GetTexture().GetImage().SavePng(_screenshotPath);
         GD.Print($"Saved screenshot to {_screenshotPath}");
         GetTree().Quit();
+    }
+
+    /// <summary>Debug: digs a pit and builds a small wall in front of spawn, to check how player work looks.</summary>
+    private static void MakeDemoEdits(VoxelWorld world, TerrainGenerator generator)
+    {
+        var content = world.Content;
+        var stone = content.BlockId(BaseBlocks.StoneId);
+        var sand = content.BlockId(BaseBlocks.SandId);
+        for (var x = -2; x <= 0; x++)
+        for (var z = -6; z <= -4; z++)
+        {
+            var top = generator.SurfaceHeight(x, z);
+            for (var y = top - 2; y <= top; y++)
+                world.SetBlock(new BlockPos(x, y, z), GameContent.Air);
+        }
+        for (var x = 2; x <= 4; x++)
+        {
+            var top = generator.SurfaceHeight(x, -5);
+            for (var y = top + 1; y <= top + 2; y++)
+                world.SetBlock(new BlockPos(x, y, -5), x == 3 ? sand : stone);
+        }
     }
 
     private static Dictionary<string, string> ParseArgs()

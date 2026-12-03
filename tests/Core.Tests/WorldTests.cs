@@ -73,14 +73,53 @@ public class MeshingTests
 {
     private static readonly GameContent Content = GameContent.CreateBase();
 
-    private static ushort[] SamplesWith(int size, params (int X, int Y, int Z)[] solids)
+    private static ushort[] SamplesWith(int size, params (int X, int Y, int Z)[] solids) =>
+        SamplesOf(size, BaseBlocks.StoneId, solids);
+
+    private static ushort[] SamplesOf(int size, Automs.Core.Ids.ResourceId block, params (int X, int Y, int Z)[] solids)
     {
         var n = size + 2;
         var samples = new ushort[n * n * n];
-        var stone = Content.BlockId(BaseBlocks.StoneId);
+        var id = Content.BlockId(block);
         foreach (var (x, y, z) in solids)
-            samples[(x + 1) + (y + 1) * n + (z + 1) * n * n] = stone;
+            samples[(x + 1) + (y + 1) * n + (z + 1) * n * n] = id;
         return samples;
+    }
+
+    [Fact]
+    public void Worked_cells_are_drawn_nearly_as_cubes_even_in_smooth_materials()
+    {
+        var size = 4;
+        var n = size + 2;
+        var samples = SamplesOf(size, BaseBlocks.SandId, (1, 1, 1));
+        var worked = new bool[samples.Length];
+        worked[2 + 2 * n + 2 * n * n] = true; // the sand block at (1, 1, 1) was placed by a player
+
+        var mesher = new SurfaceNetsMesher(Content);
+        var natural = mesher.Mesh(samples, size);
+        var placed = mesher.Mesh(samples, size, default, worked);
+
+        static float MaxCornerDistance(MeshData mesh) => mesh.Positions.Max(p =>
+            Vector3.Distance(p, new Vector3(MathF.Round(p.X), MathF.Round(p.Y), MathF.Round(p.Z))));
+        Assert.True(MaxCornerDistance(placed) < 0.1f);   // close to the cube corners
+        Assert.True(MaxCornerDistance(natural) > 0.25f); // natural sand is rounded
+    }
+
+    [Fact]
+    public void Stone_is_jagged_but_sand_is_not()
+    {
+        var size = 6;
+        var solids = new List<(int, int, int)>();
+        for (var z = -1; z <= size; z++)
+        for (var x = -1; x <= size; x++)
+        for (var y = -1; y <= 1; y++)
+            solids.Add((x, y, z));
+        var mesher = new SurfaceNetsMesher(Content);
+
+        var sand = mesher.Mesh(SamplesOf(size, BaseBlocks.SandId, solids.ToArray()), size);
+        var stone = mesher.Mesh(SamplesOf(size, BaseBlocks.StoneId, solids.ToArray()), size);
+        Assert.All(sand.Positions, p => Assert.Equal(2f, p.Y, 3));
+        Assert.Contains(stone.Positions, p => MathF.Abs(p.Y - 2f) > 0.05f);
     }
 
     [Fact]
@@ -118,7 +157,7 @@ public class MeshingTests
     [Fact]
     public void Zero_smoothness_gives_an_exact_cube()
     {
-        var mesher = new SurfaceNetsMesher(Content) { Smoothness = 0 };
+        var mesher = new SurfaceNetsMesher(Content) { Shaping = 0 };
         var mesh = mesher.Mesh(SamplesWith(4, (1, 1, 1)), 4);
         Assert.All(mesh.Positions, p =>
         {
@@ -142,7 +181,7 @@ public class MeshingTests
             for (var y = -1; y <= h; y++)
                 solids.Add((x, y, z));
         }
-        var mesh = new SurfaceNetsMesher(Content) { Smoothness = 0 }.Mesh(SamplesWith(size, solids.ToArray()), size);
+        var mesh = new SurfaceNetsMesher(Content) { Shaping = 0 }.Mesh(SamplesWith(size, solids.ToArray()), size);
 
         for (var q = 0; q < mesh.Positions.Length; q += 4)
         {
@@ -167,7 +206,7 @@ public class MeshingTests
         for (var y = -1; y <= 1; y++)
             solids.Add((x, y, z));
 
-        var mesh = new SurfaceNetsMesher(Content).Mesh(SamplesWith(size, solids.ToArray()), size);
+        var mesh = new SurfaceNetsMesher(Content).Mesh(SamplesOf(size, BaseBlocks.GrassId, solids.ToArray()), size);
         Assert.False(mesh.IsEmpty);
         Assert.All(mesh.Positions, p => Assert.Equal(2f, p.Y, 3)); // top of layer y = 1
         Assert.All(mesh.Normals, nrm => Assert.True(nrm.Y > 0.99f));

@@ -72,7 +72,7 @@ public partial class DebugOverlay : CanvasLayer
             .Append($"Chunks    {_streamer.ViewCount} shown, {_world.LoadedChunkCount} in memory, ")
             .Append($"{_streamer.InFlightCount} meshing, {_streamer.QueuedCount} queued\n")
             .Append($"Mode      {(_player.Flying ? "flying" : "walking")}   seed {topology.Settings.Seed}\n")
-            .Append($"Smoothing {_streamer.Mesher.Smoothness:0.00}   ([ and ] to change: 0 = cubes, 1 = fully smooth)\n")
+            .Append($"Shaping   {_streamer.Mesher.Shaping:0.0}   ([ and ] to change: 1 = per material, 0 = all cubes)\n")
             .Append("WASD move · Space jump · Shift sprint · F fly (Space/Ctrl up/down)\n")
             .Append("Left click break · Right click place · 1–5 or wheel pick block · Esc free mouse");
         _label.Text = _text.ToString();
