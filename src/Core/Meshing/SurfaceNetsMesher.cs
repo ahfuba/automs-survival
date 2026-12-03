@@ -33,7 +33,7 @@ public sealed class MeshData
 
     /// <summary>
     /// Per face (same on its four vertices): X = block ID, Y = blend overlay block ID or −1,
-    /// Z = shade multiplier, W unused.
+    /// Z = shade multiplier, W = 1 if a player worked this face (drawn crisp: no blending).
     /// </summary>
     public Vector4[] Faces { get; }
 
@@ -292,7 +292,7 @@ public sealed class SurfaceNetsMesher
                             if (sources.Slice(i * 8, sourceCount[i]).Contains((ushort)overlay))
                                 weights[i] = 1;
                 }
-                var faceInfo = new Vector4(blockId, overlay, shade, 0);
+                var faceInfo = new Vector4(blockId, overlay, shade, faceWorked ? 1 : 0);
 
                 var start = positions.Count;
                 for (var i = 0; i < 4; i++)

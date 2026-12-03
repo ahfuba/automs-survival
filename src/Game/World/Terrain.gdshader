@@ -16,7 +16,7 @@ uniform float self_blend_reach = 0.3;
 
 varying vec3 world_pos;
 varying vec3 world_normal;
-varying flat vec4 face;    // block ID, overlay ID (−1 none), shade
+varying flat vec4 face;    // block ID, overlay ID (−1 none), shade, player-worked
 varying flat vec4 corners; // overlay weight at face UV (0,0), (1,0), (1,1), (0,1)
 
 void vertex() {
@@ -104,7 +104,7 @@ void fragment() {
 		vec2 tile = floor(uv);
 		// Self blending: near a tile edge, take the neighbor's copy of the texture instead, along a
 		// ragged pixel edge, so same-material blocks interlock rather than meet at a straight seam.
-		if ((flags & 4) != 0) {
+		if ((flags & 4) != 0 && face.w < 0.5) {
 			float seed = float(projection) * 211.0 + (a.x > a.z ? 0.0 : 517.0);
 			vec2 shift = vec2(pixel_noise(pixel + seed), pixel_noise(pixel + seed + 1013.0)) - 0.5;
 			tile = floor(uv + shift * 2.0 * self_blend_reach);
