@@ -1,5 +1,6 @@
 using System.Text;
 using Automs.Core.World;
+using Automs.Game.Net;
 using Automs.Game.Player;
 using Automs.Game.World;
 using Godot;
@@ -14,19 +15,21 @@ public partial class DebugOverlay : CanvasLayer
     private readonly VoxelWorld _world;
     private readonly PlayerController _player;
     private readonly ChunkStreamer _streamer;
+    private readonly NetSession _net;
     private readonly StringBuilder _text = new();
     private Label _label = null!;
     private double _sinceRefresh = RefreshInterval;
 
-    public DebugOverlay(VoxelWorld world, PlayerController player, ChunkStreamer streamer)
+    public DebugOverlay(VoxelWorld world, PlayerController player, ChunkStreamer streamer, NetSession net)
     {
         _world = world;
         _player = player;
         _streamer = streamer;
+        _net = net;
     }
 
     // Godot needs a parameterless constructor for every node type it may instantiate.
-    public DebugOverlay() : this(null!, null!, null!) { }
+    public DebugOverlay() : this(null!, null!, null!, null!) { }
 
     public override void _Ready()
     {
@@ -71,9 +74,10 @@ public partial class DebugOverlay : CanvasLayer
             .Append($"Target    {target}\n")
             .Append($"Chunks    {_streamer.ViewCount} shown, {_world.LoadedChunkCount} in memory, ")
             .Append($"{_streamer.InFlightCount} meshing, {_streamer.QueuedCount} queued\n")
-            .Append($"Mode      {(_player.Flying ? "flying" : "walking")}   seed {topology.Settings.Seed}\n")
+            .Append($"Mode      {(_player.Flying ? "flying" : "walking")}{(_player.ThirdPerson ? ", third person" : "")}   seed {topology.Settings.Seed}\n")
+            .Append($"Network   {_net.Describe()}\n")
             .Append($"Shaping   {_streamer.Mesher.Shaping:0.0}   ([ and ] to change: 1 = per material, 0 = all cubes)\n")
-            .Append("WASD move · Space jump · Shift sprint · F fly (Space/Ctrl up/down)\n")
+            .Append("WASD move · Space jump · Shift sprint · F fly (Space/Ctrl up/down) · F5 third person\n")
             .Append("Left click break · Right click place · 1–5 or wheel pick block · Esc free mouse");
         _label.Text = _text.ToString();
     }

@@ -1,8 +1,9 @@
+using System.Globalization;
 using Automs.Core.Content;
 using Automs.Core.Meshing;
 using Automs.Core.World;
-using Automs.Core.World.Generation;
 using Automs.Game.Debug;
+using Automs.Game.Net;
 using Automs.Game.Player;
 using Automs.Game.World;
 using Godot;
@@ -10,31 +11,76 @@ using Godot;
 namespace Automs.Game;
 
 /// <summary>
-/// Boots a single-player world: content, terrain, chunk streaming, the player and UI.
+/// Boots the game in one of its modes, then builds the visible world once it exists.
 /// </summary>
 /// <remarks>
-/// Command-line options (after <c>++</c>): <c>--seed=N</c>, <c>--shaping=0..1</c>, and for automated checks
-/// <c>--screenshot=path.png --look=yaw,pitch --wait=frames</c>, which saves one frame once terrain is loaded and quits.
+/// Command-line options (after <c>++</c>):
+/// <list type="bullet">
+/// <item>Mode: none (single-player), <c>--host</c>, <c>--server</c> (dedicated, run with --headless),
+/// <c>--join=address</c>, or <c>--bot=address</c> (a scripted test player).</item>
+/// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c>, <c>--shaping=0..1</c>.</item>
+/// <item>Checks: <c>--screenshot=path.png --look=yaw,pitch --wait=frames --demo-edits --third-person --quit-in=seconds</c>.</item>
+/// </list>
 /// </remarks>
 public partial class Main : Node3D
 {
     private const long DefaultSeed = 20261202;
 
+    private Dictionary<string, string> _args = [];
+    private GameContent _content = null!;
+    private NetSession _net = null!;
+    private Label _status = null!;
+    private PlayerController? _player;
     private string? _screenshotPath;
     private int _framesAfterReady;
     private int _screenshotWait = 120;
-    private PlayerController _player = null!;
+    private double _quitIn = double.PositiveInfinity;
 
     public override void _Ready()
     {
-        var args = ParseArgs();
-        var seed = args.TryGetValue("seed", out var s) && long.TryParse(s, out var parsed) ? parsed : DefaultSeed;
+        _args = ParseArgs();
+        _content = GameContent.CreateBase();
+        _status = CreateStatusLabel();
 
-        var content = GameContent.CreateBase();
-        var settings = new WorldSettings { Seed = seed };
-        var topology = new WorldTopology(settings);
-        var generator = new TerrainGenerator(settings, content);
-        var world = new VoxelWorld(topology, content, generator);
+        _net = new NetSession(_content) { Name = "Net" };
+        AddChild(_net);
+        _net.StatusChanged += text => _status.Text = text;
+        _net.WorldReady += OnWorldReady;
+
+        if (_args.TryGetValue("quit-in", out var q) && double.TryParse(q, CultureInfo.InvariantCulture, out var seconds))
+            _quitIn = seconds;
+
+        var seed = _args.TryGetValue("seed", out var s) && long.TryParse(s, out var parsed) ? parsed : DefaultSeed;
+        var port = _args.TryGetValue("port", out var p) && int.TryParse(p, out var parsedPort) ? parsedPort : NetSession.DefaultPort;
+        var name = _args.GetValueOrDefault("name") is { Length: > 0 } n ? n : "Player";
+
+        var error = Error.Ok;
+        if (_args.ContainsKey("server"))
+            error = _net.StartDedicated(seed, port);
+        else if (_args.ContainsKey("host"))
+            error = _net.StartHost(seed, port, name);
+        else if (_args.TryGetValue("join", out var address))
+            error = _net.StartClient(Address(address), port, name);
+        else if (_args.TryGetValue("bot", out var botAddress))
+            error = _net.StartClient(Address(botAddress), port, "Bot", bot: true);
+        else
+            _net.StartOffline(seed, name);
+
+        if (error != Error.Ok)
+        {
+            _status.Text = $"Could not start network ({error}). Is the port already in use?";
+            GD.PrintErr(_status.Text);
+        }
+    }
+
+    private static string Address(string value) => string.IsNullOrEmpty(value) ? "127.0.0.1" : value;
+
+    private void OnWorldReady(VoxelWorld world)
+    {
+        if (_args.ContainsKey("demo-edits") && _net.IsAuthority)
+            MakeDemoEdits(world);
+        if (_net.Mode is NetSession.Role.DedicatedServer or NetSession.Role.Bot)
+            return; // nothing to draw
 
         AddChild(CreateEnvironment());
         AddChild(new DirectionalLight3D
@@ -45,38 +91,46 @@ public partial class Main : Node3D
             DirectionalShadowMaxDistance = 120,
         });
 
-        var mesher = new SurfaceNetsMesher(content);
-        if (args.TryGetValue("shaping", out var sh) &&
-            float.TryParse(sh, System.Globalization.CultureInfo.InvariantCulture, out var shaping))
+        var mesher = new SurfaceNetsMesher(_content);
+        if (_args.TryGetValue("shaping", out var sh) && float.TryParse(sh, CultureInfo.InvariantCulture, out var shaping))
             mesher.Shaping = shaping;
         var streamer = new ChunkStreamer(world, mesher) { Name = "Terrain" };
         AddChild(streamer);
 
-        _player = new PlayerController(world, streamer)
+        _player = new PlayerController(world, streamer, _net.RequestEdit, PlayerAvatar.ColorFor(_net.LocalId))
         {
             Name = "Player",
-            Position = new Vector3(0.5f, generator.SurfaceHeight(0, 0) + 1.5f, 0.5f),
+            Position = new Vector3(0.5f, world.Generator.SurfaceHeight(0, 0) + 1.5f, 0.5f),
         };
         AddChild(_player);
         streamer.Target = _player;
+        _net.LocalPlayer = _player;
+        _net.AvatarParent = this;
 
-        AddChild(new Hud(_player, content) { Name = "Hud" });
-        AddChild(new DebugOverlay(world, _player, streamer) { Name = "DebugOverlay" });
+        AddChild(new Hud(_player, _content) { Name = "Hud" });
+        AddChild(new DebugOverlay(world, _player, streamer, _net) { Name = "DebugOverlay" });
 
-        if (args.TryGetValue("look", out var look) && look.Split(',') is [var yaw, var pitch] &&
-            float.TryParse(yaw, System.Globalization.CultureInfo.InvariantCulture, out var y) &&
-            float.TryParse(pitch, System.Globalization.CultureInfo.InvariantCulture, out var p))
-            _player.Look(y, p);
-        _screenshotPath = args.GetValueOrDefault("screenshot");
-        if (args.ContainsKey("demo-edits"))
-            MakeDemoEdits(world, generator);
-        if (args.TryGetValue("wait", out var w) && int.TryParse(w, out var frames))
+        if (_args.TryGetValue("look", out var look) && look.Split(',') is [var yaw, var pitch] &&
+            float.TryParse(yaw, CultureInfo.InvariantCulture, out var yawDegrees) &&
+            float.TryParse(pitch, CultureInfo.InvariantCulture, out var pitchDegrees))
+            _player.Look(yawDegrees, pitchDegrees);
+        if (_args.ContainsKey("third-person"))
+            _player.SetThirdPerson(true);
+        _screenshotPath = _args.GetValueOrDefault("screenshot");
+        if (_args.TryGetValue("wait", out var w) && int.TryParse(w, out var frames))
             _screenshotWait = frames;
     }
 
     public override void _Process(double delta)
     {
-        if (_screenshotPath is null || !_player.TerrainReady || ++_framesAfterReady < _screenshotWait)
+        _quitIn -= delta;
+        if (_quitIn <= 0)
+        {
+            GD.Print("Quit timer reached; exiting.");
+            GetTree().Quit();
+            return;
+        }
+        if (_screenshotPath is null || _player is not { TerrainReady: true } || ++_framesAfterReady < _screenshotWait)
             return;
         GetViewport().GetTexture().GetImage().SavePng(_screenshotPath);
         GD.Print($"Saved screenshot to {_screenshotPath}");
@@ -84,7 +138,7 @@ public partial class Main : Node3D
     }
 
     /// <summary>Debug: digs a pit and builds a small wall in front of spawn, to check how player work looks.</summary>
-    private static void MakeDemoEdits(VoxelWorld world, TerrainGenerator generator)
+    private static void MakeDemoEdits(VoxelWorld world)
     {
         var content = world.Content;
         var stone = content.BlockId(BaseBlocks.StoneId);
@@ -92,18 +146,19 @@ public partial class Main : Node3D
         for (var x = -2; x <= 0; x++)
         for (var z = -6; z <= -4; z++)
         {
-            var top = generator.SurfaceHeight(x, z);
+            var top = world.Generator.SurfaceHeight(x, z);
             for (var y = top - 2; y <= top; y++)
                 world.SetBlock(new BlockPos(x, y, z), GameContent.Air);
         }
         for (var x = 2; x <= 4; x++)
         {
-            var top = generator.SurfaceHeight(x, -5);
+            var top = world.Generator.SurfaceHeight(x, -5);
             for (var y = top + 1; y <= top + 2; y++)
                 world.SetBlock(new BlockPos(x, y, -5), x == 3 ? sand : stone);
         }
     }
 
+    /// <summary>Reads <c>--key=value</c> and bare <c>--flag</c> arguments given after <c>++</c>.</summary>
     private static Dictionary<string, string> ParseArgs()
     {
         var result = new Dictionary<string, string>();
@@ -113,8 +168,27 @@ public partial class Main : Node3D
             var eq = trimmed.IndexOf('=');
             if (eq > 0)
                 result[trimmed[..eq]] = trimmed[(eq + 1)..];
+            else if (trimmed.Length > 0)
+                result[trimmed] = "";
         }
         return result;
+    }
+
+    private Label CreateStatusLabel()
+    {
+        var layer = new CanvasLayer { Name = "Status", Layer = 10 };
+        var label = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        label.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        label.AddThemeFontSizeOverride("font_size", 22);
+        label.AddThemeConstantOverride("outline_size", 6);
+        label.AddThemeColorOverride("font_outline_color", Colors.Black);
+        layer.AddChild(label);
+        AddChild(layer);
+        return label;
     }
 
     private static WorldEnvironment CreateEnvironment()

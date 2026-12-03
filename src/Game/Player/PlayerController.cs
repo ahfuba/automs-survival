@@ -10,8 +10,8 @@ namespace Automs.Game.Player;
 /// placing terrain blocks. Controls are fixed for now; rebindable input comes later.
 /// </summary>
 /// <remarks>
-/// Edits go straight to the world for now. When networking lands, they become requests
-/// to the server, which validates and applies them.
+/// Edits are requests: they go to the server (or the local server in single-player), which
+/// checks and applies them. F5 switches to a third-person view of your own avatar.
 /// </remarks>
 public partial class PlayerController : CharacterBody3D
 {
@@ -26,19 +26,25 @@ public partial class PlayerController : CharacterBody3D
     private const float Reach = 5f;
     private const float LookSensitivity = 0.0025f;
     private const double ActionRepeat = 0.22;
+    private const float ThirdPersonDistance = 4f;
 
     private readonly VoxelWorld _world;
     private readonly ChunkStreamer _streamer;
     private readonly ushort[] _hotbar;
+    private readonly Action<BlockPos, ushort> _requestEdit;
+    private readonly Color _color;
 
     private Node3D _head = null!;
     private MeshInstance3D _highlight = null!;
+    private PlayerAvatar _avatar = null!;
     private double _actionCooldown;
 
-    public PlayerController(VoxelWorld world, ChunkStreamer streamer)
+    public PlayerController(VoxelWorld world, ChunkStreamer streamer, Action<BlockPos, ushort> requestEdit, Color color)
     {
         _world = world;
         _streamer = streamer;
+        _requestEdit = requestEdit;
+        _color = color;
         _hotbar =
         [
             world.Content.BlockId(BaseBlocks.GrassId),
@@ -49,10 +55,17 @@ public partial class PlayerController : CharacterBody3D
         ];
     }
 
-    public PlayerController() : this(null!, null!) { }
+    public PlayerController() : this(null!, null!, null!, Colors.White) { }
 
     public Camera3D Camera { get; private set; } = null!;
     public bool Flying { get; private set; }
+    public bool ThirdPerson { get; private set; }
+
+    /// <summary>View yaw in radians (0 = facing −Z).</summary>
+    public float Yaw => Rotation.Y;
+
+    /// <summary>View pitch in radians (positive = up).</summary>
+    public float Pitch => _head.Rotation.X;
 
     /// <summary>False until the terrain under the player has loaded; until then the player is held in place.</summary>
     public bool TerrainReady { get; private set; }
@@ -79,6 +92,17 @@ public partial class PlayerController : CharacterBody3D
 
         _highlight = new MeshInstance3D { Mesh = CreateOutlineMesh(), TopLevel = true, Visible = false };
         AddChild(_highlight);
+
+        _avatar = new PlayerAvatar("", _color) { TopLevel = true, Visible = false, ShowName = false };
+        AddChild(_avatar);
+    }
+
+    /// <summary>Switches between first person and a camera behind the player showing their avatar.</summary>
+    public void SetThirdPerson(bool on)
+    {
+        ThirdPerson = on;
+        Camera.Position = on ? new Vector3(0, 0, ThirdPersonDistance) : Vector3.Zero;
+        _avatar.Visible = on;
     }
 
     /// <summary>Points the view: yaw and pitch in degrees.</summary>
@@ -114,6 +138,8 @@ public partial class PlayerController : CharacterBody3D
             case InputEventKey { Pressed: true, Echo: false } key:
                 if (key.Keycode == Key.F)
                     Flying = !Flying;
+                else if (key.Keycode == Key.F5)
+                    SetThirdPerson(!ThirdPerson);
                 else if (key.Keycode is Key.Bracketleft or Key.Bracketright)
                 {
                     var step = key.Keycode == Key.Bracketright ? 0.1f : -0.1f;
@@ -171,6 +197,7 @@ public partial class PlayerController : CharacterBody3D
     public override void _Process(double delta)
     {
         _actionCooldown = Math.Max(0, _actionCooldown - delta);
+        _avatar.SetState(GlobalPosition, Yaw, Pitch, smooth: false);
         UpdateTarget();
         if (Input.MouseMode != Input.MouseModeEnum.Captured || Target is not { } hit || _actionCooldown > 0)
             return;
@@ -178,21 +205,21 @@ public partial class PlayerController : CharacterBody3D
         if (Input.IsMouseButtonPressed(MouseButton.Left))
         {
             if (_world.Content.Block(_world.GetBlock(hit.Block)).IsBreakable)
-                _world.SetBlock(hit.Block, Automs.Core.Content.GameContent.Air);
+                _requestEdit(hit.Block, GameContent.Air);
             _actionCooldown = ActionRepeat;
         }
         else if (Input.IsMouseButtonPressed(MouseButton.Right))
         {
             var place = hit.Adjacent;
             if (!_world.IsSolid(place) && !OverlapsBody(place))
-                _world.SetBlock(place, _hotbar[SelectedSlot]);
+                _requestEdit(place, _hotbar[SelectedSlot]);
             _actionCooldown = ActionRepeat;
         }
     }
 
     private void UpdateTarget()
     {
-        var origin = Camera.GlobalPosition;
+        var origin = _head.GlobalPosition; // the eyes, even when the camera is behind in third person
         var forward = -Camera.GlobalTransform.Basis.Z;
         Target = VoxelRaycast.Cast(
             new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
