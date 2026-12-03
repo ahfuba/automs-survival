@@ -16,3 +16,6 @@ mono_crash.*.json
 Thumbs.db
 .DS_Store
 *.csproj.old
+
+# Editor backups
+*~
