@@ -156,6 +156,44 @@ public class MeshingTests
     }
 
     [Fact]
+    public void Dug_faces_blend_but_placed_blocks_do_not()
+    {
+        // Sand at x < 2, dirt from x = 2, all at y = 0.
+        var size = 4;
+        var n = size + 2;
+        var samples = new ushort[n * n * n];
+        ushort sand = Content.BlockId(BaseBlocks.SandId), dirt = Content.BlockId(BaseBlocks.DirtId);
+        for (var z = -1; z <= size; z++)
+        for (var x = -1; x <= size; x++)
+            samples[(x + 1) + 1 * n + (z + 1) * n * n] = x < 2 ? sand : dirt;
+        static int Index(int x, int y, int z, int n) => (x + 1) + (y + 1) * n + (z + 1) * n * n;
+        var mesher = new SurfaceNetsMesher(Content) { Shaping = 0 };
+
+        Vector4 TopOf(MeshData mesh, int x, int z)
+        {
+            for (var i = 0; i < mesh.Positions.Length; i += 4)
+            {
+                var min = Enumerable.Range(i, 4).Select(k => mesh.Positions[k]).Aggregate(Vector3.Min);
+                if (mesh.Normals[i].Y > 0.9f && (int)min.X == x && (int)min.Z == z)
+                    return mesh.Faces[i];
+            }
+            throw new InvalidOperationException("no top face");
+        }
+
+        var dug = new bool[samples.Length];
+        dug[Index(2, 1, 1, n)] = true; // the air above the dirt was dug out
+        var dugFace = TopOf(mesher.Mesh(samples, size, default, dug), 2, 1);
+        Assert.Equal(sand, (ushort)dugFace.Y);
+        Assert.Equal(0f, dugFace.W);
+
+        var placed = new bool[samples.Length];
+        placed[Index(2, 0, 1, n)] = true; // the dirt block itself was placed
+        var placedFace = TopOf(mesher.Mesh(samples, size, default, placed), 2, 1);
+        Assert.Equal(-1f, placedFace.Y);
+        Assert.Equal(1f, placedFace.W);
+    }
+
+    [Fact]
     public void Empty_and_full_chunks_have_no_mesh()
     {
         var mesher = new SurfaceNetsMesher(Content);

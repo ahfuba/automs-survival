@@ -33,7 +33,7 @@ public sealed class MeshData
 
     /// <summary>
     /// Per face (same on its four vertices): X = block ID, Y = blend overlay block ID or −1,
-    /// Z = shade multiplier, W = 1 if a player worked this face (drawn crisp: no blending).
+    /// Z = shade multiplier, W = 1 if a player placed this block (drawn crisp: no blending).
     /// </summary>
     public Vector4[] Faces { get; }
 
@@ -269,10 +269,12 @@ public sealed class SurfaceNetsMesher
                 var color = new Vector3(r, g, bl) * shade;
 
                 // Blending: a higher-priority material next to this face creeps over it from the
-                // corners it touches. Player-worked faces keep hard edges.
+                // corners it touches.
                 var overlay = -1;
                 var weights = Vector4.Zero;
-                if (!faceWorked && priority[blockId] > 0)
+                // Only placed blocks keep hard texture edges; faces dug into natural ground blend as usual.
+                var placed = worked is not null && worked[blockIndex];
+                if (!placed && priority[blockId] > 0)
                 {
                     var outward = here ? 1 : -1;
                     blockPos[0] = bx; blockPos[1] = by; blockPos[2] = bz;
@@ -292,7 +294,7 @@ public sealed class SurfaceNetsMesher
                             if (sources.Slice(i * 8, sourceCount[i]).Contains((ushort)overlay))
                                 weights[i] = 1;
                 }
-                var faceInfo = new Vector4(blockId, overlay, shade, faceWorked ? 1 : 0);
+                var faceInfo = new Vector4(blockId, overlay, shade, placed ? 1 : 0);
 
                 var start = positions.Count;
                 for (var i = 0; i < 4; i++)
