@@ -1,6 +1,7 @@
 using System.Numerics;
 using Automs.Core.Content;
 using Automs.Core.World;
+using Automs.Core.World.Generation;
 
 namespace Automs.Core.Meshing;
 
@@ -28,16 +29,28 @@ public sealed class MeshData
 }
 
 /// <summary>
-/// Builds smooth terrain from the block grid using surface nets. Each block is a sample at
-/// its cell center; one vertex sits in every gap between 8 samples where solid meets air,
-/// and quads join those vertices across each solid/air boundary. The result follows the
-/// blocks exactly (mining one block removes exactly one block) but has no cube edges.
+/// Builds terrain meshes from the block grid using surface nets. Each block is a sample at its
+/// cell center; one vertex sits at every block corner where solid meets air, and a quad is
+/// drawn for every block face between solid and air.
 /// </summary>
+/// <remarks>
+/// <see cref="Smoothness"/> sets how far each corner vertex is pulled toward the smooth
+/// surface: 0 gives exact cubes (Minecraft), 1 gives fully rounded terrain, values between
+/// give cubes with softened edges. Faces are shaded flat so individual blocks stay readable.
+/// </remarks>
 public sealed class SurfaceNetsMesher
 {
     private readonly GameContent _content;
+    private float _smoothness = 0.3f;
 
     public SurfaceNetsMesher(GameContent content) => _content = content;
+
+    /// <summary>0 = exact cubes, 1 = fully smooth. Safe to change while meshing runs on other threads.</summary>
+    public float Smoothness
+    {
+        get => Volatile.Read(ref _smoothness);
+        set => Volatile.Write(ref _smoothness, Math.Clamp(value, 0f, 1f));
+    }
 
     /// <summary>Meshes one chunk, reading a one-block border from its neighbors.</summary>
     public MeshData Mesh(VoxelWorld world, ChunkPos pos)
@@ -46,17 +59,19 @@ public sealed class SurfaceNetsMesher
         var n = size + 2;
         var samples = new ushort[n * n * n];
         Gather(world, pos, samples);
-        return Mesh(samples, size);
+        return Mesh(samples, size, new BlockPos(pos.X * size, pos.Y * size, pos.Z * size));
     }
 
     /// <summary>
     /// Meshes a sample block of (size + 2)³ IDs covering chunk-local coordinates −1 to size,
     /// indexed <c>(x + 1) + (y + 1)·n + (z + 1)·n²</c> with n = size + 2.
     /// </summary>
-    public MeshData Mesh(ushort[] samples, int size)
+    /// <param name="origin">World position of the chunk's first block, used to vary block shading consistently.</param>
+    public MeshData Mesh(ushort[] samples, int size, BlockPos origin = default)
     {
         var solid = _content.SolidTable;
         var n = size + 2;
+        var smoothness = Smoothness;
 
         // Quick exit: a chunk that is uniformly solid or uniformly empty has no surface.
         var first = solid[samples[0]];
@@ -72,18 +87,11 @@ public sealed class SurfaceNetsMesher
         if (uniform)
             return MeshData.Empty;
 
-        // Cells sit between samples. Cell c spans samples c..c+1 on each axis, for c in −1..size−1.
+        // Cells sit between samples: cell c spans samples c..c+1 on each axis (c in −1..size−1),
+        // and its center c + 1 is a block corner.
         var cellsPerAxis = size + 1;
-        var vertexOfCell = new int[cellsPerAxis * cellsPerAxis * cellsPerAxis];
-        Array.Fill(vertexOfCell, -1);
-
-        var positions = new List<Vector3>();
-        var normals = new List<Vector3>();
-        var colors = new List<Vector3>();
-        var indices = new List<int>();
-
+        var cellVertex = new Vector3[cellsPerAxis * cellsPerAxis * cellsPerAxis];
         Span<bool> corner = stackalloc bool[8];
-        Span<ushort> cornerId = stackalloc ushort[8];
 
         for (var cz = -1; cz < size; cz++)
         for (var cy = -1; cy < size; cy++)
@@ -92,16 +100,14 @@ public sealed class SurfaceNetsMesher
             var mask = 0;
             for (var i = 0; i < 8; i++)
             {
-                var id = samples[SampleIndex(cx + (i & 1), cy + ((i >> 1) & 1), cz + ((i >> 2) & 1), n)];
-                cornerId[i] = id;
-                corner[i] = solid[id];
+                corner[i] = solid[samples[SampleIndex(cx + (i & 1), cy + ((i >> 1) & 1), cz + ((i >> 2) & 1), n)]];
                 if (corner[i])
                     mask |= 1 << i;
             }
             if (mask is 0 or 255)
                 continue;
 
-            // Vertex: average of the midpoints of edges that cross the surface.
+            // Smooth position: average of the midpoints of edges that cross the surface.
             var sum = Vector3.Zero;
             var crossings = 0;
             for (var axis = 0; axis < 3; axis++)
@@ -116,65 +122,75 @@ public sealed class SurfaceNetsMesher
                 }
             }
 
-            // Normal: points from solid corners toward empty ones.
-            var normal = Vector3.Zero;
-            for (var i = 0; i < 8; i++)
-                normal += (CornerOffset(i) - new Vector3(0.5f)) * (corner[i] ? -1f : 1f);
-            normal = normal.LengthSquared() > 1e-6f ? Vector3.Normalize(normal) : Vector3.UnitY;
-
-            // Color: the highest solid corner, so grass shows on top and dirt on the sides below it.
-            var colorId = (ushort)0;
-            for (var i = 7; i >= 0; i--)
-            {
-                if (!corner[i])
-                    continue;
-                if (colorId == 0 || ((i >> 1) & 1) == 1)
-                {
-                    colorId = cornerId[i];
-                    if (((i >> 1) & 1) == 1)
-                        break;
-                }
-            }
-            var (r, g, b) = _content.Block(colorId).Color;
-
-            // Sample i sits at the cell center i + 0.5, so cell c starts at c + 0.5.
-            vertexOfCell[CellIndex(cx, cy, cz, cellsPerAxis)] = positions.Count;
-            positions.Add(new Vector3(cx + 0.5f, cy + 0.5f, cz + 0.5f) + sum / crossings);
-            normals.Add(normal);
-            colors.Add(new Vector3(r, g, b));
+            // Sample i sits at i + 0.5, so cell c starts at c + 0.5; its block corner is at offset 0.5.
+            var cubeCorner = new Vector3(0.5f);
+            var smooth = sum / crossings;
+            vertexOf(cx, cy, cz) = new Vector3(cx + 0.5f, cy + 0.5f, cz + 0.5f) + Vector3.Lerp(cubeCorner, smooth, smoothness);
         }
 
-        // Quads: one per sample edge that crosses the surface. This chunk owns edges whose
-        // lower sample is inside it (0..size−1), so neighbors never duplicate faces.
+        var positions = new List<Vector3>();
+        var normals = new List<Vector3>();
+        var colors = new List<Vector3>();
+        var indices = new List<int>();
+
+        // Quads: one per block face between solid and air. This chunk owns faces whose lower
+        // sample is inside it (0..size−1), so neighbors never duplicate faces.
         for (var z = 0; z < size; z++)
         for (var y = 0; y < size; y++)
         for (var x = 0; x < size; x++)
         {
-            var here = solid[samples[SampleIndex(x, y, z, n)]];
+            var hereId = samples[SampleIndex(x, y, z, n)];
+            var here = solid[hereId];
             for (var axis = 0; axis < 3; axis++)
             {
                 var (dx, dy, dz) = axis switch { 0 => (1, 0, 0), 1 => (0, 1, 0), _ => (0, 0, 1) };
-                var there = solid[samples[SampleIndex(x + dx, y + dy, z + dz, n)]];
-                if (here == there)
+                var thereId = samples[SampleIndex(x + dx, y + dy, z + dz, n)];
+                if (here == solid[thereId])
                     continue;
 
-                // The four cells around this edge, at offsets (du, dv) ∈ {−1, 0} on the other two axes.
+                // The four cells around this face, at offsets (du, dv) ∈ {−1, 0} on the other two axes.
                 int u = (axis + 1) % 3, v = (axis + 2) % 3;
-                var a = CellAround(x, y, z, u, v, -1, -1, cellsPerAxis, vertexOfCell);
-                var b = CellAround(x, y, z, u, v, 0, -1, cellsPerAxis, vertexOfCell);
-                var c = CellAround(x, y, z, u, v, 0, 0, cellsPerAxis, vertexOfCell);
-                var d = CellAround(x, y, z, u, v, -1, 0, cellsPerAxis, vertexOfCell);
+                var a = At(CellAround(x, y, z, u, v, -1, -1));
+                var b = At(CellAround(x, y, z, u, v, 0, -1));
+                var c = At(CellAround(x, y, z, u, v, 0, 0));
+                var d = At(CellAround(x, y, z, u, v, -1, 0));
 
                 // a→b→c→d runs counter-clockwise seen from +axis. Godot draws clockwise faces,
                 // so a face pointing +axis (solid below, air above) uses a→d→c→b.
+                var facing = Axis(axis) * (here ? 1f : -1f);
+                var normal = Vector3.Cross(c - a, d - b);
+                normal = normal.LengthSquared() > 1e-8f ? Vector3.Normalize(normal) : facing;
+                if (Vector3.Dot(normal, facing) < 0)
+                    normal = -normal;
+
+                var (r, g, bl) = _content.Block(here ? hereId : thereId).Color;
+                // Slight per-block brightness variation so individual blocks read even before textures exist.
+                var (bx, by, bz) = here ? (x, y, z) : (x + dx, y + dy, z + dz);
+                var shade = 0.94f + 0.12f * (float)Hashing.Random01(0, origin.X + bx, origin.Y + by, origin.Z + bz, 0x5AADE);
+                var color = new Vector3(r, g, bl) * shade;
+                var start = positions.Count;
                 if (here)
-                    AddQuad(indices, a, d, c, b);
+                {
+                    positions.Add(a); positions.Add(d); positions.Add(c); positions.Add(b);
+                }
                 else
-                    AddQuad(indices, a, b, c, d);
+                {
+                    positions.Add(a); positions.Add(b); positions.Add(c); positions.Add(d);
+                }
+                for (var k = 0; k < 4; k++)
+                {
+                    normals.Add(normal);
+                    colors.Add(color);
+                }
+                indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
+                indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
             }
         }
 
         return new MeshData(positions.ToArray(), normals.ToArray(), colors.ToArray(), indices.ToArray());
+
+        ref Vector3 vertexOf(int cx, int cy, int cz) => ref cellVertex[CellIndex(cx, cy, cz, cellsPerAxis)];
+        Vector3 At((int X, int Y, int Z) cell) => cellVertex[CellIndex(cell.X, cell.Y, cell.Z, cellsPerAxis)];
     }
 
     /// <summary>Copies the chunk and a one-block border from its 26 neighbors into a sample array.</summary>
@@ -217,18 +233,12 @@ public sealed class SurfaceNetsMesher
     private static int CellIndex(int cx, int cy, int cz, int perAxis) =>
         (cx + 1) + (cy + 1) * perAxis + (cz + 1) * perAxis * perAxis;
 
-    private static int CellAround(int x, int y, int z, int u, int v, int du, int dv, int perAxis, int[] vertexOfCell)
+    private static (int X, int Y, int Z) CellAround(int x, int y, int z, int u, int v, int du, int dv)
     {
         Span<int> p = [x, y, z];
         p[u] += du;
         p[v] += dv;
-        return vertexOfCell[CellIndex(p[0], p[1], p[2], perAxis)];
-    }
-
-    private static void AddQuad(List<int> indices, int a, int b, int c, int d)
-    {
-        indices.Add(a); indices.Add(b); indices.Add(c);
-        indices.Add(a); indices.Add(c); indices.Add(d);
+        return (p[0], p[1], p[2]);
     }
 
     private static Vector3 CornerOffset(int i) => new(i & 1, (i >> 1) & 1, (i >> 2) & 1);

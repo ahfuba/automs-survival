@@ -25,6 +25,7 @@ public partial class ChunkStreamer : Node3D
     private readonly HashSet<ChunkPos> _inFlight = [];
     private readonly ConcurrentQueue<MeshResult> _results = new();
     private readonly List<ChunkPos> _queue = [];
+    private readonly Queue<ChunkPos> _remesh = new();
     private int _queueIndex;
     private ChunkPos? _center;
 
@@ -49,7 +50,21 @@ public partial class ChunkStreamer : Node3D
 
     public int ViewCount => _views.Count;
     public int InFlightCount => _inFlight.Count;
-    public int QueuedCount => _queue.Count - _queueIndex;
+    public int QueuedCount => _queue.Count - _queueIndex + _remesh.Count;
+
+    public SurfaceNetsMesher Mesher => _mesher;
+
+    /// <summary>
+    /// Rebuilds every shown chunk in the background (after a meshing setting changes). Old
+    /// meshes and colliders stay until their replacements arrive, so nothing flickers or drops.
+    /// </summary>
+    public void RemeshAll()
+    {
+        _remesh.Clear();
+        var center = _center ?? default;
+        foreach (var pos in _views.Keys.OrderBy(p => Priority(p, center)))
+            _remesh.Enqueue(pos);
+    }
 
     public override void _ExitTree() => _world.BlockChanged -= OnBlockChanged;
 
@@ -125,11 +140,20 @@ public partial class ChunkStreamer : Node3D
 
     private void Schedule()
     {
-        while (_inFlight.Count < _maxInFlight && _queueIndex < _queue.Count)
+        while (_inFlight.Count < _maxInFlight && (_remesh.Count > 0 || _queueIndex < _queue.Count))
         {
-            var pos = _queue[_queueIndex++];
-            if (_views.ContainsKey(pos) || !_inFlight.Add(pos))
-                continue;
+            ChunkPos pos;
+            if (_remesh.TryDequeue(out pos))
+            {
+                if (!_views.ContainsKey(pos) || !_inFlight.Add(pos))
+                    continue;
+            }
+            else
+            {
+                pos = _queue[_queueIndex++];
+                if (_views.ContainsKey(pos) || !_inFlight.Add(pos))
+                    continue;
+            }
 
             var version = _versions.GetValueOrDefault(pos);
             Task.Run(() =>

@@ -13,8 +13,8 @@ namespace Automs.Game;
 /// Boots a single-player world: content, terrain, chunk streaming, the player and UI.
 /// </summary>
 /// <remarks>
-/// Command-line options (after <c>++</c>): <c>--seed=N</c>, and for automated checks
-/// <c>--screenshot=path.png --look=yaw,pitch</c>, which saves one frame once terrain is loaded and quits.
+/// Command-line options (after <c>++</c>): <c>--seed=N</c>, <c>--smooth=0..1</c>, and for automated checks
+/// <c>--screenshot=path.png --look=yaw,pitch --wait=frames</c>, which saves one frame once terrain is loaded and quits.
 /// </remarks>
 public partial class Main : Node3D
 {
@@ -22,6 +22,7 @@ public partial class Main : Node3D
 
     private string? _screenshotPath;
     private int _framesAfterReady;
+    private int _screenshotWait = 120;
     private PlayerController _player = null!;
 
     public override void _Ready()
@@ -44,7 +45,11 @@ public partial class Main : Node3D
             DirectionalShadowMaxDistance = 120,
         });
 
-        var streamer = new ChunkStreamer(world, new SurfaceNetsMesher(content)) { Name = "Terrain" };
+        var mesher = new SurfaceNetsMesher(content);
+        if (args.TryGetValue("smooth", out var sm) &&
+            float.TryParse(sm, System.Globalization.CultureInfo.InvariantCulture, out var smooth))
+            mesher.Smoothness = smooth;
+        var streamer = new ChunkStreamer(world, mesher) { Name = "Terrain" };
         AddChild(streamer);
 
         _player = new PlayerController(world, streamer)
@@ -63,11 +68,13 @@ public partial class Main : Node3D
             float.TryParse(pitch, System.Globalization.CultureInfo.InvariantCulture, out var p))
             _player.Look(y, p);
         _screenshotPath = args.GetValueOrDefault("screenshot");
+        if (args.TryGetValue("wait", out var w) && int.TryParse(w, out var frames))
+            _screenshotWait = frames;
     }
 
     public override void _Process(double delta)
     {
-        if (_screenshotPath is null || !_player.TerrainReady || ++_framesAfterReady < 120)
+        if (_screenshotPath is null || !_player.TerrainReady || ++_framesAfterReady < _screenshotWait)
             return;
         GetViewport().GetTexture().GetImage().SavePng(_screenshotPath);
         GD.Print($"Saved screenshot to {_screenshotPath}");

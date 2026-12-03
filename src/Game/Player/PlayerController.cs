@@ -114,6 +114,12 @@ public partial class PlayerController : CharacterBody3D
             case InputEventKey { Pressed: true, Echo: false } key:
                 if (key.Keycode == Key.F)
                     Flying = !Flying;
+                else if (key.Keycode is Key.Bracketleft or Key.Bracketright)
+                {
+                    var step = key.Keycode == Key.Bracketright ? 0.05f : -0.05f;
+                    _streamer.Mesher.Smoothness = MathF.Round((_streamer.Mesher.Smoothness + step) * 20) / 20;
+                    _streamer.RemeshAll();
+                }
                 else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + _hotbar.Length)
                     SelectedSlot = (int)(key.Keycode - Key.Key1);
                 break;

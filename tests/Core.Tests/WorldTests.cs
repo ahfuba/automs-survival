@@ -99,8 +99,8 @@ public class MeshingTests
     {
         var mesh = new SurfaceNetsMesher(Content).Mesh(SamplesWith(4, (1, 1, 1)), 4);
 
-        Assert.Equal(8, mesh.Positions.Length);    // one vertex per surrounding cell
-        Assert.Equal(6 * 2 * 3, mesh.Indices.Length); // six quads
+        Assert.Equal(6 * 4, mesh.Positions.Length);   // six flat-shaded quads
+        Assert.Equal(6 * 2 * 3, mesh.Indices.Length);
 
         var center = new Vector3(1.5f, 1.5f, 1.5f);
         for (var i = 0; i < mesh.Indices.Length; i += 3)
@@ -112,6 +112,48 @@ public class MeshingTests
             var outward = (a + b + c) / 3 - center;
             // Clockwise from outside means the counter-clockwise normal points inward.
             Assert.True(Vector3.Dot(ccwNormal, outward) < 0, $"Triangle {i / 3} faces the wrong way.");
+        }
+    }
+
+    [Fact]
+    public void Zero_smoothness_gives_an_exact_cube()
+    {
+        var mesher = new SurfaceNetsMesher(Content) { Smoothness = 0 };
+        var mesh = mesher.Mesh(SamplesWith(4, (1, 1, 1)), 4);
+        Assert.All(mesh.Positions, p =>
+        {
+            Assert.Contains(p.X, new[] { 1f, 2f });
+            Assert.Contains(p.Y, new[] { 1f, 2f });
+            Assert.Contains(p.Z, new[] { 1f, 2f });
+        });
+    }
+
+    [Fact]
+    public void Zero_smoothness_terrain_is_made_of_unit_squares()
+    {
+        // Random bumpy terrain inside a 6³ chunk.
+        var size = 6;
+        var random = new Random(3);
+        var solids = new List<(int, int, int)>();
+        for (var z = -1; z <= size; z++)
+        for (var x = -1; x <= size; x++)
+        {
+            var h = random.Next(0, 4);
+            for (var y = -1; y <= h; y++)
+                solids.Add((x, y, z));
+        }
+        var mesh = new SurfaceNetsMesher(Content) { Smoothness = 0 }.Mesh(SamplesWith(size, solids.ToArray()), size);
+
+        for (var q = 0; q < mesh.Positions.Length; q += 4)
+        {
+            var a = mesh.Positions[q];
+            var b = mesh.Positions[q + 1];
+            var c = mesh.Positions[q + 2];
+            var d = mesh.Positions[q + 3];
+            Assert.Equal(1f, Vector3.Distance(a, b), 3);
+            Assert.Equal(1f, Vector3.Distance(b, c), 3);
+            Assert.Equal(1f, Vector3.Distance(c, d), 3);
+            Assert.Equal(1f, Vector3.Distance(d, a), 3);
         }
     }
 
