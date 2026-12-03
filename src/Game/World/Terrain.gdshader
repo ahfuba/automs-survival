@@ -5,11 +5,14 @@ shader_type spatial;
 // One layer per texture, 16 × 16. Filtered "nearest" for crisp pixels.
 uniform sampler2DArray block_textures : source_color, filter_nearest_mipmap_anisotropic, repeat_enable;
 // Two rows, one texel per block ID. Row 0: R, G, B = top, side, bottom layer + 1 (0 = no texture),
-// A = blend reach. Row 1: fallback color (sRGB); A = random orientation (0 fixed, 1 any, 2 sides mirror only).
+// A = blend reach. Row 1: fallback color (sRGB); A = random orientation (0 fixed, 1 any, 2 sides
+// mirror only), plus 4 for self blending.
 uniform sampler2D block_info : filter_nearest;
 uniform float texture_size = 16.0;
 // How ragged blend edges are (0 = straight).
 uniform float edge_noise = 0.55;
+// How far (in blocks) a self-blending texture reaches into its same-material neighbor.
+uniform float self_blend_reach = 0.3;
 
 varying vec3 world_pos;
 varying vec3 world_normal;
@@ -96,9 +99,17 @@ void fragment() {
 	vec3 albedo;
 	if (layer >= 0.0) {
 		// Random orientation per block tile, so natural ground doesn't show a repeating grid.
-		int orientation = int(round(texelFetch(block_info, ivec2(int(material), 1), 0).a * 255.0));
+		int flags = int(round(texelFetch(block_info, ivec2(int(material), 1), 0).a * 255.0));
+		int orientation = flags & 3;
 		vec2 tile = floor(uv);
-		vec2 local = uv - tile;
+		// Self blending: near a tile edge, take the neighbor's copy of the texture instead, along a
+		// ragged pixel edge, so same-material blocks interlock rather than meet at a straight seam.
+		if ((flags & 4) != 0) {
+			float seed = float(projection) * 211.0 + (a.x > a.z ? 0.0 : 517.0);
+			vec2 shift = vec2(pixel_noise(pixel + seed), pixel_noise(pixel + seed + 1013.0)) - 0.5;
+			tile = floor(uv + shift * 2.0 * self_blend_reach);
+		}
+		vec2 local = uv - tile; // may poke past 0–1 into the neighbor; textures repeat
 		if (orientation > 0) {
 			float pick = hash(tile * 1.37 + float(projection) * 57.0 + (a.x > a.z ? 0.0 : 91.0));
 			bool sides_only_mirror = orientation == 2 && projection == 1;
@@ -108,7 +119,7 @@ void fragment() {
 			for (int i = 0; i < turns; i++)
 				local = vec2(1.0 - local.y, local.x);
 		}
-		albedo = textureGrad(block_textures, vec3(tile + local, layer), du, dv).rgb;
+		albedo = textureGrad(block_textures, vec3(fract(local), layer), du, dv).rgb;
 	} else {
 		// No texture yet: the block's fallback color (row 1 of the info texture).
 		albedo = srgb_to_linear(texelFetch(block_info, ivec2(int(material), 1), 0).rgb);

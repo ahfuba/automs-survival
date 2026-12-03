@@ -35,9 +35,9 @@ public static class BaseBlocks
     {
         var blocks = content.Blocks;
         blocks.Register(AirId, new BlockType { IsSolid = false, Hardness = 0 }); // must stay first
-        blocks.Register(GrassId, new BlockType { RandomTextureOrientation = true, Hardness = 0.6f, Smoothness = 0.9f, Drops = DirtId, BlendPriority = 1, Textures = new(Bottom: "dirt"), Color = (0.30f, 0.50f, 0.18f) });
-        blocks.Register(DirtId, new BlockType { RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 0.85f, Jaggedness = 0.1f, BlendPriority = 2, BlendReach = 0.45f, Color = (0.42f, 0.29f, 0.18f) });
-        blocks.Register(SandId, new BlockType { RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 1f, BlendPriority = 3, BlendReach = 0.6f, Color = (0.80f, 0.72f, 0.48f) });
+        blocks.Register(GrassId, new BlockType { SelfBlend = true, RandomTextureOrientation = true, Hardness = 0.6f, Smoothness = 0.9f, Drops = DirtId, BlendPriority = 1, Textures = new(Bottom: "dirt"), Color = (0.30f, 0.50f, 0.18f) });
+        blocks.Register(DirtId, new BlockType { SelfBlend = true, RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 0.85f, Jaggedness = 0.1f, BlendPriority = 2, BlendReach = 0.45f, Color = (0.42f, 0.29f, 0.18f) });
+        blocks.Register(SandId, new BlockType { SelfBlend = true, RandomTextureOrientation = true, Hardness = 0.5f, Smoothness = 1f, BlendPriority = 3, BlendReach = 0.6f, Color = (0.80f, 0.72f, 0.48f) });
         blocks.Register(StoneId, new BlockType { RandomTextureOrientation = true, Hardness = 1.5f, Smoothness = 0.35f, Jaggedness = 0.7f, Color = (0.46f, 0.46f, 0.48f) });
         blocks.Register(DeepslateId, new BlockType { RandomTextureOrientation = true, Hardness = 3f, Smoothness = 0.25f, Jaggedness = 0.8f, Color = (0.24f, 0.24f, 0.28f) });
         // Trees: blocky trunks, soft fluffy canopies. Leaves are quick to clear and drop nothing yet.
