@@ -30,4 +30,7 @@ public sealed record BodyBlockRecord
 
     /// <summary>Placed or dug by a player (drawn crisp), rather than natural.</summary>
     public bool Worked { get; init; }
+
+    /// <summary>How the block is turned (<see cref="Content.BlockRotations"/>); 0 for most.</summary>
+    public int Rotation { get; init; }
 }

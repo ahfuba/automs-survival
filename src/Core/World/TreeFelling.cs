@@ -42,6 +42,8 @@ public sealed class TreeFelling
 
     public bool IsLog(ushort id) => _log[id];
 
+    public bool IsLeaves(ushort id) => _leaves[id];
+
     /// <summary>
     /// After the block at <paramref name="removed"/> has been cleared: the natural tree blocks that
     /// lost their footing, logs first. Empty when nothing falls (or the block wasn't a log).

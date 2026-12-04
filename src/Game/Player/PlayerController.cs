@@ -1,6 +1,7 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
 using Automs.Core.World;
+using Automs.Core.World.Generation;
 using Automs.Game.Audio;
 using Automs.Game.Net;
 using Automs.Game.World;
@@ -67,6 +68,20 @@ public partial class PlayerController : CharacterBody3D
     public bool Flying { get; private set; }
     public bool Sprinting { get; private set; }
     public bool Sneaking { get; private set; }
+
+    /// <summary>
+    /// True while the player is inside a block body (one fell or slid onto them). Like being
+    /// inside a block in Minecraft: the body never shoves them anywhere (certainly not through
+    /// the ground); they're stuck, can only creep out slowly, and can't jump.
+    /// </summary>
+    public bool InsideBody { get; private set; }
+
+    /// <summary>0 to 1: how far the player has been suffocating, with their head inside a body. Eases back when they get out.</summary>
+    public float Suffocation { get; private set; }
+
+    private const float StuckSpeedScale = 0.3f;
+    private const float SuffocateRate = 0.8f; // per second with the head inside; recovery is twice as fast
+    private PhysicsShapeQueryParameters3D? _insideQuery;
     public bool ThirdPerson { get; private set; }
 
     /// <summary>View yaw in radians (0 = facing −Z).</summary>
@@ -99,7 +114,9 @@ public partial class PlayerController : CharacterBody3D
     public override void _Ready()
     {
         FloorMaxAngle = Mathf.DegToRad(50);
-        CollisionMask |= BlockBodies.BodyLayer; // walk on and bump into block bodies
+        // Players have a layer of their own that bodies don't collide with, so walking on a body never shoves it.
+        CollisionLayer = PhysicsLayers.Players;
+        CollisionMask = PhysicsLayers.PlayerMask;
         FloorSnapLength = 0.4f;
 
         AddChild(new CollisionShape3D
@@ -180,6 +197,10 @@ public partial class PlayerController : CharacterBody3D
                     _net.ToggleCreative();
                 else if (key.Keycode == Key.F5)
                     SetThirdPerson(!ThirdPerson);
+                else if (key.Keycode == Key.F7)
+                    SaveTreeDesign();
+                else if (key.Keycode == Key.F8)
+                    GrowTreeDesign();
                 else if (key.Keycode is Key.Bracketleft or Key.Bracketright)
                 {
                     var step = key.Keycode == Key.Bracketright ? 0.1f : -0.1f;
@@ -193,6 +214,66 @@ public partial class PlayerController : CharacterBody3D
         }
     }
 
+    /// <summary>A short message for the HUD (a design saved, and the like).</summary>
+    public event Action<string>? Notice;
+
+    /// <summary>The designs F8 cycles through: those loaded at start, plus any saved since.</summary>
+    private List<TreeDesign>? _designs;
+    private int _nextDesign;
+
+    /// <summary>F7: saves the tree you're aiming at (built from logs and leaves) as a design.</summary>
+    private void SaveTreeDesign()
+    {
+        if (Target is not { } hit)
+        {
+            Notice?.Invoke("Aim at a tree to save it as a design.");
+            return;
+        }
+        var design = TreeDesign.Capture(_world, hit.Block, out var problem);
+        if (design is null)
+        {
+            Notice?.Invoke(problem!);
+            return;
+        }
+        try
+        {
+            var name = TreeDesignFiles.Save(design);
+            (_designs ??= [.. _world.Content.TreeDesigns]).Add(design with { Name = name });
+            _nextDesign = _designs.Count - 1;
+            Notice?.Invoke($"Saved tree design \"{name}\" ({design.Blocks.Count} blocks, grows as {design.Grows})."
+                + "\nThe world grows it in new areas from the next start. F8 grows it here now.");
+        }
+        catch (IOException e)
+        {
+            Notice?.Invoke($"Couldn't save the design: {e.Message}");
+        }
+    }
+
+    /// <summary>F8: grows the next saved design where you're aiming, as a natural tree you can fell.</summary>
+    private void GrowTreeDesign()
+    {
+        _designs ??= [.. _world.Content.TreeDesigns];
+        if (_designs.Count == 0)
+        {
+            Notice?.Invoke("No tree designs yet. Build a tree from logs and leaves, aim at it and press F7.");
+            return;
+        }
+        if (!_net.IsAuthority)
+        {
+            Notice?.Invoke("Only the host can grow tree designs.");
+            return;
+        }
+        if (Target is not { } hit)
+        {
+            Notice?.Invoke("Aim at the ground where the tree should grow.");
+            return;
+        }
+        var design = _designs[_nextDesign % _designs.Count];
+        _nextDesign = (_nextDesign + 1) % _designs.Count;
+        var count = _net.GrowDesign(design, hit.Adjacent);
+        Notice?.Invoke($"Grew \"{design.Name}\" ({count} blocks). F8 again for the next design.");
+    }
+
     public override void _PhysicsProcess(double delta)
     {
         if (!TerrainReady)
@@ -202,6 +283,7 @@ public partial class PlayerController : CharacterBody3D
         }
 
         var dt = (float)delta;
+        CheckInsideBody(dt);
         var input = Vector2.Zero;
         if (!InputBlocked)
         {
@@ -233,13 +315,13 @@ public partial class PlayerController : CharacterBody3D
         }
         else
         {
-            var speed = Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed;
+            var speed = (Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed) * (InsideBody ? StuckSpeedScale : 1f);
             var control = IsOnFloor() ? 1f : 0.3f;
             var target = wish * speed;
             velocity.X = Mathf.Lerp(velocity.X, target.X, Mathf.Min(1, 12 * control * dt));
             velocity.Z = Mathf.Lerp(velocity.Z, target.Z, Mathf.Min(1, 12 * control * dt));
             velocity.Y -= Gravity * dt;
-            if (IsOnFloor() && !InputBlocked && Input.IsKeyPressed(Key.Space))
+            if (IsOnFloor() && !InputBlocked && !InsideBody && Input.IsKeyPressed(Key.Space))
                 velocity.Y = JumpVelocity;
             else if (Sneaking && IsOnFloor())
                 StopAtEdges(ref velocity, dt);
@@ -252,12 +334,47 @@ public partial class PlayerController : CharacterBody3D
         _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, Mathf.Min(1, 14 * dt)) };
     }
 
-    /// <summary>While sneaking, cancels any horizontal movement that would step off a ledge.</summary>
+    /// <summary>
+    /// Whether the player overlaps a block body, and whether their head is in one. While inside,
+    /// the player stops colliding with bodies, so the physics can't push them out sideways or
+    /// down through the terrain; they creep out on their own. The test shape is a little smaller
+    /// than the player, so standing on or brushing against a body doesn't count.
+    /// </summary>
+    private void CheckInsideBody(float dt)
+    {
+        var space = GetWorld3D().DirectSpaceState;
+        _insideQuery ??= new PhysicsShapeQueryParameters3D
+        {
+            Shape = new CapsuleShape3D { Radius = Radius - 0.05f, Height = Height - 0.2f },
+            CollisionMask = PhysicsLayers.Bodies,
+        };
+        _insideQuery.Transform = new Transform3D(Basis.Identity, GlobalPosition + new Vector3(0, Height / 2, 0));
+        InsideBody = space.IntersectShape(_insideQuery, 1).Count > 0;
+        CollisionMask = InsideBody ? PhysicsLayers.Terrain : PhysicsLayers.PlayerMask;
+
+        var eye = new PhysicsPointQueryParameters3D { Position = _head.GlobalPosition, CollisionMask = PhysicsLayers.Bodies };
+        var headInside = InsideBody && space.IntersectPoint(eye, 1).Count > 0;
+        Suffocation = Mathf.Clamp(Suffocation + (headInside ? SuffocateRate : -2 * SuffocateRate) * dt, 0f, 1f);
+    }
+
+    /// <summary>While sneaking, cancels any horizontal movement that would step off a ledge (of the ground or of a block body).</summary>
     private void StopAtEdges(ref Vector3 velocity, float dt)
     {
         // Look a little further than this frame's step, so fast frames can't slip past.
         var lookahead = Math.Max(dt, 0.05f);
-        bool Supported(Vector3 offset) => TestMove(GlobalTransform.Translated(offset), Vector3.Down * EdgeProbe);
+        var probe = new KinematicCollision3D();
+        var floorLike = Mathf.Cos(FloorMaxAngle) - 0.01f;
+        // Standing there, would something be under the feet that you can stand on? Touching only the
+        // ledge's corner doesn't count: the round bottom of the body would roll off it and fall.
+        bool Supported(Vector3 offset)
+        {
+            if (!TestMove(GlobalTransform.Translated(offset), Vector3.Down * EdgeProbe, probe, maxCollisions: 4))
+                return false;
+            for (var i = 0; i < probe.GetCollisionCount(); i++)
+                if (probe.GetNormal(i).Dot(Vector3.Up) >= floorLike)
+                    return true;
+            return false;
+        }
 
         var dx = new Vector3(velocity.X * lookahead, 0, 0);
         var dz = new Vector3(0, 0, velocity.Z * lookahead);
@@ -301,8 +418,16 @@ public partial class PlayerController : CharacterBody3D
 
         var place = Target!.Value.Adjacent;
         var stack = _net.LocalInventory[SelectedSlot];
-        if (!stack.IsEmpty && _world.Content.BlockOf(stack.Item) >= 0 && !_world.IsSolid(place) && !OverlapsBody(place))
-            _net.RequestPlace(place, SelectedSlot);
+        var block = stack.IsEmpty ? -1 : _world.Content.BlockOf(stack.Item);
+        if (block >= 0 && !_world.IsSolid(place) && !OverlapsBody(place))
+        {
+            // Turned by the face you placed it against and where you're looking (logs lie along it, fronts face you).
+            var face = Target.Value.Face;
+            var look = -Camera.GlobalBasis.Z;
+            var rotation = BlockRotations.ForPlacement(_world.Content.Block((ushort)block).Rotation,
+                BlockRotations.Direction(face.X, face.Y, face.Z), new System.Numerics.Vector3(look.X, look.Y, look.Z));
+            _net.RequestPlace(place, SelectedSlot, rotation);
+        }
         _actionCooldown = ActionRepeat;
     }
 

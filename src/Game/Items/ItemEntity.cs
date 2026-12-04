@@ -1,17 +1,18 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
+using Automs.Game.World;
 using Godot;
 
 namespace Automs.Game.Items;
 
 /// <summary>
 /// An item lying in the world, simulated on the server: a small rigid body that tumbles, rolls
-/// and settles. Items collide with terrain and each other, but not with players.
+/// and settles. Items collide with terrain, each other and block bodies, but not with players.
 /// </summary>
 public partial class ItemEntity : RigidBody3D
 {
-    public const uint TerrainLayer = 1;
-    public const uint ItemLayer = 2;
+    public const uint TerrainLayer = PhysicsLayers.Terrain;
+    public const uint ItemLayer = PhysicsLayers.Items;
 
     private static readonly PhysicsMaterial Surface = new() { Friction = 0.9f, Bounce = 0.12f };
 
@@ -51,7 +52,7 @@ public partial class ItemEntity : RigidBody3D
         LinearDamp = 0.05f;
         AngularDamp = 0.8f;
         CollisionLayer = ItemLayer;
-        CollisionMask = TerrainLayer | ItemLayer;
+        CollisionMask = PhysicsLayers.ItemMask;
         AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = ItemModel.Size(_content, Stack.Item) } });
         if (_draw)
         {

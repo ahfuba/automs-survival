@@ -77,6 +77,16 @@ public sealed class VoxelWorld
 
     public bool IsSolid(BlockPos pos) => Content.IsSolid(GetBlock(pos));
 
+    /// <summary>How the block at a position is turned (<see cref="BlockRotations"/>); 0 for most.</summary>
+    public byte GetRotation(BlockPos pos)
+    {
+        if (!Topology.Contains(pos))
+            return 0;
+        pos = Topology.Canonicalize(pos);
+        var (x, y, z) = Topology.LocalInChunk(pos);
+        return GetOrGenerate(Topology.ChunkOf(pos)).GetRotation(x, y, z);
+    }
+
     /// <summary>Whether a player has dug or placed this cell (it is no longer as generated).</summary>
     public bool IsWorked(BlockPos pos)
     {
@@ -86,8 +96,13 @@ public sealed class VoxelWorld
         return GetOrGenerate(Topology.ChunkOf(pos)).IsWorked(x, y, z);
     }
 
-    /// <summary>Sets a block. Returns false if the position is outside the world or nothing changed.</summary>
-    public bool SetBlock(BlockPos pos, ushort id)
+    /// <summary>
+    /// Sets a block. Returns false if the position is outside the world or nothing changed.
+    /// <paramref name="worked"/>: a player's edit (drawn crisp, never felled as a tree); false for
+    /// natural blocks, such as a tree grown by a tool. <paramref name="rotation"/>: how it's turned
+    /// (<see cref="Content.BlockRotations"/>). Changing only the rotation counts as a change.
+    /// </summary>
+    public bool SetBlock(BlockPos pos, ushort id, bool worked = true, byte rotation = 0)
     {
         if (!Topology.Contains(pos))
             return false;
@@ -95,9 +110,13 @@ public sealed class VoxelWorld
         var chunk = GetOrGenerate(Topology.ChunkOf(pos));
         var (x, y, z) = Topology.LocalInChunk(pos);
         var old = chunk.Get(x, y, z);
-        if (old == id)
+        if (Content.RotationTable[id] == BlockRotation.None)
+            rotation = 0;
+        else
+            rotation = (byte)(rotation % BlockRotations.Count(Content.RotationTable[id]));
+        if (old == id && chunk.GetRotation(x, y, z) == rotation)
             return false;
-        chunk.Set(x, y, z, id);
+        chunk.Set(x, y, z, id, worked, rotation);
         BlockChanged?.Invoke(pos, old, id);
         return true;
     }

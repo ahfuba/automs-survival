@@ -10,15 +10,17 @@ namespace Automs.Core.Saving;
 /// (including mods) never scrambles a saved world.
 /// </summary>
 /// <remarks>
-/// Layout (version 1): version byte; palette count and names; flags; one cell index per block
-/// (a byte if the palette has ≤ 256 entries, otherwise two); then the worked flags as bits.
+/// Layout (version 2): version byte; palette count and names; flags; one cell index per block
+/// (a byte if the palette has ≤ 256 entries, otherwise two); then the worked flags as bits; then
+/// one rotation byte per cell, if any block is turned. Version 1 (no rotations) still reads.
 /// </remarks>
 public static class ChunkCodec
 {
-    public const byte Version = 1;
+    public const byte Version = 2;
 
     private const byte HasCells = 1;
     private const byte HasWorked = 2;
+    private const byte HasRotations = 4;
 
     public static byte[] Encode(Chunk chunk, GameContent content)
     {
@@ -28,6 +30,7 @@ public static class ChunkCodec
 
         var cells = chunk.Cells;
         var worked = chunk.WorkedFlags;
+        var rotations = chunk.Rotations is { } r && Array.Exists(r, b => b != 0) ? r : null;
 
         // Palette: each distinct runtime ID once, written by name.
         var paletteIndex = new Dictionary<ushort, ushort>();
@@ -46,7 +49,7 @@ public static class ChunkCodec
         foreach (var id in palette)
             writer.Write(content.Blocks.Get(id).Id.ToString());
 
-        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0)));
+        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0) | (rotations is not null ? HasRotations : 0)));
 
         if (cells is not null)
         {
@@ -69,6 +72,9 @@ public static class ChunkCodec
             writer.Write(bits);
         }
 
+        if (rotations is not null)
+            writer.Write(rotations);
+
         writer.Flush();
         return stream.ToArray();
     }
@@ -81,8 +87,8 @@ public static class ChunkCodec
     {
         using var reader = new BinaryReader(new MemoryStream(data));
         var version = reader.ReadByte();
-        if (version != Version)
-            throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads {Version}.");
+        if (version is not (1 or Version))
+            throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads 1 to {Version}.");
 
         var paletteCount = reader.ReadUInt16();
         var palette = new ushort[paletteCount];
@@ -130,6 +136,14 @@ public static class ChunkCodec
                 worked[i] = (bits[i >> 3] & (1 << (i & 7))) != 0;
         }
 
-        return Chunk.FromSave(pos, size, cells, worked);
+        byte[]? rotations = null;
+        if ((flags & HasRotations) != 0)
+        {
+            rotations = reader.ReadBytes(volume);
+            if (rotations.Length != volume)
+                throw new InvalidDataException($"Chunk {pos} ends early.");
+        }
+
+        return Chunk.FromSave(pos, size, cells, worked, rotations);
     }
 }

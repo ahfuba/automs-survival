@@ -9,7 +9,10 @@ A procedurally generated survival builder, made for multiplayer. Gather, build, 
 - Seeded terrain with smooth natural shapes, and crisp blocks wherever a player has dug or built
 - Mining with break times, placing blocks, item drops and pickup
 - Inventory, hotbar, and crafting (2 × 2 in the inventory, 3 × 3 at a workbench)
+- Block physics: anything that loses its connection to the ground falls as one body, and cut trees topple from the cut. Every block has a physical material (weight, friction, how hard a hit it takes, and more).
 - Footstep sounds for each ground type, and leaves rustle when broken
+- Tree designs: build a tree in game and save it, and the world grows your designs
+- Block rotation: logs lie along the face you place them against; blocks with a front face toward you
 - Multiplayer: host a game, join one, or run a dedicated server
 
 The full design and roadmap are in [PLAN.md](PLAN.md).
@@ -51,6 +54,8 @@ Add `-Name Alex` to set your player name, or `-Seed 12345` to pick a world seed.
 | F | Toggle flying |
 | F4 | Toggle creative mode |
 | F5 | Toggle third-person camera |
+| F7 | Save the tree you're aiming at as a tree design (see [assets/trees](assets/trees/README.md)) |
+| F8 | Grow your saved tree designs where you're aiming |
 | Esc | Release the mouse |
 
 ## Project layout

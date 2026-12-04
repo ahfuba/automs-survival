@@ -17,15 +17,15 @@ public sealed class BlockTextureAtlas
 
     private readonly Dictionary<string, int> _layers = [];
     private readonly List<Image> _images = [];
-    private readonly int[,] _faces; // [block, face] → layer or −1; faces 0 top, 1 side, 2 bottom
+    private readonly int[,] _faces; // [block, face] → layer or −1; faces 0 top, 1 side, 2 bottom, 3 front
     private readonly ImageTexture?[,] _faceTextures;
 
     private BlockTextureAtlas(GameContent content)
     {
         var count = content.Blocks.Count;
-        _faces = new int[count, 3];
-        _faceTextures = new ImageTexture?[count, 3];
-        var info = Image.CreateEmpty(count, 2, false, Image.Format.Rgba8);
+        _faces = new int[count, 4];
+        _faceTextures = new ImageTexture?[count, 4];
+        var info = Image.CreateEmpty(count, 3, false, Image.Format.Rgba8);
         var reach = content.BlendReachTable;
 
         foreach (var entry in content.Blocks)
@@ -39,6 +39,10 @@ public sealed class BlockTextureAtlas
                 _faces[id, f] = block.IsSolid ? LayerFor(chosen[f], name + suffix[f], name) : -1;
             if (_faces[id, 2] < 0)
                 _faces[id, 2] = _faces[id, 0]; // no bottom of its own: same as the top (log ends)
+            _faces[id, 3] = block.IsSolid ? LayerFor(block.Textures.Front, name + "_front") : -1;
+            if (_faces[id, 3] < 0)
+                _faces[id, 3] = _faces[id, 1]; // no front of its own: same as the sides
+            info.SetPixel(id, 2, new Color((_faces[id, 3] + 1) / 255f, 0, 0, 1));
 
             info.SetPixel(id, 0, new Color(
                 (_faces[id, 0] + 1) / 255f, (_faces[id, 1] + 1) / 255f, (_faces[id, 2] + 1) / 255f, reach[id]));
@@ -62,7 +66,7 @@ public sealed class BlockTextureAtlas
     public Texture2DArray Array { get; }
     public ImageTexture Info { get; }
 
-    /// <summary>A face's texture (0 top, 1 side, 2 bottom), or null when the block has none.</summary>
+    /// <summary>A face's texture (0 top, 1 side, 2 bottom, 3 front), or null when the block has none.</summary>
     public ImageTexture? Face(ushort block, int face)
     {
         var layer = _faces[block, face];
@@ -71,10 +75,14 @@ public sealed class BlockTextureAtlas
         return _faceTextures[block, face] ??= ImageTexture.CreateFromImage(Unmipped(_images[layer]));
     }
 
-    /// <summary>A material that draws terrain with these textures.</summary>
-    public ShaderMaterial CreateTerrainMaterial()
+    /// <summary>
+    /// A material that draws terrain with these textures. <paramref name="cutout"/>: the one for
+    /// see-through blocks (leaves), where transparent texture pixels are holes.
+    /// </summary>
+    public ShaderMaterial CreateTerrainMaterial(bool cutout = false)
     {
-        var material = new ShaderMaterial { Shader = GD.Load<Shader>("res://src/Game/World/Terrain.gdshader") };
+        var shader = cutout ? "res://src/Game/World/TerrainCutout.gdshader" : "res://src/Game/World/Terrain.gdshader";
+        var material = new ShaderMaterial { Shader = GD.Load<Shader>(shader) };
         material.SetShaderParameter("block_textures", Array);
         material.SetShaderParameter("block_info", Info);
         material.SetShaderParameter("texture_size", (float)TextureSize);

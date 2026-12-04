@@ -15,6 +15,12 @@ project/assembly_name="AutomsSurvival"
 [physics]
 
 3d/physics_engine="Jolt Physics"
+jolt_physics_3d/simulation/velocity_steps=12
+jolt_physics_3d/simulation/position_steps=4
+jolt_physics_3d/simulation/baumgarte_stabilization_factor=0.12
+jolt_physics_3d/simulation/use_enhanced_internal_edge_removal=true
+jolt_physics_3d/simulation/bounce_velocity_threshold=2.0
+jolt_physics_3d/simulation/sleep_velocity_threshold=0.08
 
 [rendering]
 

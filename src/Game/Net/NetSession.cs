@@ -29,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 11;
+    public const int ProtocolVersion = 12;
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -187,7 +187,7 @@ public partial class NetSession : Node
         Multiplayer.ConnectedToServer += () =>
         {
             StatusChanged?.Invoke("Connected, joining…");
-            RpcId(1, MethodName.Hello, _localName, ProtocolVersion);
+            RpcId(1, MethodName.Hello, _localName, ProtocolVersion, TreeDesign.Fingerprint(_content.TreeDesigns));
         };
         Multiplayer.ConnectionFailed += () => StatusChanged?.Invoke($"Could not connect to {address}:{port}.");
         Multiplayer.ServerDisconnected += () =>
@@ -220,7 +220,8 @@ public partial class NetSession : Node
         World = CreateWorld(_content, settings, _save?.Chunks);
         World.BlockChanged += BlockSound;
 
-        Collision = new TerrainCollision(World, Mesher, () => _players.Values.Select(p => p.Feet)) { Name = "Collision" };
+        // Ground colliders go around every player and every moving body, so a body far from players still has ground to land on.
+        Collision = new TerrainCollision(World, Mesher, () => _players.Values.Select(p => p.Feet).Concat(Bodies.MovingCenters())) { Name = "Collision" };
         AddChild(Collision);
         Items.IsServer = true;
         Items.Networked = Mode is Role.Host or Role.DedicatedServer;
@@ -373,13 +374,16 @@ public partial class NetSession : Node
             RpcId(1, MethodName.SubmitPieceBreak, piece, local);
     }
 
-    /// <summary>Asks to place the block item in a hotbar slot. Uses one up unless in creative.</summary>
-    public void RequestPlace(BlockPos pos, int hotbarSlot)
+    /// <summary>
+    /// Asks to place the block item in a hotbar slot, turned by <paramref name="rotation"/>
+    /// (<see cref="BlockRotations.ForPlacement"/>). Uses one up unless in creative.
+    /// </summary>
+    public void RequestPlace(BlockPos pos, int hotbarSlot, byte rotation = 0)
     {
         if (IsAuthority)
-            HandlePlace(LocalId, pos.X, pos.Y, pos.Z, hotbarSlot);
+            HandlePlace(LocalId, pos.X, pos.Y, pos.Z, hotbarSlot, rotation);
         else if (IsConnectedToServer)
-            RpcId(1, MethodName.SubmitPlace, pos.X, pos.Y, pos.Z, hotbarSlot);
+            RpcId(1, MethodName.SubmitPlace, pos.X, pos.Y, pos.Z, hotbarSlot, (int)rotation);
     }
 
     /// <summary>Does something to the local inventory: at once here, confirmed by the server.</summary>
@@ -541,7 +545,7 @@ public partial class NetSession : Node
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void Hello(string name, int protocol)
+    private void Hello(string name, int protocol, string trees)
     {
         if (!IsAuthority || World is null)
             return;
@@ -551,6 +555,13 @@ public partial class NetSession : Node
         {
             GD.Print($"Peer {peer} uses protocol {protocol}, expected {ProtocolVersion}; disconnecting.");
             enet.DisconnectPeer(peer);
+            return;
+        }
+        if (trees != TreeDesign.Fingerprint(_content.TreeDesigns))
+        {
+            // Everyone grows untouched trees themselves, so different designs mean different worlds.
+            GD.Print($"Peer {peer} has different tree designs; refusing.");
+            RpcId(peer, MethodName.Refused, "Your tree designs (assets/trees) differ from the host's. Copy the host's assets/trees folder and try again.");
             return;
         }
 
@@ -649,10 +660,10 @@ public partial class NetSession : Node
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void SubmitPlace(int x, int y, int z, int slot)
+    private void SubmitPlace(int x, int y, int z, int slot, int rotation)
     {
         if (IsAuthority)
-            HandlePlace(Multiplayer.GetRemoteSenderId(), x, y, z, slot);
+            HandlePlace(Multiplayer.GetRemoteSenderId(), x, y, z, slot, (byte)Math.Clamp(rotation, 0, 255));
     }
 
     /// <summary>Checks that a player may touch a block: inside the world and within reach (with slack for delay).</summary>
@@ -717,17 +728,16 @@ public partial class NetSession : Node
 
     /// <summary>
     /// Whether blocks that lose their footing fall as physics bodies (felled trees, undercut
-    /// builds and rock). Off for now: the physics is too janky, so blocks stay put, as in
-    /// Minecraft. Bodies already in a save still load and behave as before.
+    /// builds and rock). On by default; <c>--no-falling-blocks</c> turns it off.
     /// </summary>
-    public bool FallingBlocks { get; set; }
+    public bool FallingBlocks { get; set; } = true;
 
     private const float TreeTipSpeed = 0.35f; // radians per second, the nudge that starts a felled tree's fall
 
     /// <summary>Removes blocks from the world (for everyone), noting which were player-placed.</summary>
-    private List<(BlockPos, ushort, bool)> TakeOut(List<(BlockPos Pos, ushort Id)> blocks)
+    private List<(BlockPos, ushort, bool, byte)> TakeOut(List<(BlockPos Pos, ushort Id)> blocks)
     {
-        var taken = blocks.Select(b => (b.Pos, b.Id, World!.IsWorked(b.Pos))).ToList();
+        var taken = blocks.Select(b => (b.Pos, b.Id, World!.IsWorked(b.Pos), World.GetRotation(b.Pos))).ToList();
         SetBlocksEverywhere(blocks.Select(b => b.Pos).ToList(), GameContent.Air);
         return taken;
     }
@@ -843,7 +853,7 @@ public partial class NetSession : Node
             Cracks?.Hide(id);
     }
 
-    private void HandlePlace(long sender, int x, int y, int z, int slot)
+    private void HandlePlace(long sender, int x, int y, int z, int slot, byte rotation)
     {
         var pos = new BlockPos(x, y, z);
         if (World is null || !_players.TryGetValue(sender, out var player) || !CanReach(player, pos) ||
@@ -859,7 +869,7 @@ public partial class NetSession : Node
         var newId = (ushort)block;
         if (_content.IsSolid(World.GetBlock(pos)) || !_content.IsSolid(newId) || OverlapsAnyPlayer(pos))
             return;
-        if (!SetBlockEverywhere(pos, newId))
+        if (!SetBlockEverywhere(pos, newId, rotation))
             return;
         if (!player.Creative)
         {
@@ -873,22 +883,50 @@ public partial class NetSession : Node
     {
         var changed = positions.Where(p => World!.SetBlock(p, id)).ToList();
         if (changed.Count > 0 && Mode is Role.Host or Role.DedicatedServer)
-            Rpc(MethodName.BlocksChanged, changed.SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray(), (int)id);
+            Rpc(MethodName.BlocksChanged, changed.SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray(), (int)id, 0, true);
     }
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void BlocksChanged(int[] xyz, int id)
+    private void BlocksChanged(int[] xyz, int id, int rotation, bool worked)
     {
         for (var i = 0; i + 2 < xyz.Length; i += 3)
-            World?.SetBlock(new BlockPos(xyz[i], xyz[i + 1], xyz[i + 2]), (ushort)id);
+            World?.SetBlock(new BlockPos(xyz[i], xyz[i + 1], xyz[i + 2]), (ushort)id, worked, (byte)rotation);
     }
 
-    private bool SetBlockEverywhere(BlockPos pos, ushort id)
+    /// <summary>
+    /// Grows a saved tree design with its trunk base at <paramref name="at"/>, as a natural tree
+    /// (it can be felled). Fills only air, and logs replace leaves. Server only; returns how many
+    /// blocks it placed.
+    /// </summary>
+    public int GrowDesign(TreeDesign design, BlockPos at)
     {
-        if (!World!.SetBlock(pos, id))
+        if (!IsAuthority || World is null)
+            return 0;
+        var placed = new Dictionary<(ushort Id, byte Rotation), List<BlockPos>>();
+        foreach (var block in design.Blocks.Where(b => b.Y >= 0).OrderBy(b => _felling.IsLog(_content.BlockId(b.Block)) ? 1 : 0))
+        {
+            if (!_content.Blocks.TryGet(block.Block, out var entry))
+                continue;
+            var id = (ushort)entry.RuntimeId;
+            var pos = new BlockPos(at.X + block.X, at.Y + block.Y, at.Z + block.Z);
+            var existing = World.GetBlock(pos);
+            if (existing != GameContent.Air && !(_felling.IsLog(id) && _felling.IsLeaves(existing)))
+                continue; // only into air; a log may take a leaf's place
+            if (World.SetBlock(pos, id, worked: false, rotation: block.Rotation))
+                (placed.TryGetValue((id, World.GetRotation(pos)), out var list) ? list : placed[(id, World.GetRotation(pos))] = []).Add(pos);
+        }
+        if (Mode is Role.Host or Role.DedicatedServer)
+            foreach (var ((id, rotation), list) in placed)
+                Rpc(MethodName.BlocksChanged, list.SelectMany(p => new[] { p.X, p.Y, p.Z }).ToArray(), (int)id, (int)rotation, false);
+        return placed.Values.Sum(l => l.Count);
+    }
+
+    private bool SetBlockEverywhere(BlockPos pos, ushort id, byte rotation = 0)
+    {
+        if (!World!.SetBlock(pos, id, rotation: rotation))
             return false;
         if (Mode is Role.Host or Role.DedicatedServer)
-            Rpc(MethodName.BlockChanged, pos.X, pos.Y, pos.Z, (int)id);
+            Rpc(MethodName.BlockChanged, pos.X, pos.Y, pos.Z, (int)id, (int)World.GetRotation(pos));
         return true;
     }
 
@@ -1048,7 +1086,8 @@ public partial class NetSession : Node
     private void Refused(string reason) => StatusChanged?.Invoke(reason);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void BlockChanged(int x, int y, int z, int id) => World?.SetBlock(new BlockPos(x, y, z), (ushort)id);
+    private void BlockChanged(int x, int y, int z, int id, int rotation) =>
+        World?.SetBlock(new BlockPos(x, y, z), (ushort)id, rotation: (byte)rotation);
 
     [Rpc(MultiplayerApi.RpcMode.Authority, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
     private void BreakingStarted(long id, int x, int y, int z, float seconds)

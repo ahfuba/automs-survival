@@ -139,8 +139,8 @@ public sealed class TreeTests
         Assert.Equal(5, pieces[0].Count);
         Assert.Equal(3, pieces[1].Count);
 
-        var leaves = Content.Block(Content.BlockId(BaseBlocks.OakLeavesId)).ImpactIntegrity;
-        var log = Content.Block(Content.BlockId(BaseBlocks.OakLogId)).ImpactIntegrity;
+        var leaves = Content.Block(Content.BlockId(BaseBlocks.OakLeavesId)).Material.ImpactThreshold;
+        var log = Content.Block(Content.BlockId(BaseBlocks.OakLogId)).Material.ImpactThreshold;
         Assert.True(leaves < 3f && log > 3 * leaves);
     }
 }

@@ -20,9 +20,9 @@ namespace Automs.Game;
 /// <item>Mode: none (single-player), <c>--host</c>, <c>--server</c> (dedicated, run with --headless),
 /// <c>--join=address</c>, or <c>--bot=address</c> (a scripted test player).</item>
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
-/// <c>--creative</c> (single-player or host), <c>--falling-blocks</c> (turns on falling blocks, which are off for now).</item>
+/// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-float[=seconds] --demo-undercut[=seconds] --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-float[=seconds] --demo-undercut[=seconds] --debug-bodies --debug-hitches --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -36,6 +36,7 @@ public partial class Main : Node3D
     private Label _status = null!;
     private PlayerController? _player;
     private string? _screenshotPath;
+    private bool _debugHitches; // --debug-hitches: log frames slower than 25 ms
     private int _framesAfterReady;
     private int _screenshotWait = 120;
     private double _quitIn = double.PositiveInfinity;
@@ -45,6 +46,7 @@ public partial class Main : Node3D
     {
         _args = ParseArgs();
         _content = GameContent.CreateBase();
+        _content.TreeDesigns = TreeDesignFiles.Load(_content);
         _status = CreateStatusLabel();
 
         _net = new NetSession(_content) { Name = "Net" };
@@ -52,8 +54,8 @@ public partial class Main : Node3D
         if (_args.TryGetValue("shaping", out var sh) && float.TryParse(sh, CultureInfo.InvariantCulture, out var shaping))
             _net.Mesher.Shaping = shaping;
         _net.StartCreative = _args.ContainsKey("creative");
-        _net.FallingBlocks = _args.ContainsKey("falling-blocks")
-            || _args.ContainsKey("demo-fell") || _args.ContainsKey("demo-float") || _args.ContainsKey("demo-undercut");
+        _net.FallingBlocks = !_args.ContainsKey("no-falling-blocks");
+        _net.Bodies.DebugLog = _args.ContainsKey("debug-bodies");
         _net.StatusChanged += text => _status.Text = text;
         _net.WorldReady += OnWorldReady;
 
@@ -164,10 +166,15 @@ public partial class Main : Node3D
             DemoFloat(world, double.TryParse(floatDelay, CultureInfo.InvariantCulture, out var d) ? d : 1.0);
         if (_args.TryGetValue("demo-undercut", out var undercutDelay) && _net.IsAuthority)
             DemoUndercut(world, double.TryParse(undercutDelay, CultureInfo.InvariantCulture, out var u) ? u : 1.0);
+        if (_args.ContainsKey("demo-sneak") && _net.IsAuthority)
+            DemoSneak(world);
+        if (_args.ContainsKey("demo-crush") && _net.IsAuthority)
+            DemoCrush(world);
         if (_args.ContainsKey("third-person"))
             _player.SetThirdPerson(true);
         if (_args.ContainsKey("inventory"))
             _openInventory = hud.GetNode<InventoryScreen>("Inventory");
+        _debugHitches = _args.ContainsKey("debug-hitches");
         _screenshotPath = _args.GetValueOrDefault("screenshot");
         if (_args.TryGetValue("wait", out var w) && int.TryParse(w, out var frames))
             _screenshotWait = frames;
@@ -175,6 +182,8 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
+        if (_debugHitches && delta > 0.025 && _player is { TerrainReady: true })
+            GD.Print($"Hitch: {delta * 1000:0} ms frame at {Time.GetTicksMsec() / 1000.0:0.00} s");
         _quitIn -= delta;
         if (_quitIn <= 0)
         {
@@ -262,8 +271,26 @@ public partial class Main : Node3D
         var planks = _content.BlockId(BaseBlocks.OakPlanksId);
         var cobble = _content.BlockId(BaseBlocks.CobblestoneId);
         var spawn = _net.LocalSpawn.Feet;
-        var x = Mathf.FloorToInt(spawn.X);
-        var z = Mathf.FloorToInt(spawn.Z) - 8;
+        // Somewhere near spawn with clear air for the post and beam (not under a tree, which would hold the beam up).
+        bool Clear(int px, int pz)
+        {
+            var g = world.Generator.SurfaceHeight(px, pz);
+            for (var dx = -1; dx <= 7; dx++)
+            for (var dz = -2; dz <= 2; dz++)
+            for (var y = g + 1; y <= g + 10; y++)
+                if (world.IsSolid(new BlockPos(px + dx, y, pz + dz)) || world.Generator.SurfaceHeight(px + dx, pz + dz) >= g + 4)
+                    return false;
+            return true;
+        }
+        var sx = Mathf.FloorToInt(spawn.X);
+        var sz = Mathf.FloorToInt(spawn.Z);
+        var (x, z) = (sx, sz - 8);
+        foreach (var (cx, cz) in new[] { (0, -8), (8, -8), (-8, -8), (0, -16), (8, -16), (-8, -16), (0, 8), (8, 8), (-8, 8) })
+            if (Clear(sx + cx, sz + cz))
+            {
+                (x, z) = (sx + cx, sz + cz);
+                break;
+            }
         var ground = world.Generator.SurfaceHeight(x, z);
         var top = ground + 7;
         for (var y = ground + 1; y <= top; y++)
@@ -290,6 +317,94 @@ public partial class Main : Node3D
     /// it, then after <paramref name="delay"/> seconds removes the last block holding it, so the
     /// patch drops into the hole. Then, two seconds later, digs out what it landed on.
     /// </summary>
+    /// <summary>
+    /// Checks sneaking at an edge: the player stands on a pillar, then sneaks forward off it for
+    /// three seconds. They should stop at the edge, not fall. Prints where they ended up.
+    /// </summary>
+    private void DemoSneak(VoxelWorld world)
+    {
+        var spawn = _net.LocalSpawn.Feet;
+        var x = Mathf.FloorToInt(spawn.X);
+        var z = Mathf.FloorToInt(spawn.Z);
+        var ground = world.Generator.SurfaceHeight(x, z);
+        var top = ground + 4;
+        var pillar = new List<BlockPos>();
+        for (var y = ground - 2; y < top; y++)
+        for (var dx = -1; dx <= 1; dx++)
+        for (var dz = -1; dz <= 1; dz++)
+            pillar.Add(new BlockPos(x + dx, y, z + dz));
+        _net.SetBlocksEverywhere(pillar, _content.BlockId(BaseBlocks.CobblestoneId));
+        _player!.PlaceAt(new Vector3(x + 0.5f, top + 0.1f, z + 0.5f));
+        _player.Look(0, -30);
+        GD.Print($"Demo sneak: pillar top at y {top}, edge at z {z - 1}.");
+
+        void Key(Godot.Key key, bool down) => Input.ParseInputEvent(new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = down });
+        var timer = GetTree().CreateTimer(1.5);
+        timer.Timeout += () =>
+        {
+            Key(Godot.Key.F, true); // stop flying
+            Key(Godot.Key.F, false);
+            GetTree().CreateTimer(1.0).Timeout += () =>
+            {
+                GD.Print($"Demo sneak: standing at {_player.GlobalPosition:0.00}, flying {_player.Flying}.");
+                Key(Godot.Key.Shift, true);
+                Key(Godot.Key.W, true);
+                GetTree().CreateTimer(3.0).Timeout += () =>
+                {
+                    Key(Godot.Key.W, false);
+                    Key(Godot.Key.Shift, false);
+                    var feet = _player.GlobalPosition;
+                    GD.Print($"Demo sneak: after 3 s of sneaking forward, feet at {feet:0.00}: {(feet.Y > top - 0.2f ? "stopped at the edge" : "FELL OFF")}.");
+                };
+            };
+        };
+    }
+
+    /// <summary>
+    /// Checks being crushed: a slab of cobblestone drops onto the player. They must never be
+    /// pushed into or through the ground: at worst stuck inside it, suffocating. Prints their
+    /// height and state over time.
+    /// </summary>
+    private void DemoCrush(VoxelWorld world)
+    {
+        var spawn = _net.LocalSpawn.Feet;
+        var x = Mathf.FloorToInt(spawn.X);
+        var z = Mathf.FloorToInt(spawn.Z);
+        var ground = world.Generator.SurfaceHeight(x, z);
+        var cobble = _content.BlockId(BaseBlocks.CobblestoneId);
+        var slab = new List<BlockPos>();
+        for (var y = ground + 5; y <= ground + 6; y++)
+        for (var dx = -1; dx <= 1; dx++)
+        for (var dz = -1; dz <= 1; dz++)
+            slab.Add(new BlockPos(x + dx, y, z + dz));
+        var hook = new BlockPos(x + 2, ground + 6, z);
+        _net.SetBlocksEverywhere(slab, cobble);
+        _net.SetBlocksEverywhere([hook], cobble);
+        _player!.PlaceAt(new Vector3(x + 0.5f, ground + 1.2f, z + 0.5f));
+        if (!_args.ContainsKey("at"))
+            _player.Look(0, 0);
+        GD.Print($"Demo crush: ground at y {ground + 1}, slab at y {ground + 5}.");
+
+        void Key(Godot.Key key, bool down) => Input.ParseInputEvent(new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = down });
+        GetTree().CreateTimer(1.5).Timeout += () =>
+        {
+            Key(Godot.Key.F, true); // stop flying
+            Key(Godot.Key.F, false);
+            GetTree().CreateTimer(1.0).Timeout += () =>
+            {
+                _net.SetBlocksEverywhere([hook], GameContent.Air);
+                _net.AfterRemoved(hook, cobble, null, drops: true);
+                for (var i = 1; i <= 12; i++)
+                {
+                    var t = i * 0.25;
+                    GetTree().CreateTimer(t).Timeout += () =>
+                        GD.Print($"Demo crush: t {t:0.00}s feet y {_player.GlobalPosition.Y:0.00} inside {_player.InsideBody} suffocation {_player.Suffocation:0.00}"
+                            + (_player.GlobalPosition.Y < ground + 0.5f ? "  BELOW GROUND" : ""));
+                }
+            };
+        };
+    }
+
     private void DemoUndercut(VoxelWorld world, double delay)
     {
         var spawn = _net.LocalSpawn.Feet;

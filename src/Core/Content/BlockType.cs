@@ -22,6 +22,9 @@ public sealed class BlockType
     /// </summary>
     public BlockTextures Textures { get; init; } = new();
 
+    /// <summary>How the block turns when placed (logs lie along the face you place them on; most blocks don't turn).</summary>
+    public BlockRotation Rotation { get; init; }
+
     /// <summary>
     /// Turns and mirrors the texture randomly per block in the terrain, so natural materials don't
     /// show a repeating grid. Sides with a texture of their own (bark, grass sides) are only mirrored
@@ -48,25 +51,33 @@ public sealed class BlockType
     /// </summary>
     public float Smoothness { get; init; } = 0.8f;
 
+    /// <summary>
+    /// Which surface the block is meshed with. Blocks only smooth into others of the same group:
+    /// trees (group 1) are drawn as their own shapes and never melt into the ground (group 0).
+    /// </summary>
+    public int MeshGroup { get; init; }
+
+    /// <summary>
+    /// Drawn as crisp cubes whose texture's fully transparent pixels are see-through (leaves).
+    /// Every face shows, even between two such blocks, so you see into the crown through the gaps.
+    /// Still a whole solid block to mining, physics, collision and saves.
+    /// </summary>
+    public bool Cutout { get; init; }
+
     /// <summary>How much the material's surface is randomly roughened (0 = none, 1 = very jagged). Natural terrain only.</summary>
     public float Jaggedness { get; init; }
 
     /// <summary>The item dropped when broken. Null means the item with the block's own ID, if there is one.</summary>
     public Ids.ResourceId? Drops { get; init; }
 
-    /// <summary>
-    /// How hard a hit this block survives when it is part of a moving body (a felled tree, a build
-    /// that lost its footing, later contraptions): the sudden change of its speed into whatever it
-    /// hit, in meters per second. A harder hit breaks it, and it soaks up this much of the hit
-    /// before the rest carries on. Leaves shatter at a touch; logs survive most falls.
-    /// </summary>
-    public float ImpactIntegrity { get; init; } = 10f;
+    /// <summary>What the block is made of physically: weight, friction, how hits and loads break it, how it burns.</summary>
+    public Physics.PhysicsMaterial Material { get; init; } = Physics.PhysicsMaterials.Stone;
 
-    /// <summary>Kilograms per block, for blocks moving as part of a body.</summary>
-    public float Mass { get; init; } = 60f;
+    /// <summary>Overrides the material's sound (grass is dirt to physics, but sounds like grass).</summary>
+    public BlockSound? SoundOverride { get; init; }
 
-    /// <summary>What the block sounds like underfoot (and, later, when hit or broken).</summary>
-    public BlockSound Sound { get; init; } = BlockSound.Generic;
+    /// <summary>What the block sounds like underfoot and when hit.</summary>
+    public BlockSound Sound => SoundOverride ?? Material.Sound;
 
     /// <summary>False for blocks that drop nothing when broken (leaves, for now).</summary>
     public bool DropsItem { get; init; } = true;
@@ -80,5 +91,8 @@ public sealed class BlockType
 /// <summary>The material sounds a block uses.</summary>
 public enum BlockSound { Generic, Grass, Dirt, Sand, Stone, Wood, Leaves }
 
-/// <summary>Texture names for a block's faces. Null means "find it by the block's name".</summary>
-public sealed record BlockTextures(string? Top = null, string? Side = null, string? Bottom = null);
+/// <summary>
+/// Texture names for a block's faces. Null means "find it by the block's name". The front is for
+/// blocks that face the player (<see cref="BlockRotation.Horizontal"/>); without one it uses the side.
+/// </summary>
+public sealed record BlockTextures(string? Top = null, string? Side = null, string? Bottom = null, string? Front = null);

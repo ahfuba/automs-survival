@@ -12,6 +12,7 @@ public sealed class Chunk
 {
     private ushort[]? _cells;
     private bool[]? _worked;
+    private byte[]? _rotations; // null while every cell has rotation 0
 
     public Chunk(ChunkPos pos, int size)
     {
@@ -34,8 +35,14 @@ public sealed class Chunk
     public void MarkSaved() => NeedsSave = false;
 
     /// <summary>Rebuilds a chunk read from a save file. It counts as modified (it differs from the generator) but not unsaved.</summary>
-    public static Chunk FromSave(ChunkPos pos, int size, ushort[]? cells, bool[]? worked) =>
-        new(pos, size) { _cells = cells, _worked = worked, IsModified = true };
+    public static Chunk FromSave(ChunkPos pos, int size, ushort[]? cells, bool[]? worked, byte[]? rotations = null) =>
+        new(pos, size) { _cells = cells, _worked = worked, _rotations = rotations, IsModified = true };
+
+    /// <summary>Direct read access to the rotations for saving. Null when every cell has rotation 0.</summary>
+    public byte[]? Rotations => _rotations;
+
+    /// <summary>How the block in a cell is turned (<see cref="Content.BlockRotations"/>); 0 for most.</summary>
+    public byte GetRotation(int x, int y, int z) => _rotations is null ? (byte)0 : _rotations[Index(x, y, z)];
 
     /// <summary>Direct read access to the worked flags for saving. Null when no cell was worked.</summary>
     public bool[]? WorkedFlags => _worked;
@@ -46,9 +53,10 @@ public sealed class Chunk
 
     /// <summary>
     /// Changes a cell after generation (a player edit). Marks the chunk modified and the cell
-    /// "worked", so it is drawn as a crisp block instead of natural terrain.
+    /// "worked", so it is drawn as a crisp block instead of natural terrain. With
+    /// <paramref name="worked"/> false the cell counts as natural instead (a tree grown by a tool).
     /// </summary>
-    public void Set(int x, int y, int z, ushort id)
+    public void Set(int x, int y, int z, ushort id, bool worked = true, byte rotation = 0)
     {
         if (_cells is null)
         {
@@ -58,7 +66,14 @@ public sealed class Chunk
         }
         var index = Index(x, y, z);
         _cells[index] = id;
-        (_worked ??= new bool[Size * Size * Size])[index] = true;
+        if (worked)
+            (_worked ??= new bool[Size * Size * Size])[index] = true;
+        else if (_worked is not null)
+            _worked[index] = false;
+        if (rotation != 0)
+            (_rotations ??= new byte[Size * Size * Size])[index] = rotation;
+        else if (_rotations is not null)
+            _rotations[index] = 0;
         IsModified = true;
         NeedsSave = true;
     }
@@ -73,4 +88,7 @@ public sealed class Chunk
 
     /// <summary>Used by the generator to fill a new chunk.</summary>
     public ushort[] AllocateForGeneration() => _cells ??= new ushort[Size * Size * Size];
+
+    /// <summary>Used by the generator for turned blocks (a tree design's branches).</summary>
+    public byte[] AllocateRotationsForGeneration() => _rotations ??= new byte[Size * Size * Size];
 }

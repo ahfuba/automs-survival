@@ -13,11 +13,15 @@ namespace Automs.Core.World.Generation;
 /// </remarks>
 public sealed class TreeGenerator
 {
-    /// <summary>The farthest a tree reaches sideways from its trunk.</summary>
-    public const int MaxRadius = 2;
+    /// <summary>The farthest a tree reaches sideways from its trunk (the built-in shapes, or bigger saved designs).</summary>
+    public int MaxRadius { get; } = 2;
 
     /// <summary>The farthest a tree reaches above the ground it stands on.</summary>
-    public const int MaxHeight = 13;
+    public int MaxHeight { get; } = 13;
+
+    /// <summary>Saved designs by where they grow, as runtime blocks. Empty: the built-in shape.</summary>
+    private readonly (int X, int Y, int Z, ushort Id, byte Rotation)[][] _oakDesigns, _pineDesigns;
+    private readonly GameContent _content;
 
     private const int CellSize = 6;
     private const int PineLine = 40;   // above sea level: pines start mixing in
@@ -40,6 +44,20 @@ public sealed class TreeGenerator
         _oakLeaves = content.BlockId(BaseBlocks.OakLeavesId);
         _pineLog = content.BlockId(BaseBlocks.PineLogId);
         _pineLeaves = content.BlockId(BaseBlocks.PineLeavesId);
+
+        _content = content;
+        (int, int, int, ushort, byte)[] Resolve(TreeDesign design) => design.Blocks
+            .Where(b => b.Y >= 0 && content.Blocks.TryGet(b.Block, out _)) // never below the trunk base
+            .Select(b => (b.X, b.Y, b.Z, content.BlockId(b.Block), b.Rotation))
+            .ToArray();
+        _oakDesigns = content.TreeDesigns.Where(d => d.Grows != TreeDesign.Pine).Select(Resolve).Where(d => d.Length > 0).ToArray();
+        _pineDesigns = content.TreeDesigns.Where(d => d.Grows == TreeDesign.Pine).Select(Resolve).Where(d => d.Length > 0).ToArray();
+        foreach (var design in _oakDesigns.Concat(_pineDesigns))
+        foreach (var (x, y, z, _, _) in design)
+        {
+            MaxRadius = Math.Max(MaxRadius, Math.Max(Math.Abs(x), Math.Abs(z)));
+            MaxHeight = Math.Max(MaxHeight, y + 1);
+        }
     }
 
     private enum Species { Oak, Pine }
@@ -50,7 +68,8 @@ public sealed class TreeGenerator
     /// Calls <paramref name="place"/> for every tree block in the given block box (inclusive),
     /// in a fixed order. Logs win over leaves; leaves only fill air, so callers apply the rule.
     /// </summary>
-    public void ForEachBlock(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, Action<int, int, int, ushort> place)
+    /// <remarks>The last argument is the block's rotation (<see cref="BlockRotations"/>).</remarks>
+    public void ForEachBlock(int minX, int minY, int minZ, int maxX, int maxY, int maxZ, Action<int, int, int, ushort, byte> place)
     {
         var cellMinX = FloorDiv(minX - MaxRadius, CellSize);
         var cellMaxX = FloorDiv(maxX + MaxRadius, CellSize);
@@ -65,10 +84,10 @@ public sealed class TreeGenerator
                 tree.X + MaxRadius < minX || tree.X - MaxRadius > maxX ||
                 tree.Z + MaxRadius < minZ || tree.Z - MaxRadius > maxZ)
                 continue;
-            Emit(tree, (x, y, z, id) =>
+            Emit(tree, (x, y, z, id, rotation) =>
             {
                 if (x >= minX && x <= maxX && y >= minY && y <= maxY && z >= minZ && z <= maxZ)
-                    place(x, y, z, id);
+                    place(x, y, z, id, rotation);
             });
         }
     }
@@ -77,7 +96,7 @@ public sealed class TreeGenerator
     public ushort BlockAt(int x, int y, int z)
     {
         var result = GameContent.Air;
-        ForEachBlock(x, y, z, x, y, z, (_, _, _, id) => result = Combine(result, id));
+        ForEachBlock(x, y, z, x, y, z, (_, _, _, id, _) => result = Combine(result, id));
         return result;
     }
 
@@ -115,7 +134,30 @@ public sealed class TreeGenerator
     }
 
     /// <summary>Lists a tree's blocks: leaves first, then the trunk.</summary>
-    private void Emit(Tree tree, Action<int, int, int, ushort> place)
+    private void Emit(Tree tree, Action<int, int, int, ushort, byte> place)
+    {
+        var random = tree.Hash;
+        var designs = tree.Species == Species.Pine ? _pineDesigns : _oakDesigns;
+        if (designs.Length > 0)
+        {
+            // A saved design, picked and turned (a quarter turn at a time) and mirrored by the hash.
+            var design = designs[(int)(Hashing.SplitMix64(ref random) % (ulong)designs.Length)];
+            var turns = (int)(Hashing.SplitMix64(ref random) % 4);
+            var mirror = Hashing.SplitMix64(ref random) % 2 == 1;
+            foreach (var (bx, by, bz, id, rotation) in design)
+            {
+                var (x, z) = (mirror ? -bx : bx, bz);
+                for (var t = 0; t < turns; t++)
+                    (x, z) = (-z, x);
+                place(tree.X + x, tree.Ground + by, tree.Z + z, id, BlockRotations.Turned(_content.RotationTable[id], rotation, turns, mirror));
+            }
+            return;
+        }
+        Built(tree, (x, y, z, id) => place(x, y, z, id, 0));
+    }
+
+    /// <summary>The built-in shapes, for kinds with no saved designs.</summary>
+    private void Built(Tree tree, Action<int, int, int, ushort> place)
     {
         var random = tree.Hash;
         if (tree.Species == Species.Oak)

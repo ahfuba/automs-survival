@@ -8,11 +8,36 @@ namespace Automs.Core.Meshing;
 /// <summary>Triangle mesh data for one chunk, in chunk-local meters. Engine-independent.</summary>
 public sealed class MeshData
 {
-    public static readonly MeshData Empty = new([], [], [], [], [], [], []);
+    public static readonly MeshData Empty = new([], [], [], [], [], [], [], []);
+
+    /// <summary>Several meshes as one.</summary>
+    public static MeshData Concat(IReadOnlyList<MeshData> parts)
+    {
+        if (parts.Count == 0)
+            return Empty;
+        parts = parts.Where(p => !p.IsEmpty).ToList();
+        if (parts.Count == 0)
+            return Empty;
+        if (parts.Count == 1)
+            return parts[0];
+        var indices = new List<int>();
+        var offset = 0;
+        foreach (var p in parts)
+        {
+            indices.AddRange(p.Indices.Select(i => i + offset));
+            offset += p.Positions.Length;
+        }
+        return new MeshData(
+            parts.SelectMany(p => p.Positions).ToArray(), parts.SelectMany(p => p.Normals).ToArray(),
+            parts.SelectMany(p => p.Colors).ToArray(), parts.SelectMany(p => p.FaceUvs).ToArray(),
+            parts.SelectMany(p => p.Faces).ToArray(), parts.SelectMany(p => p.Corners).ToArray(),
+            parts.SelectMany(p => p.Textures).ToArray(), indices.ToArray());
+    }
 
     public MeshData(Vector3[] positions, Vector3[] normals, Vector3[] colors, Vector2[] faceUvs,
-        Vector4[] faces, Vector4[] corners, int[] indices)
+        Vector4[] faces, Vector4[] corners, Vector2[] textures, int[] indices)
     {
+        Textures = textures;
         Positions = positions;
         Normals = normals;
         Colors = colors;
@@ -43,6 +68,12 @@ public sealed class MeshData
     /// for face UVs (0, 0), (1, 0), (1, 1), (0, 1) in X, Y, Z, W.
     /// </summary>
     public Vector4[] Corners { get; }
+
+    /// <summary>
+    /// Per face: X = which of the block's textures it shows (<see cref="BlockRotations.Top"/>,
+    /// Side, Bottom or Front), Y = quarter turns of that texture. Turned blocks (a lying log) need both.
+    /// </summary>
+    public Vector2[] Textures { get; }
 
     /// <summary>Triangles, three indices each, clockwise when seen from outside (Godot's front-face order).</summary>
     public int[] Indices { get; }
@@ -79,9 +110,14 @@ public sealed class SurfaceNetsMesher
     private const float ShadeVariation = 0.12f;
 
     private readonly GameContent _content;
+    private readonly CutoutMesher _cutouts;
     private float _shaping = 1f;
 
-    public SurfaceNetsMesher(GameContent content) => _content = content;
+    public SurfaceNetsMesher(GameContent content)
+    {
+        _content = content;
+        _cutouts = new CutoutMesher(content);
+    }
 
     /// <summary>
     /// Global multiplier on material shaping: 1 = as each material defines, 0 = everything exact cubes.
@@ -94,13 +130,17 @@ public sealed class SurfaceNetsMesher
     }
 
     /// <summary>Meshes one chunk, reading a one-block border from its neighbors.</summary>
-    public MeshData Mesh(VoxelWorld world, ChunkPos pos)
+    /// <param name="collision">
+    /// For collision rather than drawing: see-through blocks (leaves) are meshed with the rest of
+    /// their group instead of as separate cubes, so collision gets one closed surface.
+    /// </param>
+    public MeshData Mesh(VoxelWorld world, ChunkPos pos, bool collision = false)
     {
         var size = world.ChunkSize;
         var n = size + 2;
         var samples = new ushort[n * n * n];
-        var worked = Gather(world, pos, samples);
-        return Mesh(samples, size, new BlockPos(pos.X * size, pos.Y * size, pos.Z * size), worked);
+        var worked = Gather(world, pos, samples, out var rotations);
+        return Mesh(samples, size, new BlockPos(pos.X * size, pos.Y * size, pos.Z * size), worked, collision, rotations);
     }
 
     /// <summary>
@@ -109,7 +149,63 @@ public sealed class SurfaceNetsMesher
     /// </summary>
     /// <param name="origin">World position of the chunk's first block, for position-based randomness.</param>
     /// <param name="worked">Same layout as <paramref name="samples"/>: true where a player dug or placed. Null if none.</param>
-    public MeshData Mesh(ushort[] samples, int size, BlockPos origin = default, bool[]? worked = null)
+    /// <param name="collision">See <see cref="Mesh(VoxelWorld, ChunkPos, bool)"/>.</param>
+    /// <remarks>
+    /// Each mesh group (<see cref="BlockType.MeshGroup"/>) is meshed on its own, with the other
+    /// groups' blocks counted as air, so trees keep their own shape where they meet the ground.
+    /// See-through blocks (<see cref="BlockType.Cutout"/>) are drawn by <see cref="CutoutMesher"/>
+    /// instead, marked for their own material.
+    /// </remarks>
+    /// <param name="rotations">Same layout as <paramref name="samples"/>: how each block is turned. Null if none is.</param>
+    public MeshData Mesh(ushort[] samples, int size, BlockPos origin = default, bool[]? worked = null, bool collision = false, byte[]? rotations = null)
+    {
+        var cutoutTable = _content.CutoutTable;
+        var anyCutout = false;
+        if (!collision)
+            foreach (var id in samples)
+                if (cutoutTable[id])
+                {
+                    anyCutout = true;
+                    break;
+                }
+        if (anyCutout)
+        {
+            var cubes = _cutouts.Mesh(samples, size, origin, rotations);
+            var rest = new ushort[samples.Length];
+            for (var i = 0; i < samples.Length; i++)
+                rest[i] = cutoutTable[samples[i]] ? GameContent.Air : samples[i];
+            return MeshData.Concat([MeshGroups(rest, size, origin, worked, rotations), cubes]);
+        }
+        return MeshGroups(samples, size, origin, worked, rotations);
+    }
+
+    private MeshData MeshGroups(ushort[] samples, int size, BlockPos origin, bool[]? worked, byte[]? rotations)
+    {
+        var groupTable = _content.MeshGroupTable;
+        var solidTable = _content.SolidTable;
+        var groups = 0UL; // bit per group present (groups above 63 share the last bit; there are two today)
+        foreach (var id in samples)
+            if (solidTable[id])
+                groups |= 1UL << Math.Min((int)groupTable[id], 63);
+        if ((groups & (groups - 1)) == 0)
+            return MeshGroup(samples, size, origin, worked, rotations);
+
+        var parts = new List<MeshData>();
+        var only = new ushort[samples.Length];
+        for (var g = 0; g < 64; g++)
+        {
+            if ((groups & (1UL << g)) == 0)
+                continue;
+            for (var i = 0; i < samples.Length; i++)
+                only[i] = solidTable[samples[i]] && Math.Min((int)groupTable[samples[i]], 63) == g ? samples[i] : GameContent.Air;
+            var part = MeshGroup(only, size, origin, worked, rotations);
+            if (!part.IsEmpty)
+                parts.Add(part);
+        }
+        return MeshData.Concat(parts);
+    }
+
+    private MeshData MeshGroup(ushort[] samples, int size, BlockPos origin, bool[]? worked, byte[]? rotations)
     {
         var solid = _content.SolidTable;
         var smoothTable = _content.SmoothnessTable;
@@ -211,7 +307,9 @@ public sealed class SurfaceNetsMesher
         var faceUvs = new List<Vector2>();
         var faces = new List<Vector4>();
         var corners = new List<Vector4>();
+        var textures = new List<Vector2>();
         var indices = new List<int>();
+        var rotationTable = _content.RotationTable;
         Span<int> quad = stackalloc int[4];
         Span<ushort> sources = stackalloc ushort[32];
         Span<int> sourceCount = stackalloc int[4];
@@ -298,7 +396,16 @@ public sealed class SurfaceNetsMesher
                             if (sources.Slice(i * 8, sourceCount[i]).Contains((ushort)overlay))
                                 weights[i] = 1;
                 }
-                var faceInfo = new Vector4(blockId, overlay, shade, FacingCode(flat));
+                var facingCode = FacingCode(flat);
+                var faceInfo = new Vector4(blockId, overlay, shade, facingCode);
+
+                // Which texture, and how turned: by the face's own facing for natural (smoothed)
+                // faces; by the grid face for turned blocks, which are always crisp.
+                var kind = rotationTable[blockId];
+                var (slot, turns) = kind == BlockRotation.None
+                    ? (facingCode == 2 ? BlockRotations.Top : facingCode == 3 ? BlockRotations.Bottom : BlockRotations.Side, 0)
+                    : BlockRotations.FaceTexture(kind, rotations?[blockIndex] ?? 0, axis * 2 + (here ? 0 : 1));
+                var texture = new Vector2(slot, turns);
 
                 var start = positions.Count;
                 for (var i = 0; i < 4; i++)
@@ -310,6 +417,7 @@ public sealed class SurfaceNetsMesher
                     faceUvs.Add(quadUv[i]);
                     faces.Add(faceInfo);
                     corners.Add(weights);
+                    textures.Add(texture);
                 }
                 indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
                 indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
@@ -317,7 +425,7 @@ public sealed class SurfaceNetsMesher
         }
 
         return new MeshData(positions.ToArray(), normals.ToArray(), colors.ToArray(), faceUvs.ToArray(),
-            faces.ToArray(), corners.ToArray(), indices.ToArray());
+            faces.ToArray(), corners.ToArray(), textures.ToArray(), indices.ToArray());
     }
 
     /// <summary>
@@ -370,13 +478,17 @@ public sealed class SurfaceNetsMesher
     /// Copies the chunk and a one-block border from its 26 neighbors into a sample array.
     /// Returns the matching "worked" flags, or null when none of those chunks has player edits.
     /// </summary>
-    public static bool[]? Gather(VoxelWorld world, ChunkPos pos, ushort[] samples)
+    public static bool[]? Gather(VoxelWorld world, ChunkPos pos, ushort[] samples) => Gather(world, pos, samples, out _);
+
+    /// <summary>As <see cref="Gather(VoxelWorld, ChunkPos, ushort[])"/>, also giving each block's rotation (null when none is turned).</summary>
+    public static bool[]? Gather(VoxelWorld world, ChunkPos pos, ushort[] samples, out byte[]? rotations)
     {
         var size = world.ChunkSize;
         var n = size + 2;
         var chunks = new Chunk?[27];
         var bedrock = world.GetBlock(new BlockPos(0, world.Topology.Settings.MinY - 1, 0));
         var anyWorked = false;
+        var anyTurned = false;
 
         for (var dz = -1; dz <= 1; dz++)
         for (var dy = -1; dy <= 1; dy++)
@@ -386,9 +498,11 @@ public sealed class SurfaceNetsMesher
             var chunk = world.ChunkExists(neighbor) ? world.GetOrGenerate(neighbor) : null;
             chunks[(dx + 1) + (dy + 1) * 3 + (dz + 1) * 9] = chunk;
             anyWorked |= chunk is { HasWorkedCells: true };
+            anyTurned |= chunk is { Rotations: not null };
         }
 
         var worked = anyWorked ? new bool[samples.Length] : null;
+        rotations = anyTurned ? new byte[samples.Length] : null;
         var belowWorld = world.Topology.Settings.MinY;
         for (var z = -1; z <= size; z++)
         for (var y = -1; y <= size; y++)
@@ -408,6 +522,8 @@ public sealed class SurfaceNetsMesher
             samples[index] = chunk.Get(lx, ly, lz);
             if (worked is not null)
                 worked[index] = chunk.IsWorked(lx, ly, lz);
+            if (rotations is not null)
+                rotations[index] = chunk.GetRotation(lx, ly, lz);
         }
         return worked;
     }

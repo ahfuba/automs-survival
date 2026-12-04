@@ -19,6 +19,7 @@ public partial class ChunkStreamer : Node3D
     private readonly VoxelWorld _world;
     private readonly SurfaceNetsMesher _mesher;
     private readonly ShaderMaterial _material;
+    private readonly ShaderMaterial _cutoutMaterial;
     private readonly int _maxInFlight = Math.Max(1, System.Environment.ProcessorCount - 2);
 
     private readonly Dictionary<ChunkPos, ChunkView> _views = [];
@@ -35,6 +36,7 @@ public partial class ChunkStreamer : Node3D
         _world = world;
         _mesher = mesher;
         _material = BlockTextureAtlas.For(world.Content).CreateTerrainMaterial();
+        _cutoutMaterial = BlockTextureAtlas.For(world.Content).CreateTerrainMaterial(cutout: true);
         _world.BlockChanged += OnBlockChanged;
     }
 
@@ -66,6 +68,7 @@ public partial class ChunkStreamer : Node3D
 
     public override void _Process(double delta)
     {
+        FlushEdits();
         if (Target is null)
             return;
 
@@ -198,8 +201,28 @@ public partial class ChunkStreamer : Node3D
                 continue;
             _versions[target] = _versions.GetValueOrDefault(target) + 1;
             if (_views.ContainsKey(target) || _inFlight.Contains(target))
-                Apply(target, _mesher.Mesh(_world, target));
+                _dirty.Add(target);
         }
+    }
+
+    /// <summary>
+    /// Chunks edited since the last frame. They're remeshed together once per frame, not once per
+    /// block: a felled tree takes dozens of blocks out at once, and remeshing a chunk per block
+    /// froze the game for a moment.
+    /// </summary>
+    private readonly HashSet<ChunkPos> _dirty = [];
+
+    /// <summary>Remeshes the edited chunks now (in parallel), so edits show the same frame.</summary>
+    private void FlushEdits()
+    {
+        if (_dirty.Count == 0)
+            return;
+        var targets = _dirty.ToArray();
+        _dirty.Clear();
+        var meshes = new MeshData[targets.Length];
+        Parallel.For(0, targets.Length, i => meshes[i] = _mesher.Mesh(_world, targets[i]));
+        for (var i = 0; i < targets.Length; i++)
+            Apply(targets[i], meshes[i]);
     }
 
     private void Apply(ChunkPos pos, MeshData mesh)
@@ -213,30 +236,64 @@ public partial class ChunkStreamer : Node3D
             return;
 
         var origin = new Vector3(pos.X, pos.Y, pos.Z) * _world.ChunkSize;
-        var arrayMesh = ToArrayMesh(mesh, _material);
+        var arrayMesh = ToArrayMesh(mesh, _material, _cutoutMaterial);
         view.Mesh = new MeshInstance3D { Mesh = arrayMesh, Position = origin };
         AddChild(view.Mesh);
     }
 
-    /// <summary>Turns mesher output into a drawable mesh for the terrain shader.</summary>
-    public static ArrayMesh ToArrayMesh(MeshData mesh, Material material)
+    /// <summary>
+    /// Turns mesher output into a drawable mesh for the terrain shader: one surface for ordinary
+    /// faces with <paramref name="material"/>, and one for see-through faces (leaves) with
+    /// <paramref name="cutoutMaterial"/>.
+    /// </summary>
+    public static ArrayMesh ToArrayMesh(MeshData mesh, Material material, Material cutoutMaterial)
     {
-        var vertices = new Vector3[mesh.Positions.Length];
-        var normals = new Vector3[mesh.Normals.Length];
-        var uvs = new Vector2[mesh.FaceUvs.Length];
-        var faces = new float[vertices.Length * 4];
-        var corners = new float[vertices.Length * 4];
-        for (var i = 0; i < vertices.Length; i++)
+        var arrayMesh = new ArrayMesh();
+        AddSurface(arrayMesh, mesh, cutout: false, material);
+        AddSurface(arrayMesh, mesh, cutout: true, cutoutMaterial);
+        return arrayMesh;
+    }
+
+    /// <summary>Adds the triangles of one kind (see-through or not) as a surface, if there are any.</summary>
+    private static void AddSurface(ArrayMesh arrayMesh, MeshData mesh, bool cutout, Material material)
+    {
+        var remap = new Dictionary<int, int>();
+        var indices = new List<int>();
+        for (var t = 0; t < mesh.Indices.Length; t += 3)
         {
-            var v = mesh.Positions[i];
-            var n = mesh.Normals[i];
+            if (CutoutMesher.IsCutout(mesh.Faces[mesh.Indices[t]].W) != cutout)
+                continue;
+            for (var k = 0; k < 3; k++)
+            {
+                var source = mesh.Indices[t + k];
+                if (!remap.TryGetValue(source, out var index))
+                    remap[source] = index = remap.Count;
+                indices.Add(index);
+            }
+        }
+        if (indices.Count == 0)
+            return;
+
+        var count = remap.Count;
+        var vertices = new Vector3[count];
+        var normals = new Vector3[count];
+        var uvs = new Vector2[count];
+        var faces = new float[count * 4];
+        var corners = new float[count * 4];
+        var textures = new float[count * 2];
+        foreach (var (source, i) in remap)
+        {
+            var v = mesh.Positions[source];
+            var n = mesh.Normals[source];
             vertices[i] = new Vector3(v.X, v.Y, v.Z);
             normals[i] = new Vector3(n.X, n.Y, n.Z);
-            uvs[i] = new Vector2(mesh.FaceUvs[i].X, mesh.FaceUvs[i].Y);
-            var f = mesh.Faces[i];
-            var c = mesh.Corners[i];
+            uvs[i] = new Vector2(mesh.FaceUvs[source].X, mesh.FaceUvs[source].Y);
+            var f = mesh.Faces[source];
+            var c = mesh.Corners[source];
             faces[i * 4] = f.X; faces[i * 4 + 1] = f.Y; faces[i * 4 + 2] = f.Z; faces[i * 4 + 3] = f.W;
             corners[i * 4] = c.X; corners[i * 4 + 1] = c.Y; corners[i * 4 + 2] = c.Z; corners[i * 4 + 3] = c.W;
+            textures[i * 2] = mesh.Textures[source].X;
+            textures[i * 2 + 1] = mesh.Textures[source].Y;
         }
 
         var arrays = new Godot.Collections.Array();
@@ -246,18 +303,17 @@ public partial class ChunkStreamer : Node3D
         arrays[(int)Mesh.ArrayType.TexUV] = uvs;
         arrays[(int)Mesh.ArrayType.Custom0] = faces;
         arrays[(int)Mesh.ArrayType.Custom1] = corners;
-        arrays[(int)Mesh.ArrayType.Index] = mesh.Indices;
-
-        var arrayMesh = new ArrayMesh();
+        arrays[(int)Mesh.ArrayType.Custom2] = textures;
+        arrays[(int)Mesh.ArrayType.Index] = indices.ToArray();
         arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays, flags: CustomFormats);
-        arrayMesh.SurfaceSetMaterial(0, material);
-        return arrayMesh;
+        arrayMesh.SurfaceSetMaterial(arrayMesh.GetSurfaceCount() - 1, material);
     }
 
     /// <summary>Both custom vertex channels hold four full floats (block IDs need the precision).</summary>
     private static readonly Mesh.ArrayFormat CustomFormats =
         (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift) |
-        (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom1Shift);
+        (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgbaFloat << (int)Mesh.ArrayFormat.FormatCustom1Shift) |
+        (Mesh.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgFloat << (int)Mesh.ArrayFormat.FormatCustom2Shift);
 
     private sealed class ChunkView
     {

@@ -67,6 +67,7 @@ public partial class TerrainCollision : Node3D
 
     public override void _Process(double delta)
     {
+        FlushEdits();
         var centers = _targets()
             .Select(p => _world.Topology.ChunkOf(_world.Topology.BlockAt(p.X, p.Y, p.Z)))
             .Distinct()
@@ -156,7 +157,7 @@ public partial class TerrainCollision : Node3D
             {
                 try
                 {
-                    _results.Enqueue(new Result(pos, version, _mesher.Mesh(_world, pos), null));
+                    _results.Enqueue(new Result(pos, version, _mesher.Mesh(_world, pos, collision: true), null));
                 }
                 catch (Exception e)
                 {
@@ -202,14 +203,41 @@ public partial class TerrainCollision : Node3D
                 continue;
             _versions[target] = _versions.GetValueOrDefault(target) + 1;
             if (_bodies.ContainsKey(target) || _inFlight.Contains(target))
-                Apply(target, _mesher.Mesh(_world, target));
+                _dirty.Add(target);
         }
+    }
+
+    /// <summary>
+    /// Chunks edited since the last frame. They're remeshed together once per frame, not once per
+    /// block: a felled tree takes dozens of blocks out at once, and remeshing a chunk per block
+    /// froze the game for a moment.
+    /// </summary>
+    private readonly HashSet<ChunkPos> _dirty = [];
+
+    /// <summary>
+    /// Remeshes the edited chunks now (in parallel). Runs every frame, and also right before
+    /// blocks come out of the world as a body: the body must not start inside the colliders of
+    /// the very blocks it was made from.
+    /// </summary>
+    public void FlushEdits()
+    {
+        if (_dirty.Count == 0)
+            return;
+        var targets = _dirty.ToArray();
+        _dirty.Clear();
+        var meshes = new MeshData[targets.Length];
+        Parallel.For(0, targets.Length, i => meshes[i] = _mesher.Mesh(_world, targets[i], collision: true));
+        for (var i = 0; i < targets.Length; i++)
+            Apply(targets[i], meshes[i]);
     }
 
     private void Apply(ChunkPos pos, MeshData mesh)
     {
-        if (_bodies.Remove(pos, out var old))
-            old?.QueueFree();
+        if (_bodies.Remove(pos, out var old) && old is not null)
+        {
+            RemoveChild(old); // out of the physics world now, not at the end of the frame
+            old.QueueFree();
+        }
         if (mesh.IsEmpty)
         {
             _bodies[pos] = null; // nothing solid here, but it is known

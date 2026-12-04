@@ -1,6 +1,7 @@
 using Automs.Core.Crafting;
 using Automs.Core.Ids;
 using Automs.Core.Items;
+using Automs.Core.Physics;
 using Automs.Core.Registries;
 using Automs.Core.Tags;
 
@@ -17,6 +18,9 @@ public sealed class GameContent
 
     private bool[] _solid = [];
     private float[] _smoothness = [];
+    private byte[] _meshGroup = [];
+    private bool[] _cutout = [];
+    private BlockRotation[] _rotation = [];
     private float[] _jaggedness = [];
     private int[] _blendPriority = [];
     private float[] _blendReach = [];
@@ -32,6 +36,7 @@ public sealed class GameContent
         Items = new Registry<ItemType>(ResourceId.Base("item"));
         ItemTags = new TagSet<ItemType>(Items);
         Recipes = new Registry<Recipe>(ResourceId.Base("recipe"));
+        Materials = new Registry<PhysicsMaterial>(ResourceId.Base("material"));
     }
 
     public Registry<BlockType> Blocks { get; }
@@ -39,6 +44,15 @@ public sealed class GameContent
     public Registry<ItemType> Items { get; }
     public TagSet<ItemType> ItemTags { get; }
     public Registry<Recipe> Recipes { get; }
+    /// <summary>Physical materials (see <see cref="PhysicsMaterials"/>); blocks point at these.</summary>
+    public Registry<PhysicsMaterial> Materials { get; }
+
+    /// <summary>
+    /// Tree shapes built and saved by players, which the world grows instead of the built-in ones.
+    /// Set before creating a world: generation reads them once, and every player in a game needs
+    /// the same ones (clients grow untouched trees themselves).
+    /// </summary>
+    public IReadOnlyList<World.Generation.TreeDesign> TreeDesigns { get; set; } = [];
 
     /// <summary>Air is always runtime ID 0, so a zero-filled chunk is empty.</summary>
     public const ushort Air = 0;
@@ -46,6 +60,7 @@ public sealed class GameContent
     public static GameContent CreateBase()
     {
         var content = new GameContent();
+        PhysicsMaterials.Register(content);
         BaseBlocks.Register(content);
         BaseItems.Register(content);
         BaseRecipes.Register(content);
@@ -58,6 +73,7 @@ public sealed class GameContent
         Blocks.Freeze();
         Items.Freeze();
         Recipes.Freeze();
+        Materials.Freeze();
         var errors = BlockTags.Bind().Concat(ItemTags.Bind()).ToList();
         if (Blocks.Count > ushort.MaxValue)
             errors.Add("Too many block types.");
@@ -68,6 +84,9 @@ public sealed class GameContent
         _items = Items.Select(e => e.Value).ToArray();
         _solid = _blocks.Select(b => b.IsSolid).ToArray();
         _smoothness = _blocks.Select(b => Math.Clamp(b.Smoothness, 0f, 1f)).ToArray();
+        _meshGroup = _blocks.Select(b => (byte)Math.Clamp(b.MeshGroup, 0, 255)).ToArray();
+        _cutout = _blocks.Select(b => b.IsSolid && b.Cutout).ToArray();
+        _rotation = _blocks.Select(b => b.Rotation).ToArray();
         _jaggedness = _blocks.Select(b => Math.Clamp(b.Jaggedness, 0f, 1f)).ToArray();
         _blendPriority = _blocks.Select(b => b.IsSolid ? Math.Max(0, b.BlendPriority) : 0).ToArray();
         _blendReach = _blocks.Select(b => Math.Clamp(b.BlendReach, 0f, 1f)).ToArray();
@@ -134,6 +153,9 @@ public sealed class GameContent
     public ReadOnlySpan<bool> SolidTable => _solid;
 
     public ReadOnlySpan<float> SmoothnessTable => _smoothness;
+    public ReadOnlySpan<byte> MeshGroupTable => _meshGroup;
+    public ReadOnlySpan<bool> CutoutTable => _cutout;
+    public ReadOnlySpan<BlockRotation> RotationTable => _rotation;
     public ReadOnlySpan<float> JaggednessTable => _jaggedness;
     public ReadOnlySpan<int> BlendPriorityTable => _blendPriority;
     public ReadOnlySpan<float> BlendReachTable => _blendReach;

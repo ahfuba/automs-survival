@@ -16,6 +16,7 @@ public partial class Hud : CanvasLayer
     private readonly NetSession _net;
     private readonly GameContent _content;
     private Label _status = null!;
+    private ColorRect _suffocation = null!;
     private HotbarView _hotbar = null!;
 
     public Hud(PlayerController player, NetSession net, GameContent content)
@@ -57,12 +58,52 @@ public partial class Hud : CanvasLayer
         _status.AddThemeFontSizeOverride("font_size", 20);
         AddChild(_status);
 
+        _suffocation = new ColorRect { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _suffocation.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        AddChild(_suffocation);
+
+        _notice = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+        };
+        _notice.SetAnchorsPreset(Control.LayoutPreset.TopWide);
+        _notice.Position += new Vector2(0, 24);
+        _notice.AddThemeFontSizeOverride("font_size", 18);
+        _notice.AddThemeColorOverride("font_outline_color", Colors.Black);
+        _notice.AddThemeConstantOverride("outline_size", 6);
+        AddChild(_notice);
+        _player.Notice += text =>
+        {
+            _notice.Text = text;
+            _noticeLeft = NoticeSeconds;
+        };
+
         var screen = new InventoryScreen(_player, _net, _content) { Name = "Inventory" };
         AddChild(screen);
         _player.OpenWorkbench += pos => screen.Open(pos);
     }
 
-    public override void _Process(double delta) => _status.Visible = !_player.TerrainReady;
+    private const double NoticeSeconds = 5;
+    private Label _notice = null!;
+    private double _noticeLeft;
+
+    public override void _Process(double delta)
+    {
+        _noticeLeft -= delta;
+        _notice.Visible = _noticeLeft > 0;
+        _notice.Modulate = new Color(1, 1, 1, (float)Math.Clamp(_noticeLeft, 0, 1)); // fades out over the last second
+        _status.Visible = !_player.TerrainReady;
+        // Suffocating inside a block body: the view darkens, pulsing like held breath.
+        var s = _player.Suffocation;
+        _suffocation.Visible = s > 0;
+        if (s > 0)
+        {
+            var pulse = 0.08f * Mathf.Sin((float)Time.GetTicksMsec() / 180f);
+            _suffocation.Color = new Color(0.05f, 0f, 0f, Mathf.Clamp(s * 0.85f + pulse * s, 0f, 0.92f));
+        }
+    }
 
     /// <summary>The nine hotbar slots along the bottom, and the name of the item just selected.</summary>
     private sealed partial class HotbarView(PlayerController player, NetSession net, GameContent content) : Control

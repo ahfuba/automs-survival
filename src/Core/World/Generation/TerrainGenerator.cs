@@ -72,7 +72,7 @@ public sealed class TerrainGenerator
             return GameContent.Air;
         var height = SurfaceHeight(x, z);
         if (y > height)
-            return y <= height + TreeGenerator.MaxHeight ? Trees.BlockAt(x, y, z) : GameContent.Air;
+            return y <= height + Trees.MaxHeight ? Trees.BlockAt(x, y, z) : GameContent.Air;
         return ColumnBlock(x, y, z, height, SurfaceDepth(x, z), DeepslateTop(x, z));
     }
 
@@ -81,7 +81,7 @@ public sealed class TerrainGenerator
         var size = _settings.ChunkSize;
         var chunk = new Chunk(pos, size);
         int minY = pos.Y * size, maxY = minY + size - 1;
-        if (minY > MaxTerrainHeight + TreeGenerator.MaxHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
+        if (minY > MaxTerrainHeight + Trees.MaxHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
             return chunk; // all air, nothing to compute
 
         int baseX = pos.X * size, baseZ = pos.Z * size;
@@ -94,7 +94,7 @@ public sealed class TerrainGenerator
             heights[x + z * size] = h;
             highest = Math.Max(highest, h);
         }
-        if (minY > highest + TreeGenerator.MaxHeight)
+        if (minY > highest + Trees.MaxHeight)
             return chunk;
 
         if (minY <= highest)
@@ -126,14 +126,19 @@ public sealed class TerrainGenerator
     private void PlaceTrees(Chunk chunk, int baseX, int baseZ, int minY, int maxY)
     {
         var size = _settings.ChunkSize;
-        Trees.ForEachBlock(baseX, minY, baseZ, baseX + size - 1, maxY, baseZ + size - 1, (x, y, z, id) =>
+        Trees.ForEachBlock(baseX, minY, baseZ, baseX + size - 1, maxY, baseZ + size - 1, (x, y, z, id, rotation) =>
         {
             var cells = chunk.AllocateForGeneration();
             var index = chunk.Index(x - baseX, y - minY, z - baseZ);
             var existing = cells[index];
             if (existing != GameContent.Air && !IsTreeBlock(existing))
                 return; // never carve into terrain
-            cells[index] = Trees.Combine(existing, id);
+            var result = Trees.Combine(existing, id);
+            if (result == existing && existing != GameContent.Air)
+                return;
+            cells[index] = result;
+            if (rotation != 0 || chunk.Rotations is not null)
+                chunk.AllocateRotationsForGeneration()[index] = rotation;
         });
     }
 
