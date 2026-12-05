@@ -18,6 +18,15 @@ public partial class PlayerAvatar : Node3D
     private const float MaxHeadTurn = 50f * Mathf.Pi / 180f;
     private const float BodyTurnRate = 8f;
     private const float FollowRate = 15f;
+
+    /// <summary>How long the model takes to settle after the feet hop up or down a step, in seconds (as the view does).</summary>
+    private const float StepSmoothTime = 0.09f;
+
+    /// <summary>A height change bigger than this is a teleport, not a step: the model jumps straight there.</summary>
+    private const float SnapHeight = 2f;
+
+    /// <summary>The farthest the model may trail its feet up or down, in metres.</summary>
+    private const float MaxLag = 0.8f;
     private const float SneakLean = 0.45f;   // radians the body leans forward
     private const float SneakDrop = 0.12f;   // meters the whole model sinks
 
@@ -38,6 +47,7 @@ public partial class PlayerAvatar : Node3D
     private bool _smooth = true;
     private bool _sneaking;
     private float _crouch; // 0 standing … 1 sneaking, eased
+    private float _verticalSpeed; // of the eased height
 
     public PlayerAvatar(string displayName, Color color)
     {
@@ -136,8 +146,15 @@ public partial class PlayerAvatar : Node3D
         var dt = (float)delta;
         var t = _smooth ? 1f - Mathf.Exp(-FollowRate * dt) : 1f;
 
+        // Across the ground it follows the updates; up and down it glides, so walking up steps
+        // doesn't make it bob a cell at a time.
         var previous = Position;
-        Position = previous.Lerp(_targetPosition, t);
+        // Never trails by more than a step or so (a long fall would otherwise leave it far behind).
+        var y = Mathf.Abs(_targetPosition.Y - previous.Y) > SnapHeight
+            ? _targetPosition.Y
+            : Smoothing.Damp(previous.Y, _targetPosition.Y, ref _verticalSpeed, StepSmoothTime, dt);
+        y = Mathf.Clamp(y, _targetPosition.Y - MaxLag, _targetPosition.Y + MaxLag);
+        Position = new Vector3(Mathf.Lerp(previous.X, _targetPosition.X, t), y, Mathf.Lerp(previous.Z, _targetPosition.Z, t));
         _headYaw = Mathf.LerpAngle(_headYaw, _targetYaw, t);
         _headPitch = Mathf.Lerp(_headPitch, _targetPitch, t);
 

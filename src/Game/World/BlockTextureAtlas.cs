@@ -26,7 +26,6 @@ public sealed class BlockTextureAtlas
         _faces = new int[count, 4];
         _faceTextures = new ImageTexture?[count, 4];
         var info = Image.CreateEmpty(count, 3, false, Image.Format.Rgba8);
-        var reach = content.BlendReachTable;
 
         foreach (var entry in content.Blocks)
         {
@@ -45,7 +44,7 @@ public sealed class BlockTextureAtlas
             info.SetPixel(id, 2, new Color((_faces[id, 3] + 1) / 255f, 0, 0, 1));
 
             info.SetPixel(id, 0, new Color(
-                (_faces[id, 0] + 1) / 255f, (_faces[id, 1] + 1) / 255f, (_faces[id, 2] + 1) / 255f, reach[id]));
+                (_faces[id, 0] + 1) / 255f, (_faces[id, 1] + 1) / 255f, (_faces[id, 2] + 1) / 255f, 1));
             // Orientation: 0 fixed, 1 any way on every face, 2 any way on top and bottom but sides only mirrored.
             var orientation = !block.RandomTextureOrientation ? 0 : _faces[id, 1] == _faces[id, 0] ? 1 : 2;
             var (r, g, b) = block.Color;

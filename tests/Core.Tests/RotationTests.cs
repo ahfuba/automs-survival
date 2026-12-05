@@ -95,7 +95,7 @@ public sealed class RotationTests
     }
 
     [Fact]
-    public void Rotations_are_saved_and_old_saves_still_load()
+    public void Rotations_are_saved_and_old_chunk_formats_refused()
     {
         var log = Content.BlockId(BaseBlocks.OakLogId);
         var chunk = new Chunk(new ChunkPos(0, 0, 0), 16);
@@ -105,16 +105,10 @@ public sealed class RotationTests
         Assert.Equal(1, decoded.GetRotation(1, 2, 3));
         Assert.Equal(0, decoded.GetRotation(4, 5, 6));
 
-        // A chunk with nothing turned is written the way version 1 wrote it, so a version 1 file reads the same.
-        var plain = new Chunk(new ChunkPos(0, 0, 0), 16);
-        plain.Set(4, 5, 6, log);
-        var data = ChunkCodec.Encode(plain, Content);
-        Assert.Null(plain.Rotations is { } r && Array.Exists(r, b => b != 0) ? r : null);
-        data[0] = 1;
-        var old = ChunkCodec.Decode(data, plain.Pos, 16, Content, out var missing);
-        Assert.Equal(0, missing);
-        Assert.Equal(plain.Cells, old.Cells);
-        Assert.Equal(0, old.GetRotation(4, 5, 6));
+        // Chunks of 1 m blocks (formats before 4) can't be read.
+        var data = ChunkCodec.Encode(chunk, Content);
+        data[0] = 3;
+        Assert.Throws<InvalidDataException>(() => ChunkCodec.Decode(data, chunk.Pos, 16, Content, out _));
     }
 
     [Fact]
@@ -139,13 +133,11 @@ public sealed class RotationTests
         var n = size + 2;
         int Index(int x, int y, int z) => (x + 1) + (y + 1) * n + (z + 1) * n * n;
         var samples = new ushort[n * n * n];
-        var worked = new bool[n * n * n];
         var rotations = new byte[n * n * n];
         samples[Index(5, 5, 5)] = Content.BlockId(BaseBlocks.OakLogId);
-        worked[Index(5, 5, 5)] = true;
         rotations[Index(5, 5, 5)] = 1; // east–west
 
-        var mesh = new SurfaceNetsMesher(Content).Mesh(samples, size, worked: worked, rotations: rotations);
+        var mesh = new VoxelMesher(Content).Mesh(samples, size, rotations: rotations);
         Assert.NotEmpty(mesh.Indices);
         for (var i = 0; i < mesh.Positions.Length; i++)
         {

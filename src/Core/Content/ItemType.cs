@@ -14,6 +14,27 @@ public sealed class ItemType
     /// <summary>The terrain block this item places, if any. Block items are drawn as small cubes.</summary>
     public ResourceId? PlacesBlock { get; init; }
 
+    /// <summary>
+    /// A material counted in cells (quarter-metre cubes), shown as whole 1 m blocks (64 cells) plus a bar for the rest.
+    /// Block items are: breaking gives the cells taken out, placing uses the cells filled.
+    /// </summary>
+    public bool Measured { get; init; }
+
+    /// <summary>How much "one" of it is, in its count: a cubic metre (64 cells) of a material, else one item.</summary>
+    public int Unit => Measured ? World.Grid.CellsPerBlock : 1;
+
+    /// <summary>What it does as a tool, if it is one. Held, it changes the size and speed of breaking.</summary>
+    public ToolInfo? Tool { get; init; }
+
     /// <summary>Placeholder color (same space as <see cref="BlockType.Color"/>) until item textures exist.</summary>
     public (float R, float G, float B) Color { get; init; } = (1f, 0f, 1f);
 }
+
+/// <summary>
+/// A tool. Every tool breaks the same size as the hand (1 m) unless it is a fine tool; better
+/// tiers of a kind break faster.
+/// </summary>
+/// <param name="Cells">How many cells across it breaks and places: 4 (1 m) or 1 (one quarter-metre cell).</param>
+/// <param name="Mineable">The blocks it is for (<c>#base:mineable/pickaxe</c>); null for all.</param>
+/// <param name="Speed">How many times faster than the hand it breaks those blocks.</param>
+public sealed record ToolInfo(int Cells, Tags.TagKey? Mineable, float Speed);

@@ -8,22 +8,23 @@ namespace Automs.Core.World;
 /// </summary>
 public sealed record WorldSettings
 {
-    /// <summary>Edge length of a cubic chunk, in blocks. Must be a power of two.</summary>
-    public int ChunkSize { get; init; } = 16;
+    /// <summary>Edge length of a cubic chunk, in cells (8 m). Must be a power of two.</summary>
+    public int ChunkSize { get; init; } = 32;
 
-    /// <summary>Lowest block layer (bedrock floor), inclusive.</summary>
-    public int MinY { get; init; } = -256;
+    /// <summary>Lowest cell layer (bedrock floor), inclusive: −256 m.</summary>
+    public int MinY { get; init; } = -256 * Grid.CellsPerMeter;
 
-    /// <summary>Top of the world (end of the thin-air layer), exclusive.</summary>
-    public int MaxY { get; init; } = 640;
+    /// <summary>Top of the world (end of the thin-air layer), exclusive: 640 m.</summary>
+    public int MaxY { get; init; } = 640 * Grid.CellsPerMeter;
 
+    /// <summary>Sea level, in cells.</summary>
     public int SeaLevel { get; init; } = 0;
 
-    /// <summary>World size east–west, in chunks. 1024 chunks × 16 = 16 km.</summary>
-    public int WidthChunks { get; init; } = 1024;
+    /// <summary>World size east–west, in chunks. 2048 chunks × 8 m = 16 km.</summary>
+    public int WidthChunks { get; init; } = 2048;
 
     /// <summary>World size north–south, in chunks. North and south are hard edges (future polar caps).</summary>
-    public int DepthChunks { get; init; } = 1024;
+    public int DepthChunks { get; init; } = 2048;
 
     /// <summary>When on, walking off the east edge brings you back in the west. Off for now.</summary>
     public bool WrapEastWest { get; init; }

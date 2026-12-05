@@ -1,23 +1,30 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
+using Automs.Core.Physics;
 using Automs.Game.World;
 using Godot;
 
 namespace Automs.Game.Items;
 
 /// <summary>
-/// An item lying in the world, simulated on the server: a small rigid body that tumbles, rolls
-/// and settles. Items collide with terrain, each other and block bodies, but not with players.
+/// An item lying in the world, simulated on the server: it flies, tumbles, bounces and settles
+/// flat. No physics engine: it moves on the cell grid (<see cref="GridCollision"/>) and only asks
+/// the engine whether a block body is under it, so hundreds of items cost next to nothing.
 /// </summary>
-public partial class ItemEntity : RigidBody3D
+public partial class ItemEntity : Node3D
 {
-    public const uint TerrainLayer = PhysicsLayers.Terrain;
-    public const uint ItemLayer = PhysicsLayers.Items;
-
-    private static readonly PhysicsMaterial Surface = new() { Friction = 0.9f, Bounce = 0.12f };
+    private const float Gravity = 22f;
+    private const float Bounce = 0.25f;     // of the speed it hit the ground with
+    private const float WallBounce = 0.3f;
+    private const float GroundFriction = 9f;  // per second, on the ground
+    private const float AirDrag = 0.05f;
+    private const float SpinDrag = 0.8f;      // per second, in the air
+    private const float SettleRate = 10f;     // how fast it turns flat on the ground, per second
+    private const float RestSpeed = 0.06f;
 
     private readonly GameContent _content;
     private readonly bool _draw;
+    private float _restFor;
 
     public ItemEntity(GameContent content, int netId, ItemStack stack, bool draw)
     {
@@ -33,6 +40,15 @@ public partial class ItemEntity : RigidBody3D
     public ItemStack Stack { get; private set; }
     public Node3D? Model { get; private set; }
 
+    public Vector3 LinearVelocity { get; set; }
+    public Vector3 AngularVelocity { get; set; }
+
+    /// <summary>At rest: not simulated until something nearby changes (see <see cref="Wake"/>).</summary>
+    public bool Sleeping { get; set; }
+
+    /// <summary>Held still (no ground loaded under it yet).</summary>
+    public bool Freeze { get; set; }
+
     /// <summary>Seconds since it appeared.</summary>
     public double Age { get; set; }
 
@@ -44,16 +60,14 @@ public partial class ItemEntity : RigidBody3D
 
     public bool Resting => Sleeping || Freeze;
 
+    public void Wake()
+    {
+        Sleeping = false;
+        _restFor = 0;
+    }
+
     public override void _Ready()
     {
-        Mass = 0.25f;
-        PhysicsMaterialOverride = Surface;
-        ContinuousCd = true;
-        LinearDamp = 0.05f;
-        AngularDamp = 0.8f;
-        CollisionLayer = ItemLayer;
-        CollisionMask = PhysicsLayers.ItemMask;
-        AddChild(new CollisionShape3D { Shape = new BoxShape3D { Size = ItemModel.Size(_content, Stack.Item) } });
         if (_draw)
         {
             Model = ItemModel.Build(_content, Stack);
@@ -63,9 +77,118 @@ public partial class ItemEntity : RigidBody3D
 
     public void SetStack(ItemStack stack)
     {
-        var redraw = ItemModel.Pieces(stack.Count) != ItemModel.Pieces(Stack.Count);
+        var redraw = ItemModel.Shape(_content, stack) != ItemModel.Shape(_content, Stack);
         Stack = stack;
         if (redraw && Model is not null)
             ItemModel.Fill(Model, _content, stack);
+    }
+
+    /// <summary>Whether it is a flat item (lies on its face) rather than a little cube.</summary>
+    private bool Flat => !ItemModel.IsBlock(_content, Stack.Item);
+
+    /// <summary>Half its collision box, lying flat.</summary>
+    private Vector3 Half
+    {
+        get
+        {
+            var size = ItemModel.Size(_content, Stack.Item);
+            return Flat ? new Vector3(size.X, size.Z, size.Y) / 2 : size / 2;
+        }
+    }
+
+    private static System.Numerics.Vector3 N(Vector3 v) => new(v.X, v.Y, v.Z);
+    private static Vector3 G(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+
+    /// <summary>One physics tick (called by <see cref="ItemSync"/> on the server).</summary>
+    public void Step(GridCollision grid, PhysicsDirectSpaceState3D space, float dt)
+    {
+        if (Resting)
+            return;
+        var half = Half;
+        var v = LinearVelocity;
+        v.Y -= Gravity * dt;
+        v *= 1 - AirDrag * dt;
+
+        var box = Box.Around(N(Position), N(half));
+        var move = grid.Move(box, N(v * dt));
+        var moved = G(move.Moved);
+        var grounded = move.Landed;
+        if (move.Landed)
+            v.Y = -v.Y * Bounce < 1f ? 0 : -v.Y * Bounce;
+        else if (move.HitY)
+            v.Y = 0;
+        if (move.HitX)
+            v.X = -v.X * WallBounce;
+        if (move.HitZ)
+            v.Z = -v.Z * WallBounce;
+
+        // Block bodies: rest on top of one; pop out of one that fell onto it.
+        var bodyQuery = PhysicsRayQueryParameters3D.Create(Position + moved + Vector3.Up * half.Y, Position + moved + Vector3.Down * (half.Y + 0.02f), PhysicsLayers.Bodies);
+        bodyQuery.HitFromInside = true;
+        var hit = space.IntersectRay(bodyQuery);
+        if (hit.Count > 0)
+        {
+            var at = (Vector3)hit["position"];
+            var top = at.Y + half.Y;
+            if ((Vector3)hit["normal"] == Vector3.Zero)
+                v.Y = Math.Max(v.Y, 3f); // inside a body: climb out
+            else if (Position.Y + moved.Y < top)
+            {
+                moved.Y = top - Position.Y;
+                if (v.Y < 0)
+                    v.Y = 0;
+                grounded = true;
+            }
+        }
+        Position += moved;
+
+        var rotation = Quaternion;
+        if (grounded)
+        {
+            var slow = Mathf.Min(1, GroundFriction * dt);
+            v.X -= v.X * slow;
+            v.Z -= v.Z * slow;
+            AngularVelocity = AngularVelocity.Lerp(Vector3.Zero, slow);
+            rotation = rotation.Slerp(FlatTo(rotation), Mathf.Min(1, SettleRate * dt));
+        }
+        else
+            AngularVelocity *= 1 - SpinDrag * dt;
+        var spin = AngularVelocity.Length();
+        if (spin > 1e-4f)
+            rotation = new Quaternion(AngularVelocity / spin, spin * dt) * rotation;
+        Quaternion = rotation.Normalized();
+        LinearVelocity = v;
+
+        // Asleep once it has lain still for a moment.
+        _restFor = grounded && v.LengthSquared() < RestSpeed * RestSpeed ? _restFor + dt : 0;
+        if (_restFor > 0.4f)
+        {
+            Quaternion = FlatTo(Quaternion);
+            LinearVelocity = AngularVelocity = Vector3.Zero;
+            Sleeping = true;
+        }
+    }
+
+    /// <summary>
+    /// The nearest way of lying flat: the item turned the least so that one of its axes points
+    /// straight up (its thin axis, for a flat item).
+    /// </summary>
+    private Quaternion FlatTo(Quaternion rotation)
+    {
+        var basis = new Basis(rotation);
+        var best = basis.Z;
+        if (!Flat)
+        {
+            foreach (var axis in new[] { basis.X, basis.Y })
+                if (Mathf.Abs(axis.Y) > Mathf.Abs(best.Y))
+                    best = axis;
+        }
+        var up = best.Y >= 0 ? Vector3.Up : Vector3.Down;
+        var from = best.Normalized();
+        var cross = from.Cross(up);
+        if (cross.LengthSquared() < 1e-8f)
+            return rotation;
+        var turn = new Quaternion(cross.Normalized(), from.AngleTo(up));
+        return (turn * rotation).Normalized();
     }
 }

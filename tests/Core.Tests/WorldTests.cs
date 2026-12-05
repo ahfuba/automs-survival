@@ -29,10 +29,10 @@ public class GenerationTests
         var generator = new TerrainGenerator(settings, Content);
         var pos = new ChunkPos(-1, 0, 2);
         var chunk = generator.Generate(pos);
-        for (var z = 0; z < 16; z += 5)
-        for (var y = 0; y < 16; y += 3)
-        for (var x = 0; x < 16; x += 5)
-            Assert.Equal(generator.BlockAt(-16 + x, y, 32 + z), chunk.Get(x, y, z));
+        for (var z = 0; z < 32; z += 5)
+        for (var y = 0; y < 32; y += 3)
+        for (var x = 0; x < 32; x += 5)
+            Assert.Equal(generator.BlockAt(-32 + x, y, 64 + z), chunk.Get(x, y, z));
     }
 
     [Fact]
@@ -42,16 +42,77 @@ public class GenerationTests
         var height = generator.SurfaceHeight(10, 10);
         Assert.Equal(GameContent.Air, generator.BlockAt(10, height + 1, 10));
         Assert.True(Content.IsSolid(generator.BlockAt(10, height, 10)));
-        Assert.Equal(Content.BlockId(BaseBlocks.StoneId), generator.BlockAt(10, -60, 10));
-        Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), generator.BlockAt(10, -220, 10));
-        Assert.Equal(Content.BlockId(BaseBlocks.BedrockId), generator.BlockAt(10, -256, 10));
+        Assert.Equal(Content.BlockId(BaseBlocks.StoneId), generator.BlockAt(10, Grid.Cells(-60), 10));
+        Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), generator.BlockAt(10, Grid.Cells(-220), 10));
+        Assert.Equal(Content.BlockId(BaseBlocks.BedrockId), generator.BlockAt(10, Grid.Cells(-256), 10));
+    }
+
+    [Fact]
+    public void Ground_has_a_grass_cell_over_metres_of_dirt()
+    {
+        var generator = new TerrainGenerator(new WorldSettings { Seed = 1 }, Content);
+        // Find a grassy spot (not beach or bare rock).
+        for (var x = 0; x < 4000; x += 37)
+        {
+            var height = generator.SurfaceHeight(x, 0);
+            if (generator.BlockAt(x, height, 0) != Content.BlockId(BaseBlocks.GrassId))
+                continue;
+            Assert.Equal(Content.BlockId(BaseBlocks.DirtId), generator.BlockAt(x, height - 1, 0));
+            Assert.Equal(Content.BlockId(BaseBlocks.DirtId), generator.BlockAt(x, height - Grid.Cells(3), 0));
+            return;
+        }
+        Assert.Fail("No grass found.");
+    }
+
+    [Fact]
+    public void Terrain_steps_in_quarter_metres()
+    {
+        // Neighbouring cells' heights differ by a few cells at most on ordinary slopes, not whole metres everywhere.
+        var generator = new TerrainGenerator(new WorldSettings { Seed = 3 }, Content);
+        var offGrid = 0;
+        for (var x = 0; x < 400; x++)
+            if (generator.SurfaceHeight(x, 7) % Grid.CellsPerMeter != 0)
+                offGrid++;
+        Assert.InRange(offGrid, 150, 400);
     }
 
     [Fact]
     public void High_chunks_are_empty_without_storage()
     {
-        var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, 20, 0)); // Y 320+
+        var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, 79, 0)); // 632 m up
         Assert.True(chunk.IsAllAir);
+        Assert.Null(chunk.Cells);
+    }
+
+    [Fact]
+    public void Deep_chunks_are_one_block_without_storage()
+    {
+        var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, -25, 0)); // 200 m down
+        Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), chunk.Uniform);
+        Assert.Null(chunk.Cells);
+        Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), chunk.Get(5, 6, 7));
+    }
+
+    [Fact]
+    public void A_uniform_chunk_unpacks_when_edited()
+    {
+        var chunk = Chunk.Filled(new ChunkPos(0, 0, 0), 32, 7);
+        chunk.Set(1, 2, 3, GameContent.Air);
+        Assert.NotNull(chunk.Cells);
+        Assert.Equal(GameContent.Air, chunk.Get(1, 2, 3));
+        Assert.Equal((ushort)7, chunk.Get(0, 0, 0));
+        Assert.True(chunk.IsWorked(1, 2, 3));
+    }
+
+    [Fact]
+    public void Box_edits_raise_one_region_event()
+    {
+        var world = NewWorld(5);
+        var events = new List<(BlockPos, BlockPos)>();
+        world.RegionChanged += (min, max) => events.Add((min, max));
+        var changed = world.SetCells(VoxelWorld.Box(new BlockPos(0, -400, 0), new BlockPos(3, -397, 3)), GameContent.Air);
+        Assert.Equal(64, changed.Count);
+        Assert.Equal([(new BlockPos(0, -400, 0), new BlockPos(3, -397, 3))], events);
     }
 
     [Fact]
@@ -60,7 +121,7 @@ public class GenerationTests
         var world = NewWorld(5);
         var pos = new BlockPos(1, -100, 1);
         BlockPos? changed = null;
-        world.BlockChanged += (p, _, _) => changed = p;
+        world.RegionChanged += (min, max) => changed = min == max ? min : null;
 
         Assert.True(world.SetBlock(pos, GameContent.Air));
         Assert.Equal(pos, changed);
@@ -87,115 +148,9 @@ public class MeshingTests
     }
 
     [Fact]
-    public void Worked_cells_are_drawn_nearly_as_cubes_even_in_smooth_materials()
-    {
-        var size = 4;
-        var n = size + 2;
-        var samples = SamplesOf(size, BaseBlocks.SandId, (1, 1, 1));
-        var worked = new bool[samples.Length];
-        worked[2 + 2 * n + 2 * n * n] = true; // the sand block at (1, 1, 1) was placed by a player
-
-        var mesher = new SurfaceNetsMesher(Content);
-        var natural = mesher.Mesh(samples, size);
-        var placed = mesher.Mesh(samples, size, default, worked);
-
-        static float MaxCornerDistance(MeshData mesh) => mesh.Positions.Max(p =>
-            Vector3.Distance(p, new Vector3(MathF.Round(p.X), MathF.Round(p.Y), MathF.Round(p.Z))));
-        Assert.True(MaxCornerDistance(placed) < 0.1f);   // close to the cube corners
-        Assert.True(MaxCornerDistance(natural) > 0.25f); // natural sand is rounded
-    }
-
-    [Fact]
-    public void Stone_is_jagged_but_sand_is_not()
-    {
-        var size = 6;
-        var solids = new List<(int, int, int)>();
-        for (var z = -1; z <= size; z++)
-        for (var x = -1; x <= size; x++)
-        for (var y = -1; y <= 1; y++)
-            solids.Add((x, y, z));
-        var mesher = new SurfaceNetsMesher(Content);
-
-        var sand = mesher.Mesh(SamplesOf(size, BaseBlocks.SandId, solids.ToArray()), size);
-        var stone = mesher.Mesh(SamplesOf(size, BaseBlocks.StoneId, solids.ToArray()), size);
-        Assert.All(sand.Positions, p => Assert.Equal(2f, p.Y, 3));
-        Assert.Contains(stone.Positions, p => MathF.Abs(p.Y - 2f) > 0.05f);
-    }
-
-    [Fact]
-    public void Higher_priority_materials_blend_onto_neighbor_faces()
-    {
-        // A flat floor at y = 0: sand for x < 2, dirt from x = 2, and a stone strip at z = 3.
-        var size = 4;
-        var n = size + 2;
-        var samples = new ushort[n * n * n];
-        ushort sand = Content.BlockId(BaseBlocks.SandId), dirt = Content.BlockId(BaseBlocks.DirtId), stone = Content.BlockId(BaseBlocks.StoneId);
-        for (var z = -1; z <= size; z++)
-        for (var x = -1; x <= size; x++)
-            samples[(x + 1) + 1 * n + (z + 1) * n * n] = z == 3 ? stone : x < 2 ? sand : dirt;
-
-        var mesh = new SurfaceNetsMesher(Content) { Shaping = 0 }.Mesh(samples, size);
-
-        // Top faces (four vertices each, all at y = 1), keyed by the block under them.
-        var tops = new Dictionary<(int, int), (Vector4 Face, Vector4 Corners)>();
-        for (var i = 0; i < mesh.Positions.Length; i += 4)
-        {
-            if (mesh.Normals[i].Y < 0.9f)
-                continue;
-            var min = Enumerable.Range(i, 4).Select(k => mesh.Positions[k]).Aggregate(Vector3.Min);
-            tops[((int)min.X, (int)min.Z)] = (mesh.Faces[i], mesh.Corners[i]);
-        }
-
-        var next = tops[(2, 1)]; // dirt right next to sand: sand creeps over its x = 2 edge
-        Assert.Equal(dirt, (ushort)next.Face.X);
-        Assert.Equal(sand, (ushort)next.Face.Y);
-        Assert.Equal(2f, next.Corners.X + next.Corners.Y + next.Corners.Z + next.Corners.W);
-        Assert.Equal(-1f, tops[(3, 1)].Face.Y); // one block further: untouched
-        Assert.Equal(-1f, tops[(1, 1)].Face.Y); // sand is never covered by dirt
-        Assert.Equal(-1f, tops[(2, 3)].Face.Y); // stone keeps hard edges
-    }
-
-    [Fact]
-    public void Dug_faces_blend_but_placed_blocks_do_not()
-    {
-        // Sand at x < 2, dirt from x = 2, all at y = 0.
-        var size = 4;
-        var n = size + 2;
-        var samples = new ushort[n * n * n];
-        ushort sand = Content.BlockId(BaseBlocks.SandId), dirt = Content.BlockId(BaseBlocks.DirtId);
-        for (var z = -1; z <= size; z++)
-        for (var x = -1; x <= size; x++)
-            samples[(x + 1) + 1 * n + (z + 1) * n * n] = x < 2 ? sand : dirt;
-        static int Index(int x, int y, int z, int n) => (x + 1) + (y + 1) * n + (z + 1) * n * n;
-        var mesher = new SurfaceNetsMesher(Content) { Shaping = 0 };
-
-        Vector4 TopOf(MeshData mesh, int x, int z)
-        {
-            for (var i = 0; i < mesh.Positions.Length; i += 4)
-            {
-                var min = Enumerable.Range(i, 4).Select(k => mesh.Positions[k]).Aggregate(Vector3.Min);
-                if (mesh.Normals[i].Y > 0.9f && (int)min.X == x && (int)min.Z == z)
-                    return mesh.Faces[i];
-            }
-            throw new InvalidOperationException("no top face");
-        }
-
-        var dug = new bool[samples.Length];
-        dug[Index(2, 1, 1, n)] = true; // the air above the dirt was dug out
-        var dugFace = TopOf(mesher.Mesh(samples, size, default, dug), 2, 1);
-        Assert.Equal(sand, (ushort)dugFace.Y);
-
-        var placed = new bool[samples.Length];
-        placed[Index(2, 0, 1, n)] = true; // the dirt block itself was placed
-        var placedFace = TopOf(mesher.Mesh(samples, size, default, placed), 2, 1);
-        Assert.Equal(-1f, placedFace.Y); // no blending on placed blocks
-        Assert.Equal(2f, placedFace.W);  // a top face projects its texture from above
-    }
-
-    [Fact]
     public void Empty_and_full_chunks_have_no_mesh()
     {
-        var mesher = new SurfaceNetsMesher(Content);
+        var mesher = new VoxelMesher(Content);
         Assert.True(mesher.Mesh(SamplesWith(4), 4).IsEmpty);
 
         var full = SamplesWith(4);
@@ -204,14 +159,41 @@ public class MeshingTests
     }
 
     [Fact]
-    public void Single_block_is_a_closed_shape_with_outward_clockwise_faces()
+    public void A_box_that_is_not_a_cube_is_meshed_whole()
     {
-        var mesh = new SurfaceNetsMesher(Content).Mesh(SamplesWith(4, (1, 1, 1)), 4);
+        // A column 2 × 7 × 3 cells, filling a 2 × 7 × 3 box: six merged quads, spanning it all.
+        int sx = 2, sy = 7, sz = 3, nx = sx + 2, ny = sy + 2;
+        var samples = new ushort[nx * ny * (sz + 2)];
+        var stone = Content.BlockId(BaseBlocks.StoneId);
+        for (var z = 0; z < sz; z++)
+        for (var y = 0; y < sy; y++)
+        for (var x = 0; x < sx; x++)
+            samples[(x + 1) + (y + 1) * nx + (z + 1) * nx * ny] = stone;
 
-        Assert.Equal(6 * 4, mesh.Positions.Length);   // six flat-shaded quads
+        var mesh = new VoxelMesher(Content).Mesh(samples, sx, sy, sz, cellSize: 1f);
+
+        Assert.Equal(6 * 4, mesh.Positions.Length);
+        Assert.Equal(2f, mesh.Positions.Max(p => p.X));
+        Assert.Equal(7f, mesh.Positions.Max(p => p.Y));
+        Assert.Equal(3f, mesh.Positions.Max(p => p.Z));
+        Assert.Equal(0f, mesh.Positions.Min(p => Math.Min(p.X, Math.Min(p.Y, p.Z))));
+    }
+
+    [Fact]
+    public void A_single_cell_is_a_quarter_metre_cube_with_outward_clockwise_faces()
+    {
+        var mesh = new VoxelMesher(Content).Mesh(SamplesWith(4, (1, 1, 1)), 4);
+
+        Assert.Equal(6 * 4, mesh.Positions.Length);   // six quads
         Assert.Equal(6 * 2 * 3, mesh.Indices.Length);
+        Assert.All(mesh.Positions, p =>
+        {
+            Assert.Contains(p.X, new[] { 0.25f, 0.5f });
+            Assert.Contains(p.Y, new[] { 0.25f, 0.5f });
+            Assert.Contains(p.Z, new[] { 0.25f, 0.5f });
+        });
 
-        var center = new Vector3(1.5f, 1.5f, 1.5f);
+        var center = new Vector3(0.375f);
         for (var i = 0; i < mesh.Indices.Length; i += 3)
         {
             var a = mesh.Positions[mesh.Indices[i]];
@@ -221,65 +203,57 @@ public class MeshingTests
             var outward = (a + b + c) / 3 - center;
             // Clockwise from outside means the counter-clockwise normal points inward.
             Assert.True(Vector3.Dot(ccwNormal, outward) < 0, $"Triangle {i / 3} faces the wrong way.");
+            Assert.True(Vector3.Dot(mesh.Normals[mesh.Indices[i]], outward) > 0);
         }
     }
 
     [Fact]
-    public void Zero_smoothness_gives_an_exact_cube()
+    public void A_metre_of_ground_is_one_quad_on_top()
     {
-        var mesher = new SurfaceNetsMesher(Content) { Shaping = 0 };
-        var mesh = mesher.Mesh(SamplesWith(4, (1, 1, 1)), 4);
-        Assert.All(mesh.Positions, p =>
-        {
-            Assert.Contains(p.X, new[] { 1f, 2f });
-            Assert.Contains(p.Y, new[] { 1f, 2f });
-            Assert.Contains(p.Z, new[] { 1f, 2f });
-        });
+        const int size = 8;
+        var cells = new List<(int, int, int)>();
+        for (var z = 0; z < 4; z++)
+        for (var x = 0; x < 4; x++)
+            cells.Add((x, 0, z));
+        var mesh = new VoxelMesher(Content).Mesh(SamplesOf(size, BaseBlocks.GrassId, cells.ToArray()), size);
+        var tops = Enumerable.Range(0, mesh.Positions.Length / 4).Where(q => mesh.Normals[q * 4].Y > 0.99f).ToList();
+        Assert.Single(tops);
+        Assert.Equal(6, mesh.Positions.Length / 4); // a 1 m × 1 m × 0.25 m slab: six faces
+        Assert.Equal(BlockRotations.Top, (int)mesh.Textures[tops[0] * 4].X);
     }
 
     [Fact]
-    public void Zero_smoothness_terrain_is_made_of_unit_squares()
+    public void Different_blocks_are_not_merged()
     {
-        // Random bumpy terrain inside a 6³ chunk.
-        var size = 6;
-        var random = new Random(3);
-        var solids = new List<(int, int, int)>();
-        for (var z = -1; z <= size; z++)
-        for (var x = -1; x <= size; x++)
-        {
-            var h = random.Next(0, 4);
-            for (var y = -1; y <= h; y++)
-                solids.Add((x, y, z));
-        }
-        var mesh = new SurfaceNetsMesher(Content) { Shaping = 0 }.Mesh(SamplesWith(size, solids.ToArray()), size);
-
-        for (var q = 0; q < mesh.Positions.Length; q += 4)
-        {
-            var a = mesh.Positions[q];
-            var b = mesh.Positions[q + 1];
-            var c = mesh.Positions[q + 2];
-            var d = mesh.Positions[q + 3];
-            Assert.Equal(1f, Vector3.Distance(a, b), 3);
-            Assert.Equal(1f, Vector3.Distance(b, c), 3);
-            Assert.Equal(1f, Vector3.Distance(c, d), 3);
-            Assert.Equal(1f, Vector3.Distance(d, a), 3);
-        }
+        const int size = 8;
+        var samples = SamplesOf(size, BaseBlocks.GrassId, (0, 0, 0));
+        var n = size + 2;
+        samples[2 + 1 * n + 1 * n * n] = Content.BlockId(BaseBlocks.DirtId); // (1, 0, 0)
+        var mesh = new VoxelMesher(Content).Mesh(samples, size);
+        Assert.Equal(2, Enumerable.Range(0, mesh.Positions.Length / 4).Count(q => mesh.Normals[q * 4].Y > 0.99f));
     }
 
     [Fact]
-    public void Flat_ground_gives_a_flat_surface_at_the_block_tops()
+    public void Steps_show_their_side_faces()
     {
-        var size = 4;
-        var solids = new List<(int, int, int)>();
-        for (var z = -1; z <= size; z++)
-        for (var x = -1; x <= size; x++)
-        for (var y = -1; y <= 1; y++)
-            solids.Add((x, y, z));
+        // Ground one cell high, then two: the step's riser is drawn.
+        const int size = 8;
+        var cells = new List<(int, int, int)>();
+        for (var x = 0; x < size; x++)
+        {
+            cells.Add((x, 0, 0));
+            if (x >= 4)
+                cells.Add((x, 1, 0));
+        }
+        var mesh = new VoxelMesher(Content).Mesh(SamplesWith(size, cells.ToArray()), size);
+        Assert.Contains(Enumerable.Range(0, mesh.Positions.Length), i => mesh.Normals[i].X < -0.99f && mesh.Positions[i].Y > 0.25f);
+    }
 
-        var mesh = new SurfaceNetsMesher(Content).Mesh(SamplesOf(size, BaseBlocks.GrassId, solids.ToArray()), size);
-        Assert.False(mesh.IsEmpty);
-        Assert.All(mesh.Positions, p => Assert.Equal(2f, p.Y, 3)); // top of layer y = 1
-        Assert.All(mesh.Normals, nrm => Assert.True(nrm.Y > 0.99f));
+    [Fact]
+    public void Bigger_cells_for_models()
+    {
+        var mesh = new VoxelMesher(Content).Mesh(SamplesWith(4, (1, 1, 1)), 4, cellSize: 1f);
+        Assert.All(mesh.Positions, p => Assert.Contains(p.X, new[] { 1f, 2f }));
     }
 }
 

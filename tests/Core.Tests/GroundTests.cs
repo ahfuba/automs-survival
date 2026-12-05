@@ -35,6 +35,60 @@ public sealed class GroundTests
     }
 
     [Fact]
+    public void Breaking_a_metre_out_of_a_post_drops_what_it_held()
+    {
+        var world = NewWorld();
+        var support = new GroundSupport(Content);
+        var planks = Content.BlockId(BaseBlocks.OakPlanksId);
+        var ground = world.Generator.SurfaceHeight(0, 0);
+        // A 1 m post 5 m high, with a 1 m block hanging off its top.
+        world.SetCells(VoxelWorld.Box(new BlockPos(0, ground + 1, 0), new BlockPos(3, ground + 20, 3)), planks);
+        world.SetCells(VoxelWorld.Box(new BlockPos(4, ground + 17, 0), new BlockPos(7, ground + 20, 3)), planks);
+        var cut = VoxelWorld.Box(new BlockPos(0, ground + 9, 0), new BlockPos(3, ground + 12, 3)).ToList();
+        world.SetCells(cut, GameContent.Air);
+
+        var floating = support.Floating(world, cut);
+        Assert.Single(floating);
+        Assert.Equal(2 * 64 + 64, floating[0].Count); // 2 m of post above the cut and the block on it
+    }
+
+    [Fact]
+    public void Sand_poured_on_one_spot_heaps_up_no_steeper_than_45_degrees()
+    {
+        var world = NewWorld();
+        var sand = Content.BlockId(BaseBlocks.SandId);
+        var stone = Content.BlockId(BaseBlocks.StoneId);
+        // A flat stone floor high in the air, so the terrain doesn't matter.
+        const int floor = 400, half = 24;
+        world.SetCells(VoxelWorld.Box(new BlockPos(-half, floor, -half), new BlockPos(half, floor, half)), stone);
+
+        // Pour 200 cells, one at a time, onto the middle: each falls, slides off edges, and lands.
+        for (var n = 0; n < 200; n++)
+        {
+            var at = LooseSoil.Rest(world, new BlockPos(0, floor + 60, 0))!.Value;
+            for (var slides = 0; slides < 100 && LooseSoil.Slide(world, at) is { } side; slides++)
+                at = LooseSoil.Rest(world, side)!.Value;
+            Assert.NotNull(LooseSoil.Land(world, at, sand));
+        }
+
+        int Height(int x, int z)
+        {
+            var h = 0;
+            while (world.GetBlock(new BlockPos(x, floor + 1 + h, z)) == sand)
+                h++;
+            return h;
+        }
+        var peak = Height(0, 0);
+        Assert.True(peak >= 4, $"heap is only {peak} cells high");
+        for (var x = -half + 1; x < half; x++)
+        for (var z = -half + 1; z < half; z++)
+        {
+            var h = Height(x, z);
+            Assert.True(Math.Abs(h - Height(x + 1, z)) <= 1 && Math.Abs(h - Height(x, z + 1)) <= 1, $"too steep at {x},{z}");
+        }
+    }
+
+    [Fact]
     public void Digging_into_the_ground_drops_nothing()
     {
         var world = NewWorld();

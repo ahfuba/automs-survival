@@ -23,13 +23,13 @@ Every feature should serve at least one of these:
 |---|---|
 | Engine | Godot 4.x (latest stable, .NET edition), all code in C# |
 | Physics | Jolt (built into Godot 4.4+) |
-| World data | 3D voxel grid, 16×16×16 chunks, streamed around players |
-| Block size | 1 m blocks; the player is about 1.8 m tall (two blocks = player height, as in Minecraft) |
+| World data | 3D voxel grid of **¼ m cells** (4 per metre, 64 per 1 m block), 32³-cell chunks, streamed around players. Decided with the user on 2026-12-04: the grid is finer than the blocks, so blocks can sit at any ¼ m offset and the ground can have steps. |
+| Block size | 1 m blocks (4 × 4 × 4 cells); the player is about 1.8 m tall (two blocks = player height, as in Minecraft). Tools break and place a whole block's worth of cells at once; the chisel works on single cells. Materials are counted in cells and shown as whole blocks plus a bar for the leftover part (liters were tried and dropped: a cubic metre is a thousand of them). |
 | Voxel engine | Our own, written from scratch (no `godot_voxel` module), with stock Godot |
-| Terrain look | Surface nets on the voxel data, so mining is grid-clean but looks natural. **Shape is per material** (sand fully smooth, grass and dirt soft, stone and deepslate jagged), and **cells a player has dug or placed are always drawn as crisp blocks**, so player work stands out from natural terrain. Confirmed by the user on 2026-12-03. |
+| Terrain look | **Crisp voxels everywhere** (decided with the user on 2026-12-04, replacing surface-nets smoothing). Natural ground gets its softness from ¼ m steps, slabs and bumps in the generated terrain, not from smoothing, and a placed block always stays exactly the shape it was placed. |
 | Build look | Grid-snapped, detailed meshes per block (beveled logs, planks, stone) plus shapes such as slopes and stairs |
-| Art style | Pixel-art textures the user makes (16×16 per block, seamless), nearest-neighbor filtering, triplanar mapping on smooth terrain, with Valheim-style lighting and fog doing the atmosphere. Blocks can have separate top and side textures (log bark and rings; grass top and side). |
-| Block textures | 16 × 16 pixel art in `assets/textures/blocks`, one Texture2DArray. Faces look for `name_top`, `name_side`, `name_bottom`, then `name`; a bottom with neither uses the top (or names set on the block, e.g. grass bottom = dirt, logs' sides = `*_log_bark`). Terrain projects them from the world grid along the axis the surface faces most, so pixels line up with blocks on smooth and crisp surfaces alike. Natural materials turn and mirror their texture randomly per block (sides with their own texture only mirror, so they stay upright); stone (layered texture), planks and workbenches keep a fixed orientation. Opaque only (no cutout yet). Blocks without a file use their fallback color. |
+| Art style | Pixel-art textures the user makes (16×16 per block, seamless), nearest-neighbor filtering, with Valheim-style lighting and fog doing the atmosphere. Blocks can have separate top and side textures (log bark and rings; grass top and side). |
+| Block textures | 16 × 16 pixel art in `assets/textures/blocks`, one Texture2DArray. Faces look for `name_top`, `name_side`, `name_bottom`, then `name`; a bottom with neither uses the top (or names set on the block, e.g. grass bottom = dirt, logs' sides = `*_log_bark`). Textures are laid one per metre starting at each block's own corner: every cell stores where its block starts against the metre grid (its *phase*, 0–3 cells per axis), so a 1 m block placed at any ¼ m offset shows exactly one whole texture. Natural ground has phase 0. Natural materials turn and mirror their texture randomly per block (sides with their own texture only mirror, so they stay upright); stone (layered texture), planks and workbenches keep a fixed orientation. Leaves are cutout: transparent texture pixels are see-through. Blocks without a file use their fallback color. |
 | Terrain blending | Per block: a **blend priority** (or none) and a **reach**. Where materials meet, the higher priority spreads over the lower along a noisy edge that is **pixel-stepped** to the texture grid, so it stays crisp pixel art. Blocks without a priority (stone, deepslate, bedrock) keep hard edges. Starting values: sand 3, dirt 2, grass 1. Blocks a player placed don't blend; faces dug into natural ground do (changed 2026-12-03 after the user's testing). Decided with the user on 2026-12-03; built 2026-12-03 (blend sources must be open to the air next to the face, so buried dirt never bleeds through). |
 | Networking | Server-authoritative. Clients send inputs; the server owns the world. Single-player runs a local server. |
 | Hosting | Public servers like Minecraft: a dedicated headless server build is a primary target from the start, and listen servers (one player hosts) work too. Player count is "as many as the server can handle". |
@@ -44,6 +44,20 @@ Every feature should serve at least one of these:
 - **Finite, wrap-ready world.** The world is a flat grid underneath, never a true sphere. All world positions, distances and chunk lookups go through one small set of coordinate helpers, so east–west wrapping (and other "round world" features) can be switched on later without rewriting systems. Wrapping starts **off**.
 - **Floating origin.** Coordinates are re-centered around each player, so precision holds kilometers from the center. Needed for any large world.
 - **Built to scale for public servers.** Each client is sent only the chunks and entities near them (interest management). Only unloaded areas stop simulating. The network protocol is compact, with no full-chunk resends after small edits.
+
+### Performance architecture (decided 2026-12-05)
+
+The voxel world is not treated as an ordinary Godot scene. Goal: no frame over about 25 ms while flying, loading, felling or editing.
+
+- **Players and items collide with the cell grid directly** (`GridCollision`, Minecraft-style swept boxes), never with terrain colliders in the physics engine. It costs microseconds and edits are free. Cells in chunks that aren't loaded count as solid, so nothing falls through ground that hasn't arrived. The engine is only asked about block bodies.
+- **Terrain colliders exist only around moving block bodies.** A chunk near one gets its solid cells merged into boxes on a worker thread and becomes one static physics-server body, with all its shapes added before it enters the physics world. With nothing falling there are no terrain colliders at all.
+- **Chunks are drawn through the RenderingServer** (mesh and instance RIDs, no nodes). Meshing and packing run on worker threads; the main thread only creates the mesh. Rendering-server calls from workers wait for the main thread, so they are never made from a worker the main thread is waiting on.
+- **One frame budget** (`FrameBudget`, about 4 ms) is shared by all main-thread work that can wait: chunk meshes, body ground and the like. Work beyond it waits for the next frame.
+- **One worker pool** (`Workers`): below-normal priority, all cores but four, so background work never starves the game's own threads.
+- **Big jobs are spread over frames.** A felled tree appears as a frozen body identical to the standing tree, its cells leave the world a few thousand per frame, and only then does it fall. Big edits remesh in the background while the old mesh stays on screen.
+- **Hot paths read cells in bulk** (`CellReader`: cached chunk, whole-row copies), reuse their buffers and avoid LINQ in per-frame code. Debug builds are optimized, so what we test is what players get.
+- **Never wait on another thread from the main thread.** Asking the rendering server anything back (a mesh's surface count, say) waits for the render thread to finish drawing, up to tens of milliseconds. Code is compiled ahead on a background thread at start (`JitWarmup`), and methods with loops are compiled optimized from the start, so nothing compiles in the middle of a fell.
+- **Measure, don't guess:** `--debug-hitches=25` reports every slow frame with what it spent its time on, and the `--demo-*` runs (fly, fell, walk, drops) repeat the same scene for before/after numbers.
 
 ### Modular, tag-driven architecture (future-proofing)
 
@@ -73,7 +87,7 @@ Here, **what an element is** is kept separate from **where it lives** and **how 
 A mod adds a new element by combining parts, not by fitting one of three fixed boxes.
 
 **2. Placement: where it lives.** The same element can live in any of these:
-- **terrain grid:** the fixed, axis-aligned world voxels (dirt, stone, ore), drawn smooth
+- **terrain grid:** the fixed, axis-aligned world voxels (dirt, stone, ore), drawn as crisp cells
 - **build grid:** every build has its own grid with its own position and **rotation** (see "Gathering and building"). A moving contraption is simply a build grid that isn't anchored. It's identical code, so a machine works the same in a house and on an airship.
 - **free:** loose in the world with its own position (creatures, dropped items, projectiles)
 
@@ -207,7 +221,7 @@ The foundations everything else is built on:
 ### Gathering and building
 - Break blocks with tools; tool tier sets what you can mine
 - **Block physics is a focus** (decided with the user on 2026-12-04, after first postponing it as too janky). The rule is Valve's: what feels right beats what is realistic. Every loose group of blocks becomes a **sub-world**: its own grid that falls, collides with other sub-worlds, can be mined and built on, can be ridden while it moves, and stays a sub-world when it comes to rest. Players never push bodies (they're on a physics layer bodies don't see). Built in phases, each tested for feel:
-  1. Stability and feel (done): the material library, merged collision boxes, colliders inset 2 cm so loose blocks don't start inside smoothed ground, settle assist (damp, then sleep within about half a second of slowing down), 1.5 × gravity for bodies, tuned Jolt settings, ground colliders around moving bodies. Felled trees fall freely from a small nudge (a hinge at the cut was tried and the user preferred the free fall).
+  1. Stability and feel (done): the material library, merged collision boxes, settle assist (damp, then sleep within about half a second of slowing down), 1.5 × gravity for bodies, tuned Jolt settings, ground colliders around moving bodies. Felled trees fall freely from a small nudge (a hinge at the cut was tried and the user preferred the free fall).
   2. Sub-world core: a chunked local grid per body, meshed and collided per 16³ section, edits sent as deltas.
   3. Mining and building on sub-worlds.
   4. Riding moving sub-worlds smoothly, in multiplayer too.
@@ -215,7 +229,7 @@ The foundations everything else is built on:
   6. Structural stress: joints between blocks have strength and torsion resistance (a joint is as strong as its weaker block). Strong forces (impacts, later machines and ropes), never plain weight, snap a structure at its weakest section, with creaks and grinds as it nears the limit.
 - **Material physics library** (`src/Core/Physics`): every block has a physical material. A material sets density, friction, bounce, impact threshold and toughness, damage spread, whether it shatters, its sound, joint strength, torsion resistance, brittleness, stress sound, and, ready for later systems, flammability, ignitability, heat and electrical conductivity, heat capacity and buoyancy. All tuning lives there.
 - **Trees are their own shapes.** Logs and leaves are meshed apart from the ground (their own mesh group), so trunks never melt into the terrain. Logs are crisp square posts and leaves are crisp cubes whose transparent texture pixels are see-through, so a crown's look comes from its leaf texture. (Smooth crowns, chunky crowns and sculpted low-poly lumps were all tried and rejected.)
-- **Trees are designed by hand.** Build a tree from logs and leaves in game and press F7 to save it as a design in `assets/trees`; the world then grows the saved designs (randomly turned and mirrored) instead of the built-in shapes, oaks low and pines high. F8 grows designs on the spot for testing. Everyone in a game must have the same designs, which the join handshake checks.
+- **Tree designs.** The world grows saved designs in `assets/trees` (randomly turned and mirrored), oaks low and pines high. The current ones are grown procedurally by `TreeGrowth`, shaped after real oaks and conical pines, with crowns kept chunky enough to fell in a reasonable time. Players can still build a tree in game and press F7 to save it as a design; F8 grows designs on the spot for testing. Everyone in a game must have the same designs, which the join handshake checks.
 - **Trees are felled as a whole and drop logs.** Cutting a natural log brings down everything above it that no longer stands on the ground, with its crown. It tips away from the player as one rigid body, and when it lands or is caught on something it bursts into leaves and drops its logs. Placed logs never fall this way (builds follow the ground rule below). Leaves left hanging after a fell wait for leaf decay.
 - **Terrain and builds are separate grids.** The world's terrain grid is fixed and axis-aligned. That's what you mine, and placing dirt or stone back goes into it. Building blocks (planks, logs, machines and so on) go into **build grids**, which can face any direction.
 - **Choosing a build's angle.** The first block of a new build starts a new build grid. Its rotation is set by a placement mode:
@@ -226,7 +240,7 @@ The foundations everything else is built on:
   Every block after that snaps to that build's grid, so building stays as precise as Minecraft whatever the angle.
 - Blocks come in shapes (full, slab, stair, slope, pillar) and rotate within their build grid.
 - **Block rotation (done for full blocks).** Each block type says how it turns: not at all (dirt, stone, planks, leaves), along an axis (logs lie along the face you place them against, rings on the ends), horizontally (a furnace or chest turns its front toward you) or any of six ways (a machine points its top at you). The rotation is a small number stored per block, only in chunks that have turned blocks, and textures turn with it.
-- **Builds meeting terrain:** build blocks may overlap the smooth terrain, so a house sits naturally on a slope (as in Valheim), with no flattening needed.
+- **Builds meeting terrain:** build blocks may overlap the terrain, so a house sits naturally on a slope (as in Valheim), with no flattening needed.
 - **Several grids together:** two builds at different angles can touch and visually join (for example a 45° tower on a straight wall), but each is its own grid. Builds facing the same way that touch merge automatically into one grid.
 - **Machines across grids:** shafts and gears connect inside one grid. To connect grids at different angles (or a ship to the ground), use flexible connectors: chains, belts, universal joints. This is part of "more freedom than Create".
 - **Ground connection, not load physics.** Blocks have no weight limits and nothing collapses at random. The one rule: a build grid must be connected to the ground. That means touching or overlapping the terrain, or connected through other builds that do.
@@ -309,7 +323,7 @@ Each phase ends in a **playable build** that you test and give feedback on.
 - **Done when:** the project opens, runs, and is committed.
 
 ### Phase 1: World foundation
-- Chunked voxel data, seeded generation, smooth terrain meshing
+- Chunked voxel data, seeded generation, crisp terrain meshing
 - Dedicated (headless) server and client from the first day
 - Chunk streaming around the player, threaded generation
 - Player controller (walk, jump, sprint, camera)

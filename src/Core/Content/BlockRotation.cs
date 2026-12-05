@@ -10,7 +10,8 @@ public enum BlockRotation
 
     /// <summary>
     /// Lies along one axis, chosen by the face you place it against (logs): on the ground it
-    /// stands up, on a wall it sticks out of the wall. Rotations: 0 up and down, 1 east–west, 2 north–south.
+    /// stands up, on a wall it sticks out of the wall. Rotations: 0 up and down, 1 east–west, 2 north–south,
+    /// and <see cref="BlockRotations.Branch"/> (3) for a tree's branches: bark on every face.
     /// </summary>
     Axis,
 
@@ -39,6 +40,13 @@ public static class BlockRotations
 {
     public const int Top = 0, Side = 1, Bottom = 2, Front = 3;
 
+    /// <summary>
+    /// The <see cref="BlockRotation.Axis"/> rotation of a branch grown in a tree: bark on every
+    /// face, because a branch running diagonally as a staircase of cells would otherwise show
+    /// end grain on every step. Never given by placing; turning leaves it as it is.
+    /// </summary>
+    public const byte Branch = 3;
+
     private static readonly (int X, int Y, int Z)[] Vectors = [(1, 0, 0), (-1, 0, 0), (0, 1, 0), (0, -1, 0), (0, 0, 1), (0, 0, -1)];
     private static readonly int[] AxisPointing = [2, 0, 4];
     private static readonly int[] HorizontalPointing = [4, 0, 5, 1];
@@ -47,7 +55,7 @@ public static class BlockRotations
     /// <summary>How many rotations a kind has.</summary>
     public static int Count(BlockRotation kind) => kind switch
     {
-        BlockRotation.Axis => 3,
+        BlockRotation.Axis => 4, // the three axes, and Branch
         BlockRotation.Horizontal => 4,
         BlockRotation.Facing => 6,
         _ => 1,
@@ -99,6 +107,8 @@ public static class BlockRotations
     {
         if (kind == BlockRotation.None)
             return 0;
+        if (kind == BlockRotation.Axis && rotation == Branch)
+            return Branch;
         var (x, y, z) = Vector(Pointing(kind, rotation));
         if (mirror)
             x = -x;
@@ -117,6 +127,8 @@ public static class BlockRotations
     {
         switch (kind)
         {
+            case BlockRotation.Axis when rotation == Branch:
+                return (Side, 0);
             case BlockRotation.Axis or BlockRotation.Facing:
             {
                 var up = Pointing(kind, rotation);

@@ -6,9 +6,21 @@ namespace Automs.Core.Tests;
 
 public sealed class InventoryTests
 {
-    private static readonly GameContent Content = GameContent.CreateBase();
-    private static readonly int Stone = Content.ItemId(BaseBlocks.StoneId);
-    private static readonly int Dirt = Content.ItemId(BaseBlocks.DirtId);
+    // Plain counted items (64 to a slot) for the stack rules; materials have their own tests below.
+    private static readonly GameContent Content = CreateContent();
+    private static readonly int Stone = Content.ItemId(new Ids.ResourceId("test", "pebble"));
+    private static readonly int Dirt = Content.ItemId(new Ids.ResourceId("test", "clod"));
+
+    private static GameContent CreateContent()
+    {
+        var content = new GameContent();
+        BaseBlocks.Register(content);
+        BaseItems.Register(content);
+        content.Items.Register(new Ids.ResourceId("test", "clod"), new ItemType());
+        content.Items.Register(new Ids.ResourceId("test", "pebble"), new ItemType());
+        content.Freeze();
+        return content;
+    }
 
     private static ItemStack S(int item, int count) => new(item, count);
 
@@ -21,9 +33,29 @@ public sealed class InventoryTests
         var cobblestone = Content.ItemId(BaseBlocks.CobblestoneId);
         Assert.Equal(cobblestone, Content.DropOf(Content.BlockId(BaseBlocks.StoneId)));
         Assert.Equal(cobblestone, Content.DropOf(Content.BlockId(BaseBlocks.CobblestoneId)));
-        Assert.Equal(Dirt, Content.DropOf(Content.BlockId(BaseBlocks.GrassId)));
+        Assert.Equal(Content.ItemId(BaseBlocks.DirtId), Content.DropOf(Content.BlockId(BaseBlocks.GrassId)));
         Assert.Equal(GameContent.NoItem, Content.DropOf(Content.BlockId(BaseBlocks.BedrockId)));
-        Assert.Equal(Content.BlockId(BaseBlocks.StoneId), Content.BlockOf(Stone));
+        Assert.Equal(Content.BlockId(BaseBlocks.StoneId), Content.BlockOf(Content.ItemId(BaseBlocks.StoneId)));
+    }
+
+    [Fact]
+    public void Materials_are_counted_in_cells_and_moved_a_cubic_metre_at_a_time()
+    {
+        var sand = Content.ItemId(BaseBlocks.SandId);
+        Assert.True(Content.Item(sand).Measured);
+        Assert.Equal(64 * 64, Content.Item(sand).MaxStack); // 64 m³, 64,000 L
+
+        var inv = new Inventory();
+        inv.SetCursor(S(sand, 100));
+        Act(inv, InventoryActionKind.Click, 3, 1); // right click: put one cubic metre
+        Assert.Equal(64, inv[3].Count);
+        Assert.Equal(36, inv.Cursor.Count);
+        Act(inv, InventoryActionKind.Click, 3, 1); // only what is left
+        Assert.Equal(100, inv[3].Count);
+
+        var drops = new List<ItemStack>();
+        inv.Apply(new InventoryAction(InventoryActionKind.Drop, 3, 0), Content, false, drops);
+        Assert.Equal(64, drops.Single().Count);
     }
 
     [Fact]

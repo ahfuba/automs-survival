@@ -9,18 +9,21 @@ namespace Automs.Core.World.Generation;
 /// a chunk. Thread-safe.
 /// </summary>
 /// <remarks>
-/// Layers (top to bottom): surface (grass/sand over a few blocks of dirt), stone (the bulk),
-/// deepslate (blending in around Y −160), bedrock (the bottom few blocks). Trees on top come
-/// from <see cref="TreeGenerator"/>. Caves, ores, biomes and water come later.
+/// <para>Works in cells (a quarter metre); shapes and depths are defined in metres, so the
+/// landscape keeps its size whatever the grid, and slopes come out as quarter-metre steps.</para>
+/// <para>Layers (top to bottom): surface (a cell of grass, or sand, over a few metres of dirt),
+/// stone (the bulk), deepslate (blending in around −160 m), bedrock (the bottom few metres).
+/// Trees on top come from <see cref="TreeGenerator"/>. Caves, ores, biomes and water come later.</para>
 /// </remarks>
 public sealed class TerrainGenerator
 {
-    /// <summary>No terrain is ever generated above this height, so chunks above it are skipped as empty.</summary>
-    public const int MaxTerrainHeight = 200;
+    /// <summary>No terrain is ever generated above this height (cells; 200 m), so chunks above it are skipped as empty.</summary>
+    public const int MaxTerrainHeight = 200 * Grid.CellsPerMeter;
 
-    private const int DeepslateLevel = -160;
-    private const int DeepslateBlend = 8;
-    private const int BedrockThickness = 4;
+    private const int DeepslateLevel = -160 * Grid.CellsPerMeter;
+    private const int DeepslateBlend = 8 * Grid.CellsPerMeter;
+    private const int BedrockThickness = 4 * Grid.CellsPerMeter;
+    private const int BeachHeight = 1 * Grid.CellsPerMeter; // sand up to this far above sea level
 
     private readonly WorldSettings _settings;
     private readonly ulong _seed;
@@ -51,18 +54,20 @@ public sealed class TerrainGenerator
 
     public TreeGenerator Trees { get; }
 
-    /// <summary>The Y of the topmost solid block in a column.</summary>
+    /// <summary>The Y of the topmost solid cell in a column (cells in, cell out).</summary>
     public int SurfaceHeight(int x, int z)
     {
-        double continent = _continents.Fbm2(x * 0.0012, z * 0.0012, 4);
-        double hills = _hills.Fbm2(x * 0.008, z * 0.008, 4);
-        double ridge = 1 - Math.Abs(_ridges.Fbm2(x * 0.0025, z * 0.0025, 5));
+        // Shaped in metres.
+        double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
+        double continent = _continents.Fbm2(mx * 0.0012, mz * 0.0012, 4);
+        double hills = _hills.Fbm2(mx * 0.008, mz * 0.008, 4);
+        double ridge = 1 - Math.Abs(_ridges.Fbm2(mx * 0.0025, mz * 0.0025, 5));
         ridge *= ridge;
         double mountains = SmoothStep(0.05, 0.55, continent);
         double hilliness = 0.35 + 0.65 * SmoothStep(-0.3, 0.3, continent);
 
-        double height = _settings.SeaLevel + 6 + continent * 30 + hills * 10 * hilliness + ridge * mountains * 140;
-        return Math.Min((int)Math.Floor(height), MaxTerrainHeight);
+        double meters = 6 + continent * 30 + hills * 10 * hilliness + ridge * mountains * 140;
+        return Math.Min(_settings.SeaLevel + (int)Math.Floor(meters * Grid.CellsPerMeter), MaxTerrainHeight);
     }
 
     /// <summary>The generated block at one position (ignores player edits).</summary>
@@ -83,6 +88,8 @@ public sealed class TerrainGenerator
         int minY = pos.Y * size, maxY = minY + size - 1;
         if (minY > MaxTerrainHeight + Trees.MaxHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
             return chunk; // all air, nothing to compute
+        if (maxY < DeepslateLevel - 4 * DeepslateBlend && minY >= _settings.MinY + BedrockThickness)
+            return Chunk.Filled(pos, size, _deepslate); // deep down: deepslate all through
 
         int baseX = pos.X * size, baseZ = pos.Z * size;
         Span<int> heights = stackalloc int[size * size];
@@ -100,6 +107,7 @@ public sealed class TerrainGenerator
         if (minY <= highest)
             FillTerrain(chunk, heights, baseX, baseZ, minY, maxY);
         PlaceTrees(chunk, baseX, baseZ, minY, maxY);
+        chunk.CompactAfterGeneration();
         return chunk;
     }
 
@@ -154,7 +162,7 @@ public sealed class TerrainGenerator
             Hashing.Random01(_seed, x, y, z, 0xBED) < 1.0 - (double)fromBottom / BedrockThickness))
             return _bedrock;
 
-        var beach = height <= _settings.SeaLevel + 1;
+        var beach = height <= _settings.SeaLevel + BeachHeight;
         var fromTop = height - y;
         if (fromTop == 0)
             return beach ? _sand : _grass;
@@ -172,9 +180,12 @@ public sealed class TerrainGenerator
         return _stone;
     }
 
-    private int SurfaceDepth(int x, int z) => 3 + (int)((_detail.Noise2(x * 0.1, z * 0.1) + 1) * 1.5);
+    /// <summary>How deep the soil goes under the surface: 3–6 m, in cells.</summary>
+    private int SurfaceDepth(int x, int z) =>
+        (int)((3 + (_detail.Noise2(x * Grid.CellSize * 0.1, z * Grid.CellSize * 0.1) + 1) * 1.5) * Grid.CellsPerMeter);
 
-    private int DeepslateTop(int x, int z) => DeepslateLevel + (int)(_detail.Noise2(x * 0.03 + 500, z * 0.03) * 6);
+    private int DeepslateTop(int x, int z) =>
+        DeepslateLevel + (int)(_detail.Noise2(x * Grid.CellSize * 0.03 + 500, z * Grid.CellSize * 0.03) * 6 * Grid.CellsPerMeter);
 
     private static double SmoothStep(double edge0, double edge1, double x)
     {

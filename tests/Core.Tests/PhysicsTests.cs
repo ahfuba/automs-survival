@@ -43,6 +43,27 @@ public sealed class PhysicsTests
     }
 
     [Fact]
+    public void Merging_a_dense_grid_covers_exactly_the_filled_cells_once()
+    {
+        var random = new Random(3);
+        const int sx = 9, sy = 7, sz = 11;
+        var filled = new bool[sx * sy * sz];
+        var cells = new HashSet<(int, int, int)>();
+        for (var z = 0; z < sz; z++)
+        for (var y = 0; y < sy; y++)
+        for (var x = 0; x < sx; x++)
+            if (y < 3 || random.Next(3) == 0)
+            {
+                filled[x + sx * (y + sy * z)] = true;
+                cells.Add((x, y, z));
+            }
+        var boxes = BoxMerger.MergeGrid(filled, sx, sy, sz);
+        Assert.Equal(cells.Count, boxes.Sum(b => b.Volume));
+        Assert.True(Covered(boxes).SetEquals(cells));
+        Assert.True(boxes.Count < cells.Count / 3);
+    }
+
+    [Fact]
     public void Blocks_of_different_kinds_never_share_a_box()
     {
         var blocks = Enumerable.Range(0, 6).Select(x => (x, 0, 0)).ToList();

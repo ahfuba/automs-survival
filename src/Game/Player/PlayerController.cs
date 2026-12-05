@@ -1,5 +1,6 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
+using Automs.Core.Physics;
 using Automs.Core.World;
 using Automs.Core.World.Generation;
 using Automs.Game.Audio;
@@ -10,14 +11,16 @@ using Godot;
 namespace Automs.Game.Player;
 
 /// <summary>
-/// First-person player: walking, sneaking, jumping, sprinting, a debug fly mode, and breaking
-/// and placing terrain blocks. Controls are fixed for now; rebindable input comes later.
+/// First-person player: walking (up steps of up to half a metre), sneaking, jumping, sprinting,
+/// a debug fly mode, and breaking and placing terrain a box at a time (1 m, or one cell with a chisel). Controls are fixed for now; rebindable input comes later.
 /// Ctrl starts a sprint that lasts while you keep moving forward; Shift sneaks (slower, eyes
 /// lower, and you won't walk off edges), or descends while flying.
 /// </summary>
 /// <remarks>
+/// The ground is collided with on the cell grid (<see cref="GridCollision"/>), never through the
+/// physics engine, which only sees the player for block bodies (to stand and ride on them).
 /// Edits are requests: they go to the server (or the local server in single-player), which
-/// checks and applies them. Placing uses the selected hotbar slot's block item. F5 switches
+/// checks and applies them. Placing uses the selected hotbar slot's material. F5 switches
 /// to a third-person view of your own avatar.
 /// </remarks>
 public partial class PlayerController : CharacterBody3D
@@ -32,8 +35,15 @@ public partial class PlayerController : CharacterBody3D
     private const float SprintSpeed = 5.6f;
     private const float FlySpeed = 11f;
     private const float Gravity = 28f;
-    private const float JumpVelocity = 8.4f; // about 1.25 blocks high
-    private const float Reach = 5f;
+    private const float JumpVelocity = 8.4f; // about 1.25 m high
+    private const float StepHeight = 3 * Grid.CellSize + 0.05f; // ledges up to three cells high are walked up without jumping
+
+    /// <summary>About how long the view takes to catch up after the feet hop a step, in seconds.</summary>
+    private const float StepSmoothTime = 0.09f;
+
+    /// <summary>The farthest the view may trail the feet on stairs, in metres.</summary>
+    private const float MaxStepLag = 0.8f;
+    public const float Reach = 5f;
     private const float LookSensitivity = 0.0025f;
     private const double ActionRepeat = 0.22;
     private const double BreakDelay = 0.25; // pause after breaking a block before the next one starts
@@ -45,12 +55,15 @@ public partial class PlayerController : CharacterBody3D
     private readonly Color _color;
 
     private Node3D _head = null!;
+    private float _eye = EyeHeight;   // eye height above the feet, eased when sneaking
+    private float _stepLag, _stepLagSpeed; // how far the view trails the feet on steps, and how fast it is catching up
     private MeshInstance3D _highlight = null!;
+    private MeshInstance3D _placeHighlight = null!;
     private PlayerAvatar _avatar = null!;
     private double _actionCooldown;
-    private BlockPos? _breakingPos;
-    private ushort _breakingBlock;
-    private (int Piece, Vector3I Local)? _breakingPiece;
+    private (BlockPos Min, BlockPos Max)? _breakingBox;
+    private float _breakingSeconds;
+    private (int Piece, Vector3I Min, Vector3I Max)? _breakingPiece;
     private double _punchCooldown;
     private const double PunchInterval = 0.35; // a swing's rhythm while holding the button on a body
 
@@ -114,14 +127,16 @@ public partial class PlayerController : CharacterBody3D
     public override void _Ready()
     {
         FloorMaxAngle = Mathf.DegToRad(50);
-        // Players have a layer of their own that bodies don't collide with, so walking on a body never shoves it.
+        // Players have a layer of their own that bodies don't collide with, so walking on a body
+        // never shoves it. The engine only sees bodies for them: the ground is GridCollision's.
         CollisionLayer = PhysicsLayers.Players;
-        CollisionMask = PhysicsLayers.PlayerMask;
+        CollisionMask = PhysicsLayers.Bodies;
         FloorSnapLength = 0.4f;
 
         AddChild(new CollisionShape3D
         {
-            Shape = new CapsuleShape3D { Radius = Radius, Height = Height },
+            // Flat-bottomed, so it stands squarely on cell tops and steps cleanly; a capsule rolls over every edge.
+            Shape = new CylinderShape3D { Radius = Radius, Height = Height },
             Position = new Vector3(0, Height / 2, 0),
         });
 
@@ -130,8 +145,10 @@ public partial class PlayerController : CharacterBody3D
         Camera = new Camera3D { Fov = 75, Near = 0.05f, Far = 1000f };
         _head.AddChild(Camera);
 
-        _highlight = new MeshInstance3D { Mesh = CreateOutlineMesh(), TopLevel = true, Visible = false };
+        _highlight = new MeshInstance3D { Mesh = CreateOutlineMesh(new Color(0, 0, 0, 0.8f)), TopLevel = true, Visible = false };
         AddChild(_highlight);
+        _placeHighlight = new MeshInstance3D { Mesh = CreateOutlineMesh(new Color(1, 1, 1, 0.45f)), TopLevel = true, Visible = false };
+        AddChild(_placeHighlight);
 
         _avatar = new PlayerAvatar("", _color) { TopLevel = true, Visible = false, ShowName = false, Footsteps = new Footsteps(_net.Underfoot) };
         AddChild(_avatar);
@@ -150,7 +167,7 @@ public partial class PlayerController : CharacterBody3D
     public void PlaceAt(Vector3 feet)
     {
         Flying = true;
-        Velocity = Vector3.Zero;
+        _velocity = Vector3.Zero;
         GlobalPosition = feet;
     }
 
@@ -201,13 +218,6 @@ public partial class PlayerController : CharacterBody3D
                     SaveTreeDesign();
                 else if (key.Keycode == Key.F8)
                     GrowTreeDesign();
-                else if (key.Keycode is Key.Bracketleft or Key.Bracketright)
-                {
-                    var step = key.Keycode == Key.Bracketright ? 0.1f : -0.1f;
-                    _streamer.Mesher.Shaping = MathF.Round((_streamer.Mesher.Shaping + step) * 20) / 20;
-                    _streamer.RemeshAll();
-                    _net.Collision?.RebuildAll();
-                }
                 else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + Inventory.HotbarSize)
                     SelectedSlot = (int)(key.Keycode - Key.Key1);
                 break;
@@ -240,7 +250,7 @@ public partial class PlayerController : CharacterBody3D
             var name = TreeDesignFiles.Save(design);
             (_designs ??= [.. _world.Content.TreeDesigns]).Add(design with { Name = name });
             _nextDesign = _designs.Count - 1;
-            Notice?.Invoke($"Saved tree design \"{name}\" ({design.Blocks.Count} blocks, grows as {design.Grows})."
+            Notice?.Invoke($"Saved tree design \"{name}\" ({design.Blocks.Count} cells, grows as {design.Grows})."
                 + "\nThe world grows it in new areas from the next start. F8 grows it here now.");
         }
         catch (IOException e)
@@ -271,19 +281,40 @@ public partial class PlayerController : CharacterBody3D
         var design = _designs[_nextDesign % _designs.Count];
         _nextDesign = (_nextDesign + 1) % _designs.Count;
         var count = _net.GrowDesign(design, hit.Adjacent);
-        Notice?.Invoke($"Grew \"{design.Name}\" ({count} blocks). F8 again for the next design.");
+        Notice?.Invoke($"Grew \"{design.Name}\" ({count / (float)Grid.CellsPerBlock:0.#} m³). F8 again for the next design.");
+    }
+
+    /// <summary>The player's velocity (the engine's <see cref="CharacterBody3D.Velocity"/> is only used for moving among bodies).</summary>
+    private Vector3 _velocity;
+
+    /// <summary>Whether the player stood on something (ground or a body) after the last tick.</summary>
+    private bool _grounded;
+
+    private static System.Numerics.Vector3 N(Vector3 v) => new(v.X, v.Y, v.Z);
+    private static Vector3 G(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
+
+    /// <summary>The player's box with the feet at <paramref name="feet"/>.</summary>
+    private static Box BoxAt(Vector3 feet) => Box.Standing(N(feet), Radius, Height);
+
+    /// <summary>Whether the chunks the player stands in and on are in memory.</summary>
+    private bool GroundLoaded()
+    {
+        var feet = _world.Topology.CellAt(GlobalPosition.X, GlobalPosition.Y, GlobalPosition.Z);
+        return _world.TryGetChunk(_world.Topology.ChunkOf(feet), out _)
+            && _world.TryGetChunk(_world.Topology.ChunkOf(feet with { Y = feet.Y - Grid.Cells(2) }), out _);
     }
 
     public override void _PhysicsProcess(double delta)
     {
         if (!TerrainReady)
         {
-            TerrainReady = _net.Collision?.IsReadyAt(GlobalPosition) ?? false;
+            TerrainReady = GroundLoaded();
             return;
         }
 
         var dt = (float)delta;
         CheckInsideBody(dt);
+        var grid = new GridCollision(_world);
         var input = Vector2.Zero;
         if (!InputBlocked)
         {
@@ -306,7 +337,8 @@ public partial class PlayerController : CharacterBody3D
         else if (input.Y >= 0 || Sneaking)
             Sprinting = false;
 
-        var velocity = Velocity;
+        var velocity = _velocity;
+        var jumped = false;
         if (Flying)
         {
             var speed = Sprinting ? FlySpeed * 4 : FlySpeed;
@@ -316,22 +348,69 @@ public partial class PlayerController : CharacterBody3D
         else
         {
             var speed = (Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed) * (InsideBody ? StuckSpeedScale : 1f);
-            var control = IsOnFloor() ? 1f : 0.3f;
+            var control = _grounded ? 1f : 0.3f;
             var target = wish * speed;
             velocity.X = Mathf.Lerp(velocity.X, target.X, Mathf.Min(1, 12 * control * dt));
             velocity.Z = Mathf.Lerp(velocity.Z, target.Z, Mathf.Min(1, 12 * control * dt));
             velocity.Y -= Gravity * dt;
-            if (IsOnFloor() && !InputBlocked && !InsideBody && Input.IsKeyPressed(Key.Space))
+            if (_grounded && !InputBlocked && !InsideBody && Input.IsKeyPressed(Key.Space))
+            {
                 velocity.Y = JumpVelocity;
-            else if (Sneaking && IsOnFloor())
-                StopAtEdges(ref velocity, dt);
+                jumped = true;
+            }
+            else if (Sneaking && _grounded)
+                StopAtEdges(grid, ref velocity, dt);
         }
 
-        Velocity = velocity;
-        MoveAndSlide();
+        var wasGrounded = _grounded;
+        var before = GlobalPosition;
 
-        var eye = Sneaking ? SneakEyeHeight : EyeHeight;
-        _head.Position = _head.Position with { Y = Mathf.Lerp(_head.Position.Y, eye, Mathf.Min(1, 14 * dt)) };
+        // The ground: on the grid, stepping up ledges while walking.
+        var walking = !Flying && wasGrounded && !InsideBody && !jumped;
+        var move = grid.Move(BoxAt(before), N(velocity * dt), walking ? StepHeight : 0, walking);
+        var moved = G(move.Moved);
+        if (move.HitX)
+            velocity.X = 0;
+        if (move.HitZ)
+            velocity.Z = 0;
+        if (move.HitY)
+            velocity.Y = 0;
+        var landed = move.Landed;
+
+        // Walking off a step down: stay on the ground rather than drop off it.
+        if (walking && !landed && velocity.Y <= 0)
+        {
+            var down = grid.Clip(BoxAt(before + moved), 1, -StepHeight);
+            if (down > -StepHeight)
+            {
+                moved.Y += down;
+                velocity.Y = 0;
+                landed = true;
+            }
+        }
+
+        // Block bodies, through the engine: the same move, cut short by any body in the way.
+        Velocity = moved / dt;
+        MoveAndSlide();
+        if (grid.Overlaps(BoxAt(GlobalPosition)) && !grid.Overlaps(BoxAt(before + moved)))
+            GlobalPosition = before + moved; // a body slid the player into the ground: ignore it
+        var actual = GlobalPosition - before;
+        for (var axis = 0; axis < 3; axis++)
+            if (Mathf.Abs(actual[axis] - moved[axis]) > 1e-3f && Mathf.Abs(actual[axis]) < Mathf.Abs(moved[axis]))
+                velocity[axis] = 0; // stopped by a body
+        var onBody = IsOnFloor();
+        if (onBody && velocity.Y < 0)
+            velocity.Y = 0;
+        _grounded = !Flying && (landed || onBody);
+        _velocity = velocity;
+
+        // Walking up or down steps, the feet hop a cell at a time; the view glides instead,
+        // trailing a little and catching up. Jumps and falls are not smoothed.
+        if (wasGrounded && _grounded && !Flying)
+            _stepLag -= GlobalPosition.Y - before.Y;
+        _stepLag = Smoothing.Damp(Mathf.Clamp(_stepLag, -MaxStepLag, MaxStepLag), 0, ref _stepLagSpeed, StepSmoothTime, dt);
+        _eye = Mathf.Lerp(_eye, Sneaking ? SneakEyeHeight : EyeHeight, Mathf.Min(1, 14 * dt));
+        _head.Position = _head.Position with { Y = _eye + _stepLag };
     }
 
     /// <summary>
@@ -350,7 +429,7 @@ public partial class PlayerController : CharacterBody3D
         };
         _insideQuery.Transform = new Transform3D(Basis.Identity, GlobalPosition + new Vector3(0, Height / 2, 0));
         InsideBody = space.IntersectShape(_insideQuery, 1).Count > 0;
-        CollisionMask = InsideBody ? PhysicsLayers.Terrain : PhysicsLayers.PlayerMask;
+        CollisionMask = InsideBody ? 0 : PhysicsLayers.Bodies;
 
         var eye = new PhysicsPointQueryParameters3D { Position = _head.GlobalPosition, CollisionMask = PhysicsLayers.Bodies };
         var headInside = InsideBody && space.IntersectPoint(eye, 1).Count > 0;
@@ -358,16 +437,18 @@ public partial class PlayerController : CharacterBody3D
     }
 
     /// <summary>While sneaking, cancels any horizontal movement that would step off a ledge (of the ground or of a block body).</summary>
-    private void StopAtEdges(ref Vector3 velocity, float dt)
+    private void StopAtEdges(GridCollision grid, ref Vector3 velocity, float dt)
     {
         // Look a little further than this frame's step, so fast frames can't slip past.
         var lookahead = Math.Max(dt, 0.05f);
         var probe = new KinematicCollision3D();
         var floorLike = Mathf.Cos(FloorMaxAngle) - 0.01f;
-        // Standing there, would something be under the feet that you can stand on? Touching only the
-        // ledge's corner doesn't count: the round bottom of the body would roll off it and fall.
+        // Standing there, would something be under the feet? The ground within EdgeProbe, or the
+        // flat top of a body (touching only its corner doesn't count).
         bool Supported(Vector3 offset)
         {
+            if (grid.Supported(BoxAt(GlobalPosition + offset), EdgeProbe))
+                return true;
             if (!TestMove(GlobalTransform.Translated(offset), Vector3.Down * EdgeProbe, probe, maxCollisions: 4))
                 return false;
             for (var i = 0; i < probe.GetCollisionCount(); i++)
@@ -401,7 +482,7 @@ public partial class PlayerController : CharacterBody3D
         var active = aiming && Target is not null;
         if (active && Input.IsMouseButtonPressed(MouseButton.Left))
         {
-            Break(Target!.Value.Block, delta);
+            Break(Target!.Value, delta);
             return;
         }
         StopBreaking();
@@ -416,66 +497,80 @@ public partial class PlayerController : CharacterBody3D
             return;
         }
 
-        var place = Target!.Value.Adjacent;
         var stack = _net.LocalInventory[SelectedSlot];
         var block = stack.IsEmpty ? -1 : _world.Content.BlockOf(stack.Item);
-        if (block >= 0 && !_world.IsSolid(place) && !OverlapsBody(place))
+        var (min, max) = Brush.PlaceBox(Target!.Value, BrushSize);
+        if (block >= 0 && Brush.Open(_world, min, max).Count > 0 && !Overlaps(GlobalPosition, min, max))
         {
             // Turned by the face you placed it against and where you're looking (logs lie along it, fronts face you).
             var face = Target.Value.Face;
             var look = -Camera.GlobalBasis.Z;
             var rotation = BlockRotations.ForPlacement(_world.Content.Block((ushort)block).Rotation,
                 BlockRotations.Direction(face.X, face.Y, face.Z), new System.Numerics.Vector3(look.X, look.Y, look.Z));
-            _net.RequestPlace(place, SelectedSlot, rotation);
+            _net.RequestPlace(Target.Value, SelectedSlot, rotation);
         }
         _actionCooldown = ActionRepeat;
     }
 
+    /// <summary>The held tool, if any.</summary>
+    private ToolInfo? HeldTool =>
+        _net.LocalInventory[SelectedSlot] is { IsEmpty: false } stack ? _world.Content.Item(stack.Item).Tool : null;
+
+    /// <summary>How many cells across the held item breaks and places: 4 (1 m), or 1 with a chisel.</summary>
+    private int BrushSize => HeldTool?.Cells ?? Grid.BlockCells;
+
     /// <summary>
-    /// Holding the button on a block: cracks spread over it, and when they finish it breaks.
-    /// Creative mode breaks at once. Moving to another block starts over.
+    /// Holding the button: cracks spread over the box aimed at, and when they finish it breaks.
+    /// The time depends on what is in the box and the tool held. Creative mode breaks at once.
+    /// Aiming somewhere else (the box moves) starts over.
     /// </summary>
-    private void Break(BlockPos pos, double delta)
+    private void Break(VoxelHit aim, double delta)
     {
-        var id = _world.GetBlock(pos);
-        var block = _world.Content.Block(id);
-        if (!block.IsBreakable)
-        {
-            StopBreaking();
-            return;
-        }
+        var box = Brush.BreakBox(aim, BrushSize);
         if (_net.LocalCreative)
         {
             if (_actionCooldown > 0)
                 return;
-            _net.RequestBreak(pos);
+            _net.RequestBreak(aim, SelectedSlot);
             _actionCooldown = ActionRepeat;
             return;
         }
 
-        if (_breakingPos != pos || _breakingBlock != id)
+        if (_breakingBox != box)
         {
             if (_actionCooldown > 0)
                 return;
             StopBreaking();
-            _breakingPos = pos;
-            _breakingBlock = id;
+            var seconds = Brush.BreakSeconds(_world.Content, VoxelWorld.Box(box.Min, box.Max).Select(_world.GetBlock), HeldTool);
+            if (float.IsInfinity(seconds))
+                return;
+            _breakingBox = box;
+            _breakingSeconds = seconds;
             BreakProgress = 0;
-            _net.StartBreaking(pos);
+            _net.StartBreaking(aim, SelectedSlot);
         }
 
-        BreakProgress += (float)(delta / Math.Max(block.BreakSeconds, 1e-3f));
-        _net.Cracks?.Show(_net.LocalId, pos, BreakProgress);
+        BreakProgress += (float)(delta / Math.Max(_breakingSeconds, 1e-3f));
+        _net.Cracks?.Show(_net.LocalId, box.Min, box.Max, BreakProgress);
         if (BreakProgress < 1)
             return;
-        _net.RequestBreak(pos);
-        _breakingPos = null;
+        _net.RequestBreak(aim, SelectedSlot);
+        _breakingBox = null;
         BreakProgress = 0;
         _net.Cracks?.Hide(_net.LocalId);
         _actionCooldown = BreakDelay;
     }
 
-    /// <summary>Breaking a block out of a block body: the same as breaking a block, on something that may move.</summary>
+    /// <summary>The box of a body's cells the brush takes where a player aims at it, in the body's cells.</summary>
+    private (Vector3I Min, Vector3I Max) PieceBox(BodyHit hit)
+    {
+        var aim = new VoxelHit(new BlockPos(hit.Local.X, hit.Local.Y, hit.Local.Z), new BlockPos(hit.Face.X, hit.Face.Y, hit.Face.Z), hit.Distance,
+            new System.Numerics.Vector3(hit.LocalPoint.X, hit.LocalPoint.Y, hit.LocalPoint.Z));
+        var (min, max) = Brush.BreakBox(aim, BrushSize);
+        return (new Vector3I(min.X, min.Y, min.Z), new Vector3I(max.X, max.Y, max.Z));
+    }
+
+    /// <summary>Breaking cells out of a block body: the same as breaking the ground, on something that may move.</summary>
     private void BreakPiece(BodyHit hit, double delta)
     {
         // Every swing also shoves the body a little.
@@ -485,8 +580,9 @@ public partial class PlayerController : CharacterBody3D
             Sounds.PlayAt(this, hit.Point, Sounds.HitLow, 0.9f, 1.1f, -4f);
             _punchCooldown = PunchInterval;
         }
-        var block = _world.Content.Block(hit.Block);
-        if (!block.IsBreakable)
+        var (min, max) = PieceBox(hit);
+        var seconds = Brush.BreakSeconds(_world.Content, _net.Bodies.CellsIn(hit.Body, min, max), HeldTool);
+        if (float.IsInfinity(seconds))
         {
             StopBreaking();
             return;
@@ -495,26 +591,27 @@ public partial class PlayerController : CharacterBody3D
         {
             if (_actionCooldown > 0)
                 return;
-            _net.RequestBreakPiece(hit.Body, hit.Local);
+            _net.RequestBreakPiece(hit.Body, hit.Local, hit.Face, hit.LocalPoint, SelectedSlot);
             _actionCooldown = ActionRepeat;
             return;
         }
 
-        if (_breakingPiece != (hit.Body, hit.Local))
+        if (_breakingPiece != (hit.Body, min, max))
         {
             if (_actionCooldown > 0)
                 return;
             StopBreaking();
-            _breakingPiece = (hit.Body, hit.Local);
+            _breakingPiece = (hit.Body, min, max);
+            _breakingSeconds = seconds;
             BreakProgress = 0;
-            _net.StartBreakingPiece(hit.Body, hit.Local);
+            _net.StartBreakingPiece(hit.Body, hit.Local, hit.Face, hit.LocalPoint, SelectedSlot);
         }
 
-        BreakProgress += (float)(delta / Math.Max(block.BreakSeconds, 1e-3f));
-        _net.Cracks?.ShowOn(_net.LocalId, hit.Node, hit.Local, BreakProgress);
+        BreakProgress += (float)(delta / Math.Max(_breakingSeconds, 1e-3f));
+        _net.Cracks?.ShowOn(_net.LocalId, hit.Node, min, max, BreakProgress);
         if (BreakProgress < 1)
             return;
-        _net.RequestBreakPiece(hit.Body, hit.Local);
+        _net.RequestBreakPiece(hit.Body, hit.Local, hit.Face, hit.LocalPoint, SelectedSlot);
         _breakingPiece = null;
         BreakProgress = 0;
         _net.Cracks?.Hide(_net.LocalId);
@@ -530,9 +627,9 @@ public partial class PlayerController : CharacterBody3D
             _net.Cracks?.Hide(_net.LocalId);
             _net.StopBreaking();
         }
-        if (_breakingPos is null)
+        if (_breakingBox is null)
             return;
-        _breakingPos = null;
+        _breakingBox = null;
         BreakProgress = 0;
         _net.Cracks?.Hide(_net.LocalId);
         _net.StopBreaking();
@@ -560,14 +657,14 @@ public partial class PlayerController : CharacterBody3D
     {
         var origin = _head.GlobalPosition; // the eyes, even when the camera is behind in third person
         var forward = -Camera.GlobalTransform.Basis.Z;
-        Target = VoxelRaycast.Cast(
+        Target = VoxelRaycast.CastMeters(
             new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
             new System.Numerics.Vector3(forward.X, forward.Y, forward.Z),
             Reach, _world.IsSolid);
 
         // Block bodies are not in the grid: a physics ray finds them.
         BodyTarget = null;
-        var query = PhysicsRayQueryParameters3D.Create(origin, origin + forward * Reach, BlockBodies.BodyLayer);
+        var query = PhysicsRayQueryParameters3D.Create(origin, origin + forward * Reach, BlockBodies.AimMask);
         var result = GetWorld3D().DirectSpaceState.IntersectRay(query);
         if (result.Count > 0)
         {
@@ -582,22 +679,45 @@ public partial class PlayerController : CharacterBody3D
         }
 
         _highlight.Visible = Target.HasValue || BodyTarget.HasValue;
+        _placeHighlight.Visible = false;
         if (BodyTarget is { } aimed)
-            _highlight.GlobalTransform = aimed.BlockTransform;
+        {
+            // The brush box on the body, turned and moving with it.
+            var (bmin, bmax) = PieceBox(aimed);
+            var extent = (Vector3)(bmax - bmin + Vector3I.One) * Cells.Size;
+            _highlight.GlobalTransform = aimed.Node.GlobalTransform * new Transform3D(Basis.Identity.Scaled(extent), (Vector3)bmin * Cells.Size);
+        }
         else if (Target is { } hit)
-            _highlight.GlobalTransform = new Transform3D(Basis.Identity, new Vector3(hit.Block.X, hit.Block.Y, hit.Block.Z));
+        {
+            // What breaking would take out; and, holding a material, where placing would put it.
+            var (min, max) = Brush.BreakBox(hit, BrushSize);
+            _highlight.GlobalTransform = BoxTransform(min, max);
+            var stack = _net.LocalInventory[SelectedSlot];
+            if (!stack.IsEmpty && _world.Content.BlockOf(stack.Item) >= 0)
+            {
+                var (pmin, pmax) = Brush.PlaceBox(hit, BrushSize);
+                _placeHighlight.GlobalTransform = BoxTransform(pmin, pmax);
+                _placeHighlight.Visible = true;
+            }
+        }
     }
 
-    private bool OverlapsBody(BlockPos block)
+    /// <summary>Places a unit outline over a box of cells.</summary>
+    private static Transform3D BoxTransform(BlockPos min, BlockPos max) =>
+        new(Basis.Identity.Scaled(Cells.Extent(min, max)), Cells.Corner(min));
+
+    /// <summary>Whether a player standing at <paramref name="feet"/> overlaps a box of cells.</summary>
+    public static bool Overlaps(Vector3 feet, BlockPos min, BlockPos max)
     {
-        var p = GlobalPosition;
-        return block.X < p.X + Radius && block.X + 1 > p.X - Radius &&
-               block.Z < p.Z + Radius && block.Z + 1 > p.Z - Radius &&
-               block.Y < p.Y + Height && block.Y + 1 > p.Y;
+        var low = Cells.Corner(min);
+        var high = Cells.Corner(max) + Vector3.One * Cells.Size;
+        return low.X < feet.X + Radius && high.X > feet.X - Radius &&
+               low.Z < feet.Z + Radius && high.Z > feet.Z - Radius &&
+               low.Y < feet.Y + Height && high.Y > feet.Y;
     }
 
-    /// <summary>A thin dark wireframe cube for showing which block is targeted.</summary>
-    private static ArrayMesh CreateOutlineMesh()
+    /// <summary>A thin wireframe cube (0 to 1) for showing what is targeted.</summary>
+    private static ArrayMesh CreateOutlineMesh(Color color)
     {
         const float e = 0.004f;
         Vector3[] corners =
@@ -616,7 +736,7 @@ public partial class PlayerController : CharacterBody3D
         mesh.SurfaceSetMaterial(0, new StandardMaterial3D
         {
             ShadingMode = BaseMaterial3D.ShadingModeEnum.Unshaded,
-            AlbedoColor = new Color(0, 0, 0, 0.8f),
+            AlbedoColor = color,
             Transparency = BaseMaterial3D.TransparencyEnum.Alpha,
         });
         return mesh;

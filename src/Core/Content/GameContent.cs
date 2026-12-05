@@ -17,13 +17,9 @@ public sealed class GameContent
     public const int NoItem = -1;
 
     private bool[] _solid = [];
-    private float[] _smoothness = [];
-    private byte[] _meshGroup = [];
     private bool[] _cutout = [];
+    private bool[] _falls = [];
     private BlockRotation[] _rotation = [];
-    private float[] _jaggedness = [];
-    private int[] _blendPriority = [];
-    private float[] _blendReach = [];
     private BlockType[] _blocks = [];
     private ItemType[] _items = [];
     private int[] _blockDrops = [];
@@ -83,13 +79,9 @@ public sealed class GameContent
         _blocks = Blocks.Select(e => e.Value).ToArray();
         _items = Items.Select(e => e.Value).ToArray();
         _solid = _blocks.Select(b => b.IsSolid).ToArray();
-        _smoothness = _blocks.Select(b => Math.Clamp(b.Smoothness, 0f, 1f)).ToArray();
-        _meshGroup = _blocks.Select(b => (byte)Math.Clamp(b.MeshGroup, 0, 255)).ToArray();
         _cutout = _blocks.Select(b => b.IsSolid && b.Cutout).ToArray();
+        _falls = _blocks.Select(b => b.IsSolid && b.Falls).ToArray();
         _rotation = _blocks.Select(b => b.Rotation).ToArray();
-        _jaggedness = _blocks.Select(b => Math.Clamp(b.Jaggedness, 0f, 1f)).ToArray();
-        _blendPriority = _blocks.Select(b => b.IsSolid ? Math.Max(0, b.BlendPriority) : 0).ToArray();
-        _blendReach = _blocks.Select(b => Math.Clamp(b.BlendReach, 0f, 1f)).ToArray();
 
         _blockDrops = Blocks.Select(e =>
         {
@@ -152,11 +144,7 @@ public sealed class GameContent
     /// <summary>A lookup table from runtime ID to solidity, for tight loops on worker threads.</summary>
     public ReadOnlySpan<bool> SolidTable => _solid;
 
-    public ReadOnlySpan<float> SmoothnessTable => _smoothness;
-    public ReadOnlySpan<byte> MeshGroupTable => _meshGroup;
     public ReadOnlySpan<bool> CutoutTable => _cutout;
+    public ReadOnlySpan<bool> FallsTable => _falls;
     public ReadOnlySpan<BlockRotation> RotationTable => _rotation;
-    public ReadOnlySpan<float> JaggednessTable => _jaggedness;
-    public ReadOnlySpan<int> BlendPriorityTable => _blendPriority;
-    public ReadOnlySpan<float> BlendReachTable => _blendReach;
 }

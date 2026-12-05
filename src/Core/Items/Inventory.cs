@@ -177,8 +177,8 @@ public sealed class Inventory
             InventoryActionKind.SwapHotbar => IsUsable(action.Slot) && (uint)action.Arg < HotbarSize && Swap(action.Slot, action.Arg),
             InventoryActionKind.CollectAll => CollectAll(content),
             InventoryActionKind.Distribute => Distribute(action.Slots ?? [], action.Arg == 1, content),
-            InventoryActionKind.Drop => IsUsable(action.Slot) && DropFrom(action.Slot, action.Arg == 1, drops),
-            InventoryActionKind.DropCursor => DropCursor(action.Arg == 1, drops),
+            InventoryActionKind.Drop => IsUsable(action.Slot) && DropFrom(action.Slot, action.Arg == 1, drops, content),
+            InventoryActionKind.DropCursor => DropCursor(action.Arg == 1, drops, content),
             InventoryActionKind.ReturnCursor => ReturnCursor(content, drops),
             InventoryActionKind.Sort => Sort(content),
             InventoryActionKind.ToggleLock => ToggleLock(action.Slot),
@@ -219,7 +219,7 @@ public sealed class Inventory
         }
         if (s.IsEmpty)
         {
-            var put = right ? 1 : Math.Min(cursor.Count, cursor.MaxStack(content));
+            var put = right ? Math.Min(cursor.Count, cursor.Unit(content)) : Math.Min(cursor.Count, cursor.MaxStack(content));
             _slots[slot] = cursor.WithCount(put);
             Cursor = cursor.WithCount(cursor.Count - put);
             return true;
@@ -227,7 +227,7 @@ public sealed class Inventory
         if (s.CanStackWith(cursor))
         {
             var space = s.MaxStack(content) - s.Count;
-            var move = Math.Min(space, right ? 1 : cursor.Count);
+            var move = Math.Min(space, right ? Math.Min(cursor.Count, cursor.Unit(content)) : cursor.Count);
             if (move <= 0)
                 return false;
             _slots[slot] = s.WithCount(s.Count + move);
@@ -297,7 +297,8 @@ public sealed class Inventory
         if (targets.Count == 0)
             return false;
 
-        var each = oneEach ? 1 : Math.Max(1, cursor.Count / targets.Count);
+        var unit = cursor.Unit(content);
+        var each = oneEach ? unit : Math.Max(unit, cursor.Count / targets.Count / unit * unit);
         var left = cursor.Count;
         foreach (var i in targets)
         {
@@ -315,23 +316,23 @@ public sealed class Inventory
         return true;
     }
 
-    private bool DropFrom(int slot, bool all, List<ItemStack>? drops)
+    private bool DropFrom(int slot, bool all, List<ItemStack>? drops, GameContent content)
     {
         var s = _slots[slot];
         if (s.IsEmpty)
             return false;
-        var n = all ? s.Count : 1;
+        var n = all ? s.Count : Math.Min(s.Count, s.Unit(content));
         drops?.Add(s.WithCount(n));
         _slots[slot] = s.WithCount(s.Count - n);
         return true;
     }
 
-    private bool DropCursor(bool all, List<ItemStack>? drops)
+    private bool DropCursor(bool all, List<ItemStack>? drops, GameContent content)
     {
         var cursor = Cursor;
         if (cursor.IsEmpty)
             return false;
-        var n = all ? cursor.Count : 1;
+        var n = all ? cursor.Count : Math.Min(cursor.Count, cursor.Unit(content));
         drops?.Add(cursor.WithCount(n));
         Cursor = cursor.WithCount(cursor.Count - n);
         return true;
@@ -431,7 +432,7 @@ public sealed class Inventory
         if (!cursor.IsEmpty && (!cursor.CanStackWith(result) || cursor.Count + result.Count > cursor.MaxStack(content)))
             return false;
         Cursor = cursor.IsEmpty ? result : cursor.WithCount(cursor.Count + result.Count);
-        UseIngredients();
+        UseIngredients(content);
         return true;
     }
 
@@ -445,20 +446,24 @@ public sealed class Inventory
             if (result.IsEmpty || !CanFit(result, content))
                 break;
             MoveInto(MoveInto(result, HotbarSize, Size, content), 0, HotbarSize, content);
-            UseIngredients();
+            UseIngredients(content);
             crafted = true;
         }
         return crafted;
     }
 
-    private void UseIngredients()
+    private void UseIngredients(GameContent content)
     {
+        var grid = CraftGrid();
+        if (content.MatchRecipe(grid, CraftSize) is not { } match)
+            return;
+        var uses = match.Recipe.Uses(grid, CraftSize);
         for (var y = 0; y < CraftSize; y++)
         for (var x = 0; x < CraftSize; x++)
         {
             var slot = CraftSlot(x, y);
             if (!_slots[slot].IsEmpty)
-                _slots[slot] = _slots[slot].WithCount(_slots[slot].Count - 1);
+                _slots[slot] = _slots[slot].WithCount(_slots[slot].Count - uses[x + y * CraftSize]);
         }
     }
 

@@ -5,5 +5,13 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <!-- Optimized even in Debug (what the editor runs): meshing, collision and generation are
+         tight loops that run several times slower unoptimized. Breakpoints still work. -->
+    <Optimize>true</Optimize>
+    <!-- Methods with loops are compiled optimized on first use instead of starting slow and
+         being swapped mid-loop (on-stack replacement), which stalled the main thread for up to
+         20 ms in the middle of a hot loop. Code is compiled ahead on a background thread at
+         start anyway (see JitWarmup). -->
+    <TieredCompilationQuickJitForLoops>false</TieredCompilationQuickJitForLoops>
   </PropertyGroup>
 </Project>

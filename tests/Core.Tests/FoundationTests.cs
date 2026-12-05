@@ -140,17 +140,17 @@ public class TagTests
 
 public class WorldTopologyTests
 {
-    private static readonly WorldSettings Small = new() { WidthChunks = 4, DepthChunks = 4 }; // 64 × 64 blocks
+    private static readonly WorldSettings Small = new() { ChunkSize = 16, WidthChunks = 4, DepthChunks = 4 }; // 64 × 64 cells
 
     [Fact]
     public void Bounds_follow_settings()
     {
         var topology = new WorldTopology(Small);
         Assert.True(topology.Contains(new BlockPos(-32, 0, -32)));
-        Assert.True(topology.Contains(new BlockPos(31, 639, 31)));
+        Assert.True(topology.Contains(new BlockPos(31, 2559, 31)));
         Assert.False(topology.Contains(new BlockPos(32, 0, 0)));
-        Assert.False(topology.Contains(new BlockPos(0, 640, 0)));
-        Assert.False(topology.Contains(new BlockPos(0, -257, 0)));
+        Assert.False(topology.Contains(new BlockPos(0, 2560, 0)));
+        Assert.False(topology.Contains(new BlockPos(0, -1025, 0)));
     }
 
     [Fact]
@@ -159,7 +159,7 @@ public class WorldTopologyTests
         var topology = new WorldTopology(Small);
         Assert.Equal(new ChunkPos(-1, -1, 0), topology.ChunkOf(new BlockPos(-1, -1, 0)));
         Assert.Equal((15, 15, 0), topology.LocalInChunk(new BlockPos(-1, -1, 0)));
-        Assert.Equal(new BlockPos(-1, 2, -3), topology.BlockAt(-0.5, 2.9, -2.1));
+        Assert.Equal(new BlockPos(-2, 11, -9), topology.CellAt(-0.5, 2.9, -2.1)); // quarter-metre cells
     }
 
     [Fact]

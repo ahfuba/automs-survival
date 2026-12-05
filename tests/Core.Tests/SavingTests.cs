@@ -38,6 +38,50 @@ public sealed class SavingTests : IDisposable
     }
 
     [Fact]
+    public void Uniform_chunks_round_trip_in_a_few_bytes()
+    {
+        var stone = Content.BlockId(BaseBlocks.StoneId);
+        var chunk = Chunk.Filled(new ChunkPos(0, -3, 0), 32, stone);
+        var data = ChunkCodec.Encode(chunk, Content);
+        Assert.True(data.Length < 32, $"{data.Length} bytes");
+        var decoded = ChunkCodec.Decode(data, chunk.Pos, 32, Content, out _);
+        Assert.Equal(stone, decoded.Uniform);
+        Assert.Null(decoded.Cells);
+    }
+
+    [Fact]
+    public void Layered_ground_stays_small_and_keeps_every_cell()
+    {
+        // Ground shaped like terrain: stone, dirt, a grass cell, air, with a few dug cells.
+        var chunk = new Chunk(new ChunkPos(0, 0, 0), 32);
+        var cells = chunk.AllocateForGeneration();
+        for (var z = 0; z < 32; z++)
+        for (var x = 0; x < 32; x++)
+        {
+            var height = 12 + (x + z) / 8;
+            for (var y = 0; y <= height; y++)
+                cells[chunk.Index(x, y, z)] = Content.BlockId(y < height - 8 ? BaseBlocks.StoneId : y < height ? BaseBlocks.DirtId : BaseBlocks.GrassId);
+        }
+        chunk.Set(3, 13, 3, GameContent.Air);
+        chunk.Set(4, 13, 3, GameContent.Air);
+        var data = ChunkCodec.Encode(chunk, Content);
+        Assert.True(data.Length < 16 * 1024, $"{data.Length} bytes");
+        var decoded = ChunkCodec.Decode(data, chunk.Pos, 32, Content, out _);
+        Assert.Equal(chunk.Cells, decoded.Cells);
+        Assert.True(decoded.IsWorked(4, 13, 3));
+        Assert.False(decoded.IsWorked(5, 13, 3));
+    }
+
+    [Fact]
+    public void Worlds_from_before_the_quarter_metre_grid_are_refused()
+    {
+        Directory.CreateDirectory(_directory);
+        File.WriteAllText(Path.Combine(_directory, "world.json"), "{\"formatVersion\": 1, \"settings\": {\"seed\": 5}}");
+        var error = Assert.Throws<InvalidDataException>(() => WorldSave.OpenOrCreate(_directory, new WorldSettings(), Content));
+        Assert.Contains("1 m blocks", error.Message);
+    }
+
+    [Fact]
     public void Unknown_block_names_load_as_air()
     {
         // Save with a content set that has an extra (modded) block, load without it.
@@ -75,7 +119,8 @@ public sealed class SavingTests : IDisposable
         Assert.Equal(77, reopened.Settings.Seed); // the saved seed wins
         var world2 = WorldFor(reopened);
         Assert.Equal(stone, world2.GetBlock(pos));
-        Assert.True(world2.GetOrGenerate(world2.Topology.ChunkOf(pos)).IsWorked(10, 14, 12));
+        var (lx, ly, lz) = world2.Topology.LocalInChunk(pos);
+        Assert.True(world2.GetOrGenerate(world2.Topology.ChunkOf(pos)).IsWorked(lx, ly, lz));
         Assert.Equal(0.5f, reopened.FindPlayer("alex")?.Yaw);
     }
 

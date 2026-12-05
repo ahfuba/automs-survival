@@ -9,54 +9,87 @@ using Godot;
 
 namespace Automs.Game.World;
 
-/// <summary>One block of a block body, in the body's own block coordinates.</summary>
-/// <summary>One block of a body. <see cref="Rotation"/>: how it's turned within the body, as in the world.</summary>
-public readonly record struct BodyBlock(Vector3I Local, ushort Id, bool Worked, byte Rotation = 0);
-
-/// <summary>What a player is aiming at on a block body: the body, one of its blocks, and where that block is now.</summary>
-public readonly record struct BodyHit(int Body, Vector3I Local, ushort Block, Node3D Node, Transform3D BlockTransform, Vector3 Point, float Distance);
+/// <summary>
+/// One cell of a block body, in the body's own cell coordinates. <see cref="Rotation"/>: how its
+/// block is turned within the body, as in the world.
+/// </summary>
+public readonly record struct BodyBlock(Vector3I Local, ushort Id, bool Worked, byte Rotation = 0, byte Phase = 0);
 
 /// <summary>
-/// Block bodies: groups of blocks that came loose from the world and move as one rigid body. A
+/// What a player is aiming at on a block body: the body, the cell hit and the face (in the body's
+/// cell coordinates), where on it (<see cref="LocalPoint"/>, in the body's cells, for centring the
+/// brush), and the node the body's cells are counted in.
+/// </summary>
+public readonly record struct BodyHit(int Body, Vector3I Local, Vector3I Face, Vector3 LocalPoint, ushort Block, Node3D Node, Vector3 Point, float Distance);
+
+/// <summary>
+/// Block bodies: groups of cells that came loose from the world and move as one rigid body. A
 /// felled tree, a build whose support was knocked out, a chunk of undercut rock; later,
 /// contraptions. They fall, tumble and land, and lie where they settle until chopped apart.
+/// Bodies count in quarter-metre cells, like the world; the scene is in metres (<see cref="Cells"/>).
 /// </summary>
 /// <remarks>
-/// <para><b>Impacts are per block, where the contact is.</b> Each physics step, every contact
-/// point is traced to the body's block there. That block's hit is how sharply its speed into the
-/// surface changed. If the hit beats its material's <see cref="Core.Physics.PhysicsMaterial.ImpactThreshold"/>, the
-/// block breaks (and drops). It soaks up that much of the hit, and the body keeps the rest of its
-/// speed, so a crash chews through fragile blocks and stops at sturdy ones. Blocks that touch
-/// nothing never break.</para>
+/// <para><b>Impacts are per contact, where it is.</b> Each physics step, every contact point is
+/// traced to the body's cell there. That cell's hit is how sharply its speed into the surface
+/// changed. If the hit beats its material's <see cref="Core.Physics.PhysicsMaterial.ImpactThreshold"/>,
+/// a metre-sized clump of that material around it breaks (and drops), as a whole block used to.
+/// It soaks up that much of the hit, and the body keeps the rest of its speed, so a crash chews
+/// through fragile material and stops at sturdy ones. Cells that touch nothing never break.
+/// Shattering material (leaves) on a body with wood in it crumples wherever it touches
+/// anything, however gently, so a tree never ends up propped on its own crown.</para>
 /// <para>When breaking cuts a body in two, each part becomes its own body.</para>
 /// <para>The server simulates them; clients draw mirrors that follow the poses it sends (as with
 /// items), with a static collider so players can stand on them and aim at them. Bodies are meshed
-/// by the terrain mesher from their own blocks, counted from the world block where they came
+/// by the terrain mesher from their own cells, counted from the world cell where they came
 /// loose, so they look and are textured exactly as they did in place.</para>
 /// </remarks>
 public partial class BlockBodies : Node3D
 {
     public const uint BodyLayer = PhysicsLayers.Bodies;
+
+    /// <summary>What to aim at bodies with: their colliders, and the leaves only aimed at (see <see cref="PhysicsLayers.Aim"/>).</summary>
+    public const uint AimMask = PhysicsLayers.Bodies | PhysicsLayers.Aim;
+
+    /// <summary>Bodies with more cells than this collide in half-metre boxes, so a felled tree stays cheap to simulate.</summary>
+    private const int CoarseAbove = 4096;
+
+    /// <summary>
+    /// Bodies of up to this many cells (a few metres' worth) get continuous collision detection,
+    /// so small fast pieces can't pass through thin ground. Bigger ones are too big to slip
+    /// through anything, and for a felled tree it cost most of a frame every physics step.
+    /// </summary>
+    private const int ContinuousUpTo = 512;
     private const double StateInterval = 0.05;
     private const float GravityScale = 1.5f;    // falling a little faster than real feels heavier
-    private const float BoxInset = 0.02f;       // colliders sit this far inside each block face (see SetShapes)
+    private const float BoxInset = 0.02f;       // colliders sit this far inside each face (see SetShapes)
+    private const float LeafInset = 0.075f;     // shattering material's colliders sit further in, so crowns sink a little into what they land on
+    private const int ImpactClump = Grid.BlockCells; // an impact breaks this many cells across of the material it hit (a metre)
+    private const int MaxBurstPoints = 256;     // particles come from at most this many broken cells
     private const float SettleSpeed = 0.3f;     // m/s (and rad/s × reach): slower than this counts as settling
     private const double SettleDampAfter = 0.2; // seconds of settling before damping ramps up
     private const double SettleSleepAfter = 0.5; // seconds of settling before it's put to sleep
     private const float SettleDamp = 6f;
     private const float BaseAngularDamp = 0.3f;
+
+    /// <summary>
+    /// Angular damping of a felled tree's bare wood once its crown is off: a tangle of limbs
+    /// doesn't roll like a ball (it tumbled twenty metres down a hillside).
+    /// </summary>
+    private const float BareTreeAngularDamp = 3f;
+
+    private static float AngularDampOf(Body body) => body.Shed ? BareTreeAngularDamp : BaseAngularDamp;
     private const double ImpactGrace = 0.3;  // just after coming loose, settling onto what's below isn't an impact
     private const string BodyMeta = "block_body";
 
     private readonly GameContent _content;
-    private readonly SurfaceNetsMesher _mesher;
+    private readonly VoxelMesher _mesher;
     private readonly ItemSync _items;
     private readonly Dictionary<int, Body> _bodies = []; // server
     private readonly Dictionary<int, View> _views = [];  // clients
     private int _nextId = 1;
     private double _sinceState;
 
-    public BlockBodies(GameContent content, SurfaceNetsMesher mesher, ItemSync items)
+    public BlockBodies(GameContent content, VoxelMesher mesher, ItemSync items)
     {
         _content = content;
         _mesher = mesher;
@@ -82,24 +115,24 @@ public partial class BlockBodies : Node3D
     public void Attach(VoxelWorld world)
     {
         _world = world;
-        world.BlockChanged += OnBlockChanged;
+        world.RegionChanged += OnRegionChanged;
     }
 
     public override void _ExitTree()
     {
         if (_world is not null)
-            _world.BlockChanged -= OnBlockChanged;
+            _world.RegionChanged -= OnRegionChanged;
     }
 
     /// <summary>
     /// A body at rest sleeps, and the physics engine doesn't wake it when the terrain under it
     /// changes. So any change near a body wakes it: dig out its support and it falls again.
     /// </summary>
-    private void OnBlockChanged(BlockPos pos, ushort oldId, ushort newId)
+    private void OnRegionChanged(BlockPos min, BlockPos max)
     {
         if (!IsServer)
             return;
-        WakeNear(new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f), 0.87f);
+        WakeNear(Cells.Center(min, max), Cells.Extent(min, max).Length() / 2);
     }
 
     /// <summary>Wakes every body that reaches within <paramref name="reach"/> (plus a margin) of a point.</summary>
@@ -113,9 +146,16 @@ public partial class BlockBodies : Node3D
         }
     }
 
-    /// <summary>Where each body that is moving (or waiting for ground to be built under it) is, so ground colliders are made there.</summary>
-    public IEnumerable<Vector3> MovingCenters() =>
-        _bodies.Values.Where(b => !b.Rigid.Sleeping).Select(b => b.Rigid.Transform * b.Rigid.CenterOfMass);
+    /// <summary>Where each body that is moving (or waiting for ground to be built under it) is, and how far it reaches, so ground is built there.</summary>
+    public IEnumerable<(Vector3 Center, float Radius)> MovingCenters()
+    {
+        foreach (var b in _bodies.Values)
+            if (!b.Rigid.Sleeping || b.Rigid.Freeze)
+                yield return (b.Rigid.Transform * b.Rigid.CenterOfMass, b.Radius);
+    }
+
+    /// <summary>The bodies being stepped this tick (a copy: stepping may add or remove bodies).</summary>
+    private readonly List<Body> _ticking = [];
 
     /// <summary>Wakes the bodies around one that changed shape or went away: they may have rested on it.</summary>
     private void WakeAround(Body body) => WakeNear(body.Rigid.Transform * body.Rigid.CenterOfMass, body.Radius);
@@ -123,32 +163,100 @@ public partial class BlockBodies : Node3D
     // ── Server: creating ─────────────────────────────────────────────────────
 
     /// <summary>
-    /// Turns blocks (already removed from the world) into a body, at rest where they were.
-    /// <paramref name="drops"/> says whether its blocks drop items when they break. Returns its id.
+    /// Turns cells (already removed from the world) into a body, at rest where they were.
+    /// <paramref name="drops"/> says whether its cells drop items when they break. Returns its id.
     /// </summary>
-    public int Spawn(IReadOnlyList<(BlockPos Pos, ushort Id, bool Worked, byte Rotation)> blocks, bool drops)
+    /// <remarks>
+    /// With <paramref name="held"/>, it stays still until <see cref="Release"/>d: the caller takes
+    /// the cells out of the world a frame later, to spread the work (the body looks just like them).
+    /// </remarks>
+    public int Spawn(IReadOnlyList<(BlockPos Pos, ushort Id, bool Worked, byte Rotation, byte Phase)> blocks, bool drops, PreparedBody? prepared = null, bool held = false)
     {
         if (!IsServer || blocks.Count == 0)
             return 0;
         // The blocks were just taken out of the world; take them out of its colliders too, or
         // the body starts inside them and is stopped dead (a felled tree wouldn't tip).
         Collision?.FlushEdits();
-        var origin = new Vector3I(blocks.Min(b => b.Pos.X), blocks.Min(b => b.Pos.Y), blocks.Min(b => b.Pos.Z));
-        var local = blocks.Select(b => new BodyBlock(new Vector3I(b.Pos.X, b.Pos.Y, b.Pos.Z) - origin, b.Id, b.Worked, b.Rotation)).ToList();
-        return Add(origin, local, new Transform3D(Basis.Identity, origin), drops).Id;
+        Body body;
+        if (prepared is not null && prepared.Local.Count == blocks.Count)
+            body = Add(prepared.Origin, prepared.Local, new Transform3D(Basis.Identity, Cells.Corner(ToBlockPos(prepared.Origin))), drops, prepared.Model, prepared.Shapes, prepared.Mass);
+        else
+        {
+            var origin = new Vector3I(blocks.Min(b => b.Pos.X), blocks.Min(b => b.Pos.Y), blocks.Min(b => b.Pos.Z));
+            var local = blocks.Select(b => new BodyBlock(new Vector3I(b.Pos.X, b.Pos.Y, b.Pos.Z) - origin, b.Id, b.Worked, b.Rotation, b.Phase)).ToList();
+            body = Add(origin, local, new Transform3D(Basis.Identity, Cells.Corner(ToBlockPos(origin))), drops);
+        }
+        if (held)
+        {
+            body.Held = true;
+            body.Rigid.Freeze = true;
+        }
+        return body.Id;
     }
 
-    /// <summary>Starts a body tipping over: turning at <paramref name="spin"/> (radians per second) around <paramref name="pivot"/> (world). From there it falls freely.</summary>
+    /// <summary>Lets a body <see cref="Spawn"/>ed held start moving (once there is ground under it).</summary>
+    public void Release(int id)
+    {
+        if (_bodies.TryGetValue(id, out var body))
+            body.Held = false;
+    }
+
+    /// <summary>A body's model worked out ahead of <see cref="Spawn"/>, off the main thread (see <see cref="Prepare"/>).</summary>
+    public sealed record PreparedBody(Vector3I Origin, List<BodyBlock> Local, MeshInstance3D? Model, ShapePlan Shapes, MassPlan Mass);
+
+    /// <summary>
+    /// Works out everything about cells about to become a body (its model, colliders and mass)
+    /// on any thread, so making it on the main thread is quick. Pass the result to <see cref="Spawn"/>.
+    /// </summary>
+    public PreparedBody Prepare(IReadOnlyList<(BlockPos Pos, ushort Id, bool Worked, byte Rotation, byte Phase)> blocks)
+    {
+        var origin = new Vector3I(blocks.Min(b => b.Pos.X), blocks.Min(b => b.Pos.Y), blocks.Min(b => b.Pos.Z));
+        var local = blocks.Select(b => new BodyBlock(new Vector3I(b.Pos.X, b.Pos.Y, b.Pos.Z) - origin, b.Id, b.Worked, b.Rotation, b.Phase)).ToList();
+        return new PreparedBody(origin, local, Draw ? BuildModel(origin, local) : null, PlanShapes(local), PlanMass(local));
+    }
+
+    /// <summary>
+    /// Starts a body tipping over: turning at <paramref name="spin"/> (radians per second) around
+    /// <paramref name="pivot"/> (world). It's kept turning until it has tipped
+    /// <see cref="TipDone"/> (or for <see cref="TipFor"/>), then falls freely: a felled tree
+    /// dropping onto its stump landed flat on its foot and stood there.
+    /// </summary>
     public void Tip(int id, Vector3 spin, Vector3 pivot)
     {
-        if (!_bodies.TryGetValue(id, out var body))
+        if (!_bodies.TryGetValue(id, out var body) || spin.LengthSquared() < 1e-6f)
             return;
         var center = body.Rigid.Transform * body.Rigid.CenterOfMass;
         body.Rigid.AngularVelocity = spin;
         body.Rigid.LinearVelocity = spin.Cross(center - pivot);
+        body.Tipping = (spin.Normalized(), spin.Length());
     }
 
-    private Body Add(Vector3I origin, List<BodyBlock> blocks, Transform3D transform, bool drops, double age = 0)
+    /// <summary>How far a tipping body is kept turning: the cosine of its tilt (30°).</summary>
+    private const float TipDone = 0.87f;
+
+    /// <summary>For how long at most a tipping body is kept turning, in seconds (it may be stuck against something).</summary>
+    private const double TipFor = 4;
+
+    /// <summary>Keeps a tipping body turning (see <see cref="Tip"/>).</summary>
+    private static void KeepTipping(Body body)
+    {
+        if (body.Tipping is not { } tipping)
+            return;
+        var rigid = body.Rigid;
+        if (body.Age > TipFor || rigid.Transform.Basis.Y.Normalized().Dot(Vector3.Up) < TipDone)
+        {
+            body.Tipping = null;
+            return;
+        }
+        var along = rigid.AngularVelocity.Dot(tipping.Axis);
+        if (along < tipping.Speed)
+        {
+            rigid.AngularVelocity += tipping.Axis * (tipping.Speed - along);
+            rigid.Sleeping = false;
+        }
+    }
+
+    private Body Add(Vector3I origin, List<BodyBlock> blocks, Transform3D transform, bool drops, MeshInstance3D? model = null, ShapePlan? shapes = null, MassPlan? mass = null, double age = 0)
     {
         var id = _nextId++;
         var rigid = new ContactBody
@@ -159,14 +267,14 @@ public partial class BlockBodies : Node3D
             CollisionMask = PhysicsLayers.BodyMask,
             ContactMonitor = true,
             MaxContactsReported = 32,
-            ContinuousCd = true,
+            ContinuousCd = blocks.Count <= ContinuousUpTo,
             AngularDamp = BaseAngularDamp,
             GravityScale = GravityScale,
             PhysicsMaterialOverride = new PhysicsMaterial(),
             CenterOfMassMode = RigidBody3D.CenterOfMassModeEnum.Custom,
         };
         rigid.SetMeta(BodyMeta, id);
-        var body = new Body(id, origin, blocks, rigid, drops) { Age = age };
+        var body = new Body(id, origin, blocks, rigid, drops) { Age = age, ReadyModel = model, ReadyShapes = shapes, ReadyMass = mass };
         Reshape(body);
         AddChild(rigid);
         _bodies[id] = body;
@@ -175,35 +283,53 @@ public partial class BlockBodies : Node3D
         return body;
     }
 
-    /// <summary>Rebuilds a body's colliders, mass, center of mass and model from its blocks.</summary>
-    private void Reshape(Body body)
+    /// <summary>Rebuilds a body's colliders, mass, center of mass and model from its cells.</summary>
+    /// <param name="leavesOnly">Only leaves were taken off (see <see cref="ShedLeaves"/>): the wood's colliders stay as they are.</param>
+    private void Reshape(Body body, bool leavesOnly = false)
     {
         var rigid = body.Rigid;
-        SetShapes(rigid, body.Blocks);
-        var mass = 0f;
-        var weighted = Vector3.Zero;
-        var friction = 0f;
-        var bounce = 0f;
-        foreach (var block in body.Blocks)
-        {
-            var material = _content.Block(block.Id).Material;
-            var m = material.Density;
-            mass += m;
-            weighted += Center(block.Local) * m;
-            friction += material.Friction * m;
-            bounce += material.Bounce * m;
-        }
-        rigid.Mass = Math.Max(mass, 0.1f);
-        rigid.CenterOfMass = weighted / Math.Max(mass, 0.1f);
+        SetShapes(rigid, body.Blocks, leavesOnly, body.ReadyShapes);
+        body.ReadyShapes = null;
+        var mass = body.ReadyMass ?? PlanMass(body.Blocks);
+        body.ReadyMass = null;
+        rigid.Mass = mass.Mass;
+        rigid.CenterOfMass = mass.Center;
         // One surface for the whole body: its materials' friction and bounce, weighted by mass.
-        rigid.PhysicsMaterialOverride.Friction = friction / Math.Max(mass, 0.1f);
-        rigid.PhysicsMaterialOverride.Bounce = bounce / Math.Max(mass, 0.1f);
-        body.Radius = body.Blocks.Max(b => Center(b.Local).DistanceTo(rigid.CenterOfMass)) + 0.87f;
+        rigid.PhysicsMaterialOverride.Friction = mass.Friction;
+        rigid.PhysicsMaterialOverride.Bounce = mass.Bounce;
+        body.HasWood = mass.HasWood;
+        body.Radius = mass.Radius;
         if (Draw)
         {
-            body.Model?.QueueFree();
-            body.Model = BuildModel(body.Origin, body.Blocks);
-            rigid.AddChild(body.Model);
+            if (body.Model is null)
+            {
+                // A new body is drawn at once (its cells just left the world).
+                body.Model = body.ReadyModel ?? BuildModel(body.Origin, body.Blocks);
+                body.ReadyModel = null;
+                rigid.AddChild(body.Model);
+            }
+            else
+            {
+                // A changed one is remeshed in the background; it shows as it was until then.
+                var version = ++body.ModelVersion;
+                var blocks = body.Blocks;
+                var origin = body.Origin;
+                Workers.Run(() => BuildModel(origin, blocks)).ContinueWith(t =>
+                {
+                    if (t.IsCompletedSuccessfully)
+                        Callable.From(() =>
+                        {
+                            if (!IsInstanceValid(rigid) || version != body.ModelVersion || !_bodies.ContainsKey(body.Id))
+                            {
+                                t.Result.QueueFree();
+                                return;
+                            }
+                            body.Model?.QueueFree();
+                            body.Model = t.Result;
+                            rigid.AddChild(body.Model);
+                        }).CallDeferred();
+                });
+            }
         }
     }
 
@@ -213,23 +339,35 @@ public partial class BlockBodies : Node3D
     {
         if (!IsServer)
             return;
-        foreach (var body in _bodies.Values.ToList())
+        _ticking.Clear();
+        _ticking.AddRange(_bodies.Values);
+        foreach (var body in _ticking)
         {
             body.Age += delta;
             var rigid = body.Rigid;
-            var ready = Collision?.IsReadyAt(rigid.Transform * rigid.CenterOfMass) ?? true;
+            // Asleep, it needs no ground; awake, it waits (frozen) for ground to be built under it.
+            var ready = !body.Held && ((rigid.Sleeping && !rigid.Freeze) || (Collision?.IsReadyAt(rigid.Transform * rigid.CenterOfMass) ?? true));
             if (rigid.Freeze == ready)
                 rigid.Freeze = !ready;
+            if (!rigid.Freeze)
+                KeepTipping(body);
+            if (rigid.Sleeping && !body.CrushedBuried)
+            {
+                body.CrushedBuried = true;
+                CrushBuried(body);
+                if (!_bodies.ContainsKey(body.Id))
+                    continue;
+            }
             if (rigid.Freeze || rigid.Sleeping)
             {
                 body.Previous = null;
-                body.PreviousLinear = null;
-                body.LastChange = null;
+                body.LastStart = body.LastPrevious = null;
                 body.Settling = 0;
                 continue;
             }
+            body.CrushedBuried = false;
             Impacts(body);
-            if (_bodies.ContainsKey(body.Id))
+            if (_bodies.ContainsKey(body.Id) && body.Tipping is null)
                 Settle(body, delta);
         }
 
@@ -265,7 +403,7 @@ public partial class BlockBodies : Node3D
             {
                 body.Settling = 0;
                 rigid.LinearDamp = 0;
-                rigid.AngularDamp = BaseAngularDamp;
+                rigid.AngularDamp = AngularDampOf(body);
             }
             return;
         }
@@ -275,7 +413,7 @@ public partial class BlockBodies : Node3D
             rigid.LinearVelocity = Vector3.Zero;
             rigid.AngularVelocity = Vector3.Zero;
             rigid.LinearDamp = 0;
-            rigid.AngularDamp = BaseAngularDamp;
+            rigid.AngularDamp = AngularDampOf(body);
             rigid.Sleeping = true;
             body.Settling = 0;
         }
@@ -283,51 +421,73 @@ public partial class BlockBodies : Node3D
         {
             var ramp = (float)((body.Settling - SettleDampAfter) / (SettleSleepAfter - SettleDampAfter));
             rigid.LinearDamp = SettleDamp * ramp;
-            rigid.AngularDamp = BaseAngularDamp + SettleDamp * ramp;
+            rigid.AngularDamp = AngularDampOf(body) + SettleDamp * ramp;
         }
     }
 
     /// <summary>
-    /// Finds the blocks that hit something since the last step and breaks those that took more
-    /// than they can. A broken block soaks up its integrity's worth of the hit; the body gets the
-    /// rest of its speed back, so it carries on into the gap.
+    /// Finds the cells that hit something since the last step and breaks a clump around each that
+    /// took more than it can. A broken clump soaks up its integrity's worth of the hit; the body
+    /// gets the rest of its speed back, so it carries on into the gap.
     /// </summary>
     private void Impacts(Body body)
     {
         var rigid = body.Rigid;
         var transform = rigid.Transform;
-        var now = Velocities(body);
-        Vector3 VelocityAt(Vector3I local) => now[local];
+        var now = Motion.Of(rigid);
 
-        var broken = new List<int>();
+        var broken = new HashSet<int>();
+        var breaks = 0;
         var giveBack = Vector3.Zero;
         var loudest = (Hit: 0f, Point: Vector3.Zero, Index: -1);
-        if (body.Previous is not null && body.Age > ImpactGrace)
+        if (body.Previous is { } previous && body.Age > ImpactGrace)
         {
             var inverse = transform.AffineInverse();
-            var checkedBlocks = new HashSet<Vector3I>();
+            var checkedCells = new HashSet<Vector3I>();
             foreach (var (point, normal) in rigid.Contacts)
             {
-                if (BlockAt(body, inverse * point, inverse.Basis * normal) is not { } index)
+                if (BlockAt(body, inverse * point, inverse.Basis * normal) is not { } index || broken.Contains(index))
                     continue;
                 var local = body.Blocks[index].Local;
-                if (!checkedBlocks.Add(local) || !body.Previous.TryGetValue(local, out var before))
+                if (!checkedCells.Add(local))
                     continue;
                 // How sharply it was stopped against the surface. Contacts are reported a step
                 // after the collision changed the speed, so the change may be last step's.
-                var change = (VelocityAt(local) - before).Project(normal);
-                if (body.LastChange?.TryGetValue(local, out var earlier) == true && earlier.Project(normal).Length() > change.Length())
-                    change = earlier.Project(normal);
+                var change = (now.At(local) - previous.At(local)).Project(normal);
+                if (body.LastStart is { } lastStart && body.LastPrevious is { } lastPrevious)
+                {
+                    var earlier = (lastStart.At(local) - lastPrevious.At(local)).Project(normal);
+                    if (earlier.Length() > change.Length())
+                        change = earlier;
+                }
                 var hit = change.Length();
                 if (hit > loudest.Hit)
                     loudest = (hit, point, index);
-                var integrity = _content.Block(body.Blocks[index].Id).Material.ImpactThreshold;
+                var id = body.Blocks[index].Id;
+                var material = _content.Block(id).Material;
+                var integrity = material.ImpactThreshold;
+                if (material.Shatters && body.HasWood)
+                {
+                    // A felled tree's leaves have no colliders (see SetShapes), so this is wood
+                    // touching beside them. They burst off together when it lands hard (below),
+                    // keeping their weight until then so the tree tips over. Crumpling them a
+                    // clump at a time re-split and reshaped the whole tree each time: a freeze.
+                    continue;
+                }
                 if (hit <= integrity)
                     continue;
-                broken.Add(index);
-                giveBack -= change * (1 - integrity / hit); // the part of the hit this block didn't absorb
+                breaks++;
+                foreach (var i in Clump(body, local, id))
+                    broken.Add(i);
+                giveBack -= change * (1 - integrity / hit); // the part of the hit this clump didn't absorb
             }
         }
+
+        // A felled tree's crown bursts off when it hits the ground, leaving the wood to chop. Not
+        // while it's still upright: its foot thumping down off the stump took the crown's weight
+        // away, and the bare tree stood there balanced instead of falling.
+        if (body.HasWood && !body.Shed && loudest.Hit > ShedHit && transform.Basis.Y.Normalized().Dot(Vector3.Up) < ShedTilt)
+            ShedLeaves(body, broken);
 
         if (loudest.Hit > NoiseSpeed && body.Age - body.LastNoise > NoiseInterval)
         {
@@ -336,35 +496,46 @@ public partial class BlockBodies : Node3D
             Noise(leaves ? NoiseKind.Rustle : NoiseKind.Thud, loudest.Point, Mathf.Clamp((loudest.Hit - NoiseSpeed) / 8f, 0f, 1f), body.Blocks.Count);
         }
 
-        // Each block's change of velocity this step, for the contacts the next step reports.
-        body.LastChange = body.Previous is null ? null
-            : body.Blocks.Where(b => body.Previous.ContainsKey(b.Local)).ToDictionary(b => b.Local, b => now[b.Local] - body.Previous[b.Local]);
+        // This step's motion and the last, for the contacts the next step reports.
+        body.LastStart = body.Previous is null ? null : now;
+        body.LastPrevious = body.Previous;
         if (broken.Count > 0)
         {
-            // Carry on into the gap the broken blocks leave, but only if nothing else of the body
+            // Carry on into the gap the broken cells leave, but only if nothing else of the body
             // is held up in that direction. Otherwise there is no gap: a log lying on the ground
             // under its shattering leaves was shoved back into the ground every step, so it
             // jittered and sank.
             // And never more than the body's own speed lost that way: a hit at the tip of a
             // spinning crown is mostly spin, and handing it all back as speed flung bodies away.
-            if (giveBack.LengthSquared() > 1e-6f && body.PreviousLinear is { } before && !Blocked(body, broken, giveBack))
+            if (giveBack.LengthSquared() > 1e-6f && body.Previous is { } before && !Blocked(body, broken, giveBack))
             {
                 var along = giveBack.Normalized();
-                var lost = Math.Max(0f, before.Dot(along) - rigid.LinearVelocity.Dot(along));
-                rigid.LinearVelocity += along * Math.Min(giveBack.Length() / broken.Count, lost);
+                var lost = Math.Max(0f, before.Linear.Dot(along) - rigid.LinearVelocity.Dot(along));
+                rigid.LinearVelocity += along * Math.Min(giveBack.Length() / breaks, lost);
             }
             Break(body, broken, body.Drops);
         }
-        // Remember every block's velocity, as it carries on, to measure the next hit against.
+        // Remember how it moves, as it carries on, to measure the next hit against.
         if (_bodies.ContainsKey(body.Id))
-        {
-            body.Previous = Velocities(body);
-            body.PreviousLinear = rigid.LinearVelocity;
-        }
+            body.Previous = Motion.Of(rigid);
     }
 
-    /// <summary>Whether a block other than <paramref name="broken"/> touches something that stops the body moving along <paramref name="motion"/>.</summary>
-    private static bool Blocked(Body body, List<int> broken, Vector3 motion)
+    /// <summary>
+    /// The cells an impact on <paramref name="local"/> breaks: those of the same block in the
+    /// metre around it. One cell at a time would make a crash nibble instead of crunch.
+    /// </summary>
+    private static IEnumerable<int> Clump(Body body, Vector3I local, ushort id)
+    {
+        var low = local - Vector3I.One * (ImpactClump / 2);
+        for (var z = 0; z < ImpactClump; z++)
+        for (var y = 0; y < ImpactClump; y++)
+        for (var x = 0; x < ImpactClump; x++)
+            if (body.IndexOf(low + new Vector3I(x, y, z)) is var i and >= 0 && body.Blocks[i].Id == id)
+                yield return i;
+    }
+
+    /// <summary>Whether a cell not in <paramref name="broken"/> touches something that stops the body moving along <paramref name="motion"/>.</summary>
+    private static bool Blocked(Body body, HashSet<int> broken, Vector3 motion)
     {
         var inverse = body.Rigid.Transform.AffineInverse();
         var along = motion.Normalized();
@@ -378,26 +549,22 @@ public partial class BlockBodies : Node3D
         return false;
     }
 
-    /// <summary>Every block's velocity right now (its center's).</summary>
-    private static Dictionary<Vector3I, Vector3> Velocities(Body body)
-    {
-        var rigid = body.Rigid;
-        var center = rigid.Transform * rigid.CenterOfMass;
-        return body.Blocks.ToDictionary(b => b.Local,
-            b => rigid.LinearVelocity + rigid.AngularVelocity.Cross(rigid.Transform * Center(b.Local) - center));
-    }
-
-    /// <summary>The body's block at a contact point (body-local), looking just inside the surface.</summary>
+    /// <summary>The body's cell at a contact point (body-local, in metres), looking just inside the surface.</summary>
     private static int? BlockAt(Body body, Vector3 point, Vector3 normal)
     {
-        foreach (var offset in new[] { 0f, -0.05f, 0.05f, -0.2f, 0.2f })
+        foreach (var offset in new[] { 0f, -0.03f, 0.03f, -0.08f, 0.08f })
         {
-            var p = point + normal * offset;
-            var local = new Vector3I(Mathf.FloorToInt(p.X), Mathf.FloorToInt(p.Y), Mathf.FloorToInt(p.Z));
-            var index = body.IndexOf(local);
+            var index = body.IndexOf(CellAt(point + normal * offset));
             if (index >= 0)
                 return index;
         }
+        // Big bodies collide in half-metre boxes, which may stick out past their cells: any cell next to it.
+        var near = CellAt(point - normal * 0.05f);
+        for (var z = -1; z <= 1; z++)
+        for (var y = -1; y <= 1; y++)
+        for (var x = -1; x <= 1; x++)
+            if (body.IndexOf(near + new Vector3I(x, y, z)) is var i and >= 0)
+                return i;
         return null;
     }
 
@@ -427,39 +594,57 @@ public partial class BlockBodies : Node3D
     }
 
     /// <summary>
-    /// Breaks blocks out of a body: they drop as items (if <paramref name="drops"/>) and burst into
-    /// bits. If what remains is in several parts, each becomes its own body, moving as it was.
+    /// Breaks cells out of a body: they drop as items (if <paramref name="drops"/>, added up per
+    /// material) and burst into bits. If what remains is in several parts, each becomes its own
+    /// body, moving as it was.
     /// </summary>
-    private void Break(Body body, List<int> indices, bool drops)
+    private void Break(Body body, HashSet<int> gone, bool drops)
     {
         var rigid = body.Rigid;
-        var gone = indices.ToHashSet();
         var rest = Enumerable.Range(0, body.Blocks.Count).Where(i => !gone.Contains(i)).ToList();
         var parts = TreeFelling.Pieces(rest.Select(i => ToBlockPos(body.Blocks[i].Local)).ToList())
             .Select(part => part.Select(j => rest[j]).ToList()).ToList();
 
         var center = rigid.Transform * rigid.CenterOfMass;
-        Vector3 VelocityAt(Vector3 at) => rigid.LinearVelocity + rigid.AngularVelocity.Cross(at - center);
+        // Read once: reshaping takes the body out of the physics world for a moment.
+        var (linear, spin) = (rigid.LinearVelocity, rigid.AngularVelocity);
+        Vector3 VelocityAt(Vector3 at) => linear + spin.Cross(at - center);
         var points = new List<Vector3>();
         var colors = new List<Color>();
-        var random = Random.Shared;
+        var dropped = new Dictionary<int, (int Cells, Vector3 Sum)>();
+        var step = Math.Max(1, gone.Count / MaxBurstPoints);
+        var k = 0;
+        var transform = rigid.Transform; // once: each read of it is a call into the engine
         foreach (var i in gone)
         {
             var block = body.Blocks[i];
-            var at = rigid.Transform * Center(block.Local);
-            points.Add(at);
-            colors.Add(BlockColor(block.Id));
+            var at = transform * Center(block.Local);
+            if (k++ % step == 0)
+            {
+                points.Add(at);
+                colors.Add(BlockColor(block.Id));
+            }
             var drop = _content.DropOf(block.Id);
-            if (!drops || drop == GameContent.NoItem)
-                continue;
-            var velocity = VelocityAt(at) * 0.5f + new Vector3(random.NextSingle() - 0.5f, 1.5f + random.NextSingle(), random.NextSingle() - 0.5f);
-            _items.Spawn(new ItemStack(drop, 1), at, rigid.Quaternion, velocity, Vector3.Zero, 0.4);
+            if (drops && drop != GameContent.NoItem)
+                dropped[drop] = dropped.TryGetValue(drop, out var d) ? (d.Cells + 1, d.Sum + at) : (1, at);
         }
-        if (gone.Any(i => _content.Block(body.Blocks[i].Id).Sound == BlockSound.Leaves))
+        // What broke drops as one stack per material, from the middle of where it was.
+        var random = Random.Shared;
+        foreach (var (item, (cells, sum)) in dropped)
+        {
+            var at = sum / cells;
+            var max = Math.Max(1, _content.Item(item).MaxStack);
+            for (var left = cells; left > 0; left -= max)
+            {
+                var velocity = VelocityAt(at) * 0.5f + new Vector3(random.NextSingle() - 0.5f, 1.5f + random.NextSingle(), random.NextSingle() - 0.5f);
+                _items.Spawn(new ItemStack(item, Math.Min(left, max)), at, rigid.Quaternion, velocity, Vector3.Zero, 0.4);
+            }
+        }
+        if (points.Count > 0 && gone.Any(i => _content.Block(body.Blocks[i].Id).Sound == BlockSound.Leaves))
             Noise(NoiseKind.Rustle, points[0], 0.5f, gone.Count);
-        if (Draw && IsInsideTree())
+        if (Draw && IsInsideTree() && points.Count > 0)
             Burst(points, colors);
-        if (Networked)
+        if (Networked && points.Count > 0)
             Rpc(MethodName.Burst, points.ToArray(), colors.ToArray());
         WakeAround(body);
 
@@ -471,19 +656,17 @@ public partial class BlockBodies : Node3D
 
         // The biggest part stays this body; the others split off, each moving as that part was.
         var blocks = body.Blocks;
-        for (var k = 1; k < parts.Count; k++)
+        for (var p = 1; p < parts.Count; p++)
         {
-            var split = Add(body.Origin, parts[k].Select(i => blocks[i]).ToList(), rigid.Transform, body.Drops, body.Age);
+            var split = Add(body.Origin, parts[p].Select(i => blocks[i]).ToList(), rigid.Transform, body.Drops, age: body.Age);
             split.Rigid.LinearVelocity = VelocityAt(rigid.Transform * split.Rigid.CenterOfMass);
             split.Rigid.AngularVelocity = rigid.AngularVelocity;
-            split.Previous = Velocities(split);
-            split.PreviousLinear = split.Rigid.LinearVelocity;
+            split.Previous = Motion.Of(split.Rigid);
         }
         body.Blocks = parts[0].Select(i => blocks[i]).ToList();
-        var angular = rigid.AngularVelocity;
-        Reshape(body);
+        Reshape(body, leavesOnly: parts.Count == 1 && gone.All(i => _content.Block(blocks[i].Id).Material.Shatters));
         rigid.LinearVelocity = VelocityAt(rigid.Transform * rigid.CenterOfMass);
-        rigid.AngularVelocity = angular;
+        rigid.AngularVelocity = spin;
         rigid.Sleeping = false;
         if (Networked)
             Rpc(MethodName.BodyShape, body.Id, Pack(body.Blocks));
@@ -500,13 +683,27 @@ public partial class BlockBodies : Node3D
 
     // ── Server: chopping ─────────────────────────────────────────────────────
 
-    /// <summary>Where a body's block is now (its center), or null if there is no such block.</summary>
+    /// <summary>Where a body's cell is now (its center), or null if there is no such cell.</summary>
     public Vector3? BlockCenter(int id, Vector3I local) =>
         _bodies.TryGetValue(id, out var body) && body.IndexOf(local) >= 0 ? body.Rigid.Transform * Center(local) : null;
 
-    /// <summary>The block type at a body's block, or air.</summary>
-    public ushort BlockAt(int id, Vector3I local) =>
-        _bodies.TryGetValue(id, out var body) && body.IndexOf(local) is var i and >= 0 ? body.Blocks[i].Id : GameContent.Air;
+    /// <summary>
+    /// What a body holds in a box of its cells (corners inclusive): one block id per cell that is
+    /// there. Works on the server and on clients (from their mirror of the body).
+    /// </summary>
+    public List<ushort> CellsIn(int id, Vector3I min, Vector3I max)
+    {
+        var found = new List<ushort>();
+        CellSet? cells = IsServer ? _bodies.GetValueOrDefault(id) : _views.GetValueOrDefault(id);
+        if (cells is null)
+            return found;
+        for (var z = min.Z; z <= max.Z; z++)
+        for (var y = min.Y; y <= max.Y; y++)
+        for (var x = min.X; x <= max.X; x++)
+            if (cells.IndexOf(new Vector3I(x, y, z)) is var i and >= 0)
+                found.Add(cells.Blocks[i].Id);
+        return found;
+    }
 
     /// <summary>Gives a body a shove (a punch): <paramref name="impulse"/> in kg·m/s, at a world point.</summary>
     public void Push(int id, Vector3 point, Vector3 impulse)
@@ -517,12 +714,20 @@ public partial class BlockBodies : Node3D
         body.Rigid.ApplyImpulse(impulse, point - body.Rigid.GlobalPosition);
     }
 
-    /// <summary>A player broke one block out of a body.</summary>
-    public bool Chop(int id, Vector3I local, bool drops)
+    /// <summary>A player broke a box of cells (corners inclusive) out of a body. Only breakable ones go.</summary>
+    public bool Chop(int id, Vector3I min, Vector3I max, bool drops)
     {
-        if (!_bodies.TryGetValue(id, out var body) || body.IndexOf(local) is not (var i and >= 0))
+        if (!_bodies.TryGetValue(id, out var body))
             return false;
-        Break(body, [i], drops);
+        var chopped = new HashSet<int>();
+        for (var z = min.Z; z <= max.Z; z++)
+        for (var y = min.Y; y <= max.Y; y++)
+        for (var x = min.X; x <= max.X; x++)
+            if (body.IndexOf(new Vector3I(x, y, z)) is var i and >= 0 && _content.Block(body.Blocks[i].Id).IsBreakable)
+                chopped.Add(i);
+        if (chopped.Count == 0)
+            return false;
+        Break(body, chopped, drops);
         return true;
     }
 
@@ -537,7 +742,7 @@ public partial class BlockBodies : Node3D
             Blocks = b.Blocks.Select(block => new BodyBlockRecord
             {
                 X = block.Local.X, Y = block.Local.Y, Z = block.Local.Z,
-                Block = _content.Blocks.Get(block.Id).Id.ToString(), Worked = block.Worked, Rotation = block.Rotation,
+                Block = _content.Blocks.Get(block.Id).Id.ToString(), Worked = block.Worked, Rotation = block.Rotation, Phase = block.Phase,
             }).ToList(),
         }).ToList();
 
@@ -548,7 +753,7 @@ public partial class BlockBodies : Node3D
             var blocks = new List<BodyBlock>();
             foreach (var b in r.Blocks)
                 if (Core.Ids.ResourceId.TryParse(b.Block, out var name) && _content.Blocks.TryGet(name, out var entry))
-                    blocks.Add(new BodyBlock(new Vector3I(b.X, b.Y, b.Z), (ushort)entry.RuntimeId, b.Worked, (byte)Math.Clamp(b.Rotation, 0, 255)));
+                    blocks.Add(new BodyBlock(new Vector3I(b.X, b.Y, b.Z), (ushort)entry.RuntimeId, b.Worked, (byte)Math.Clamp(b.Rotation, 0, 255), (byte)Math.Clamp(b.Phase, 0, 63)));
             if (blocks.Count == 0)
                 continue;
             var rotation = new Quaternion(r.Qx, r.Qy, r.Qz, r.Qw);
@@ -657,108 +862,310 @@ public partial class BlockBodies : Node3D
     private void Refresh(View view)
     {
         SetShapes(view.Collider, view.Blocks);
-        view.Node.Model?.QueueFree();
-        view.Node.Model = BuildModel(view.Origin, view.Blocks);
-        view.Node.AddChild(view.Node.Model);
+        if (view.Node.Model is null)
+        {
+            view.Node.Model = BuildModel(view.Origin, view.Blocks);
+            view.Node.AddChild(view.Node.Model);
+        }
+        else
+        {
+            var version = ++view.ModelVersion;
+            var blocks = view.Blocks;
+            var node = view.Node;
+            Workers.Run(() => BuildModel(view.Origin, blocks)).ContinueWith(t =>
+            {
+                if (t.IsCompletedSuccessfully)
+                    Callable.From(() =>
+                    {
+                        if (!IsInstanceValid(node) || version != view.ModelVersion)
+                        {
+                            t.Result.QueueFree();
+                            return;
+                        }
+                        node.Model?.QueueFree();
+                        node.Model = t.Result;
+                        node.AddChild(node.Model);
+                    }).CallDeferred();
+            });
+        }
     }
 
     // ── Aiming (server and clients) ──────────────────────────────────────────
 
-    /// <summary>Works out which block of which body a ray hit (from a physics ray against <see cref="BodyLayer"/>).</summary>
+    /// <summary>Works out which cell of which body a ray hit (from a physics ray against <see cref="BodyLayer"/>).</summary>
     public bool TryResolve(GodotObject collider, Vector3 point, Vector3 normal, float distance, out BodyHit hit)
     {
         hit = default;
         if (collider is not CollisionObject3D obj || !obj.HasMeta(BodyMeta))
             return false;
         var id = obj.GetMeta(BodyMeta).AsInt32();
-        // The node whose transform the blocks are counted in: the server's body, or a client's view.
+        // The node whose transform the cells are counted in: the server's body, or a client's view.
         Node3D? node = IsServer ? _bodies.GetValueOrDefault(id)?.Rigid : _views.GetValueOrDefault(id)?.Node;
-        var blocks = IsServer ? _bodies.GetValueOrDefault(id)?.Blocks : _views.GetValueOrDefault(id)?.Blocks;
-        if (node is null || blocks is null)
+        CellSet? cells = IsServer ? _bodies.GetValueOrDefault(id) : _views.GetValueOrDefault(id);
+        if (node is null || cells is null)
             return false;
-        var inside = node.GlobalTransform.AffineInverse() * (point - normal * 0.02f);
-        var local = new Vector3I(Mathf.FloorToInt(inside.X), Mathf.FloorToInt(inside.Y), Mathf.FloorToInt(inside.Z));
-        foreach (var block in blocks)
+        var toLocal = node.GlobalTransform.AffineInverse();
+        // Colliders sit a little inside the faces (leaves more so), and big bodies collide in
+        // coarse boxes (see SetShapes), so look deeper than the hit point, up to a metre.
+        for (var depth = 0.03f; depth < 1.1f; depth += depth < 0.1f ? 0.06f : 0.1f)
         {
-            if (block.Local != local)
+            var local = CellAt(toLocal * (point - normal * depth));
+            if (cells.IndexOf(local) is not (var i and >= 0))
                 continue;
-            hit = new BodyHit(id, local, block.Id, node, node.GlobalTransform * new Transform3D(Basis.Identity, local), point, distance);
+            hit = new BodyHit(id, local, FaceOf(toLocal.Basis * normal), toLocal * point / Cells.Size, cells.Blocks[i].Id, node, point, distance);
             return true;
         }
         return false;
     }
 
+    /// <summary>The axis a direction mostly points along, as a unit step (a face of a cell).</summary>
+    private static Vector3I FaceOf(Vector3 normal)
+    {
+        var a = normal.Abs();
+        if (a.Y >= a.X && a.Y >= a.Z)
+            return new Vector3I(0, Math.Sign(normal.Y), 0);
+        return a.X >= a.Z ? new Vector3I(Math.Sign(normal.X), 0, 0) : new Vector3I(0, 0, Math.Sign(normal.Z));
+    }
+
     // ── Drawing ──────────────────────────────────────────────────────────────
 
     /// <summary>
-    /// A body's colliders: its blocks merged into as few boxes as possible (fewer contacts, and
+    /// A body's colliders: its cells merged into as few boxes as possible (fewer contacts, and
     /// no edges between neighboring boxes for things to catch on, which is what made resting
-    /// bodies jitter). Blocks that shatter (leaves) get their own, smaller boxes.
+    /// bodies jitter). A solid metre of cells is one box.
     /// </summary>
     /// <remarks>
-    /// Every box sits <see cref="BoxInset"/> inside its block faces. Smoothed terrain bulges a
-    /// little into the cells next to it, so a group of blocks coming loose would otherwise start
-    /// out overlapping the ground, and be kicked out of it.
+    /// <para>Every box sits <see cref="BoxInset"/> inside its faces, so a group of cells coming loose
+    /// doesn't start out touching the ground beside it and get kicked out of it.</para>
+    /// <para>Kept cheap for big bodies: thousands of little boxes grinding on the ground brought a
+    /// felled oak to a few frames a second. Leaves of a body with wood in it don't collide at all
+    /// (they'd only be crushed; see <see cref="CrushBuried"/>): they get coarse metre boxes on a
+    /// child only aimed at. And a body of more than <see cref="CoarseAbove"/> cells collides in
+    /// half-metre boxes.</para>
     /// </remarks>
-    private void SetShapes(CollisionObject3D obj, List<BodyBlock> blocks)
+    private void SetShapes(CollisionObject3D obj, List<BodyBlock> blocks, bool leavesOnly = false, ShapePlan? shapes = null)
     {
-        foreach (var child in obj.GetChildren())
+        // Out of the physics world while its boxes change: in it, every box added or taken away
+        // rebuilt the whole body's shape, so a few hundred boxes took a tenth of a second.
+        var mode = obj.ProcessMode;
+        if (obj.IsInsideTree())
+            obj.ProcessMode = ProcessModeEnum.Disabled;
+        if (!leavesOnly)
+            foreach (var owner in obj.GetShapeOwners())
+                obj.RemoveShapeOwner((uint)owner);
+        if (obj.GetNodeOrNull("Leaves") is { } oldLeaves)
         {
-            if (child is not CollisionShape3D shape)
-                continue;
-            obj.RemoveChild(shape);
-            shape.QueueFree();
+            obj.RemoveChild(oldLeaves);
+            oldLeaves.QueueFree();
         }
-        var ids = blocks.ToDictionary(b => (b.Local.X, b.Local.Y, b.Local.Z), b => b.Id);
-        var boxes = Core.Physics.BoxMerger.Merge(ids.Keys, p => _content.Block(ids[p]).Material.Shatters ? 1 : 0);
+        var plan = shapes ?? PlanShapes(blocks, leavesOnly);
+        if (!leavesOnly)
+            AddBoxes(obj, plan.Solid, plan.Grid);
+
+        // Leaves only aimed at, in metre boxes.
+        if (plan.Leaves.Count > 0)
+        {
+            var aim = new StaticBody3D { Name = "Leaves", CollisionLayer = PhysicsLayers.Aim, CollisionMask = 0 };
+            aim.SetMeta(BodyMeta, obj.GetMeta(BodyMeta));
+            AddBoxes(aim, plan.Leaves, Grid.BlockCells);
+            obj.AddChild(aim);
+        }
+        obj.ProcessMode = mode;
+    }
+
+    /// <summary>A body's mass, centre of mass (body-local), surface, whether it has wood, and how far it reaches from its centre.</summary>
+    public sealed record MassPlan(float Mass, Vector3 Center, float Friction, float Bounce, bool HasWood, float Radius);
+
+    /// <summary>Works out a body's mass and the rest from its cells; safe on any thread.</summary>
+    private MassPlan PlanMass(List<BodyBlock> blocks)
+    {
+        var mass = 0f;
+        var weighted = Vector3.Zero;
+        var friction = 0f;
+        var bounce = 0f;
+        var hasWood = false;
+        foreach (var block in blocks)
+        {
+            var material = _content.Block(block.Id).Material;
+            var m = material.Density / Grid.CellsPerBlock; // density is per cubic metre
+            mass += m;
+            weighted += Center(block.Local) * m;
+            friction += material.Friction * m;
+            bounce += material.Bounce * m;
+            hasWood |= !material.Shatters;
+        }
+        mass = Math.Max(mass, 0.1f);
+        var center = weighted / mass;
+        var reach = 0f;
+        foreach (var block in blocks)
+            reach = Math.Max(reach, Center(block.Local).DistanceSquaredTo(center));
+        return new MassPlan(mass, center, friction / mass, bounce / mass, hasWood, MathF.Sqrt(reach) + 0.87f * Cells.Size);
+    }
+
+    /// <summary>A body's collider boxes, worked out (see <see cref="PlanShapes"/>) but not made yet.</summary>
+    public sealed record ShapePlan(int Grid, List<Core.Physics.BlockBox> Solid, List<Core.Physics.BlockBox> Leaves);
+
+    /// <summary>Works out the boxes for <see cref="SetShapes"/>; safe on any thread.</summary>
+    private ShapePlan PlanShapes(List<BodyBlock> blocks, bool leavesOnly = false)
+    {
+        bool Shatters(ushort id) => _content.Block(id).Material.Shatters;
+        var hasWood = blocks.Any(b => !Shatters(b.Id));
+        var grid = blocks.Count > CoarseAbove ? 2 : 1;
+
+        // Wood (and leaves, in a body with no wood), on the body.
+        var solid = new Dictionary<(int X, int Y, int Z), int>();
+        var leaves = new HashSet<(int X, int Y, int Z)>();
+        foreach (var b in blocks)
+        {
+            if (hasWood && Shatters(b.Id))
+            {
+                leaves.Add((FloorDiv(b.Local.X, Grid.BlockCells), FloorDiv(b.Local.Y, Grid.BlockCells), FloorDiv(b.Local.Z, Grid.BlockCells)));
+                continue;
+            }
+            if (leavesOnly)
+                continue;
+            var key = (FloorDiv(b.Local.X, grid), FloorDiv(b.Local.Y, grid), FloorDiv(b.Local.Z, grid));
+            var kind = Shatters(b.Id) ? 1 : 0;
+            solid[key] = solid.TryGetValue(key, out var k) ? Math.Min(k, kind) : kind;
+        }
+        return new ShapePlan(grid, [.. Core.Physics.BoxMerger.Merge(solid.Keys, p => solid[p])], [.. Core.Physics.BoxMerger.Merge(leaves, _ => 1)]);
+    }
+
+    /// <summary>
+    /// Adds merged boxes (counted in steps of <paramref name="grid"/> cells) as collision shapes:
+    /// straight to the body as shape owners (no node per box), with box shapes of one size shared.
+    /// </summary>
+    private static void AddBoxes(CollisionObject3D obj, IEnumerable<Core.Physics.BlockBox> boxes, int grid)
+    {
         foreach (var box in boxes)
         {
-            var size = new Vector3(box.Size.X, box.Size.Y, box.Size.Z);
-            var shrink = box.Kind == 1 ? 0.15f : 2 * BoxInset;
-            obj.AddChild(new CollisionShape3D
-            {
-                Shape = new BoxShape3D { Size = size - new Vector3(shrink, shrink, shrink) },
-                Position = new Vector3(box.Min.X, box.Min.Y, box.Min.Z) + size / 2,
-            });
+            var size = new Vector3(box.Size.X, box.Size.Y, box.Size.Z) * (grid * Cells.Size);
+            var inset = box.Kind == 1 ? LeafInset : BoxInset;
+            // Never shrink a thin box away: at most 40% of it on each axis.
+            var shrink = new Vector3(Math.Min(2 * inset, size.X * 0.4f), Math.Min(2 * inset, size.Y * 0.4f), Math.Min(2 * inset, size.Z * 0.4f));
+            var owner = obj.CreateShapeOwner(obj);
+            obj.ShapeOwnerSetTransform(owner, new Transform3D(Basis.Identity, new Vector3(box.Min.X, box.Min.Y, box.Min.Z) * (grid * Cells.Size) + size / 2));
+            obj.ShapeOwnerAddShape(owner, BoxOf(size - shrink));
         }
     }
 
-    /// <summary>A body's mesh, made by the terrain mesher from its blocks, in body-local coordinates.</summary>
-    private MeshInstance3D BuildModel(Vector3I origin, List<BodyBlock> blocks)
+    /// <summary>A box shape of a size, shared by every collider box that size.</summary>
+    private static BoxShape3D BoxOf(Vector3 size)
     {
-        // The mesher works like a chunk: it only draws faces whose lower block lies inside the
-        // chunk, leaving faces on the low edges to the neighbor. A body has no neighbors, so its
-        // blocks sit one block in from the low edges, and every face gets drawn.
-        var size = 1;
-        foreach (var b in blocks)
-            size = Math.Max(size, Math.Max(b.Local.X, Math.Max(b.Local.Y, b.Local.Z)) + 2);
-        var n = size + 2;
-        var samples = new ushort[n * n * n];
-        bool[]? worked = null;
-        byte[]? rotations = null;
+        if (!Boxes.TryGetValue(size, out var shape))
+            Boxes[size] = shape = new BoxShape3D { Size = size };
+        return shape;
+    }
+
+    private static readonly Dictionary<Vector3, BoxShape3D> Boxes = [];
+
+    private static int FloorDiv(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
+
+    /// <summary>How hard a body with wood must hit something for its leaves to burst off, in m/s.</summary>
+    private const float ShedHit = 1.5f;
+
+    /// <summary>How far over a felled tree must have tipped before a hit sheds its crown: the cosine of the angle (40°).</summary>
+    private const float ShedTilt = 0.77f;
+
+    /// <summary>
+    /// Adds every leaf of a body with wood to <paramref name="broken"/>: they burst off in a
+    /// shower of particles (and drop nothing), so a felled tree is quick to chop up and cheap to
+    /// simulate. Happens when it lands hard, or when it comes to rest.
+    /// </summary>
+    private void ShedLeaves(Body body, HashSet<int> broken)
+    {
+        body.Shed = true;
+        body.Rigid.AngularDamp = Math.Max(body.Rigid.AngularDamp, BareTreeAngularDamp);
+        for (var i = 0; i < body.Blocks.Count; i++)
+            if (_content.Block(body.Blocks[i].Id).Material.Shatters)
+                broken.Add(i);
+    }
+
+    /// <summary>
+    /// When a body with wood comes to rest, its leaves that ended up inside the ground (they pass
+    /// through it, see <see cref="SetShapes"/>) are crushed: gone, with a rustle of particles.
+    /// </summary>
+    private void CrushBuried(Body body)
+    {
+        if (_world is null || !body.HasWood)
+            return;
+        if (!body.Shed)
+        {
+            // Came to rest without landing hard (it slid off its stump): the leaves go now.
+            var all = new HashSet<int>();
+            ShedLeaves(body, all);
+            if (all.Count > 0)
+                Break(body, all, drops: false);
+            return;
+        }
+        var transform = body.Rigid.Transform;
+        var crushed = new HashSet<int>();
+        for (var i = 0; i < body.Blocks.Count; i++)
+        {
+            var cell = body.Blocks[i];
+            if (!_content.Block(cell.Id).Material.Shatters)
+                continue;
+            var at = transform * (((Vector3)cell.Local + new Vector3(0.5f, 0.5f, 0.5f)) * Cells.Size);
+            if (_world.IsSolid(Cells.At(at)))
+                crushed.Add(i);
+        }
+        if (crushed.Count > 0)
+            Break(body, crushed, drops: false);
+    }
+
+    /// <summary>A body's mesh, made by the terrain mesher from its cells, in body-local metres.</summary>
+    /// <summary>A body's mesh, worked out from its cells (safe on any thread). <see cref="FinishModel"/> makes the node.</summary>
+    /// <summary>
+    /// A body's model, in body-local metres: its cells meshed, as a node not yet in the tree. Safe
+    /// on any thread (nodes outside the tree may be built anywhere, and the rendering server takes
+    /// calls from any thread), so new and changed bodies have it made in the background.
+    /// </summary>
+    private MeshInstance3D BuildModel(Vector3I origin, List<BodyBlock> blocks) => FinishModel(origin, PrepareModel(blocks));
+
+    private (Vector3I Low, ChunkStreamer.PackedMesh Mesh) PrepareModel(List<BodyBlock> blocks)
+    {
+        // Meshed in the smallest box around its cells (a felled pine is tall and thin).
+        var low = blocks[0].Local;
+        var high = low;
         foreach (var b in blocks)
         {
-            var index = (b.Local.X + 2) + (b.Local.Y + 2) * n + (b.Local.Z + 2) * n * n;
+            low = new Vector3I(Math.Min(low.X, b.Local.X), Math.Min(low.Y, b.Local.Y), Math.Min(low.Z, b.Local.Z));
+            high = new Vector3I(Math.Max(high.X, b.Local.X), Math.Max(high.Y, b.Local.Y), Math.Max(high.Z, b.Local.Z));
+        }
+        var size = high - low + Vector3I.One;
+        int nx = size.X + 2, ny = size.Y + 2;
+        var samples = new ushort[nx * ny * (size.Z + 2)];
+        byte[]? rotations = null, phases = null;
+        foreach (var b in blocks)
+        {
+            var p = b.Local - low;
+            var index = (p.X + 1) + (p.Y + 1) * nx + (p.Z + 1) * nx * ny;
             samples[index] = b.Id;
-            if (b.Worked)
-                (worked ??= new bool[samples.Length])[index] = true;
             if (b.Rotation != 0)
                 (rotations ??= new byte[samples.Length])[index] = b.Rotation;
+            if (b.Phase != 0)
+                (phases ??= new byte[samples.Length])[index] = b.Phase;
         }
-        var start = origin - Vector3I.One;
-        var mesh = _mesher.Mesh(samples, size, ToBlockPos(start), worked, rotations: rotations);
+        return (low, ChunkStreamer.Pack(_mesher.Mesh(samples, size.X, size.Y, size.Z, rotations: rotations, cellSize: Cells.Size, phases: phases)));
+    }
 
+    /// <summary>A body's model from its prepared mesh, in body-local metres (see <see cref="BuildModel"/>).</summary>
+    private MeshInstance3D FinishModel(Vector3I origin, (Vector3I Low, ChunkStreamer.PackedMesh Mesh) prepared)
+    {
+        var (low, mesh) = prepared;
+
+        // Textures are projected from where the cells were in the world, so they don't change when they come loose.
         var material = BlockTextureAtlas.For(_content).CreateTerrainMaterial();
         var cutout = BlockTextureAtlas.For(_content).CreateTerrainMaterial(cutout: true);
         foreach (var m in (ShaderMaterial[])[material, cutout])
         {
             m.SetShaderParameter("object_space", true);
-            m.SetShaderParameter("grid_offset", (Vector3)start);
+            m.SetShaderParameter("grid_offset", Cells.Corner(ToBlockPos(origin + low)));
         }
         return new MeshInstance3D
         {
             Mesh = mesh.IsEmpty ? null : ChunkStreamer.ToArrayMesh(mesh, material, cutout),
-            Position = -Vector3.One, // mesh coordinates count from one block below and behind the body's
+            Position = (Vector3)low * Cells.Size, // mesh coordinates count from the lowest corner of that box
         };
     }
 
@@ -804,30 +1211,75 @@ public partial class BlockBodies : Node3D
 
     // ── Helpers ──────────────────────────────────────────────────────────────
 
-    private static Vector3 Center(Vector3I local) => (Vector3)local + new Vector3(0.5f, 0.5f, 0.5f);
+    /// <summary>A body cell's center, body-local, in metres.</summary>
+    private static Vector3 Center(Vector3I local) => ((Vector3)local + new Vector3(0.5f, 0.5f, 0.5f)) * Cells.Size;
+
+    /// <summary>The body cell a body-local point (in metres) is in.</summary>
+    private static Vector3I CellAt(Vector3 local) =>
+        new(Mathf.FloorToInt(local.X / Cells.Size), Mathf.FloorToInt(local.Y / Cells.Size), Mathf.FloorToInt(local.Z / Cells.Size));
 
     private static BlockPos ToBlockPos(Vector3I v) => new(v.X, v.Y, v.Z);
 
+    /// <summary>
+    /// A body's cells for sending: the box around them (lowest corner and size), then every cell
+    /// of the box in order as runs of (length, value), value 0 for empty. A felled tree is
+    /// thousands of cells but only a few hundred runs.
+    /// </summary>
     private static int[] Pack(List<BodyBlock> blocks)
     {
-        var packed = new int[blocks.Count * 5];
-        for (var i = 0; i < blocks.Count; i++)
+        if (blocks.Count == 0)
+            return [];
+        var low = blocks[0].Local;
+        var high = low;
+        foreach (var b in blocks)
         {
-            var b = blocks[i];
-            packed[i * 5] = b.Local.X;
-            packed[i * 5 + 1] = b.Local.Y;
-            packed[i * 5 + 2] = b.Local.Z;
-            packed[i * 5 + 3] = b.Id;
-            packed[i * 5 + 4] = (b.Worked ? 1 : 0) | (b.Rotation << 1);
+            low = new Vector3I(Math.Min(low.X, b.Local.X), Math.Min(low.Y, b.Local.Y), Math.Min(low.Z, b.Local.Z));
+            high = new Vector3I(Math.Max(high.X, b.Local.X), Math.Max(high.Y, b.Local.Y), Math.Max(high.Z, b.Local.Z));
         }
-        return packed;
+        var size = high - low + Vector3I.One;
+        var values = new int[size.X * size.Y * size.Z];
+        foreach (var b in blocks)
+        {
+            var p = b.Local - low;
+            values[p.X + size.X * (p.Y + size.Y * p.Z)] = 1 | (b.Id << 1) | ((b.Worked ? 1 : 0) << 17) | ((b.Rotation & 7) << 18) | (b.Phase << 21);
+        }
+        var packed = new List<int> { low.X, low.Y, low.Z, size.X, size.Y, size.Z };
+        for (var i = 0; i < values.Length;)
+        {
+            var start = i;
+            while (i < values.Length && values[i] == values[start])
+                i++;
+            packed.Add(i - start);
+            packed.Add(values[start]);
+        }
+        return packed.ToArray();
     }
 
     private static List<BodyBlock> Unpack(int[] packed)
     {
-        var blocks = new List<BodyBlock>(packed.Length / 5);
-        for (var i = 0; i + 4 < packed.Length; i += 5)
-            blocks.Add(new BodyBlock(new Vector3I(packed[i], packed[i + 1], packed[i + 2]), (ushort)packed[i + 3], (packed[i + 4] & 1) != 0, (byte)(packed[i + 4] >> 1)));
+        var blocks = new List<BodyBlock>();
+        if (packed.Length < 6)
+            return blocks;
+        var low = new Vector3I(packed[0], packed[1], packed[2]);
+        var size = new Vector3I(packed[3], packed[4], packed[5]);
+        var volume = (long)size.X * size.Y * size.Z;
+        if (size.X <= 0 || size.Y <= 0 || size.Z <= 0 || volume > 1 << 24)
+            return blocks;
+        var at = 0;
+        for (var r = 6; r + 1 < packed.Length; r += 2)
+        {
+            var length = packed[r];
+            var value = packed[r + 1];
+            if (length < 0 || at + length > volume)
+                break;
+            if ((value & 1) != 0)
+                for (var i = at; i < at + length; i++)
+                {
+                    var p = new Vector3I(i % size.X, i / size.X % size.Y, i / (size.X * size.Y));
+                    blocks.Add(new BodyBlock(low + p, (ushort)((value >> 1) & 0xFFFF), ((value >> 17) & 1) != 0, (byte)((value >> 18) & 7), (byte)((value >> 21) & 63)));
+                }
+            at += length;
+        }
         return blocks;
     }
 
@@ -847,37 +1299,102 @@ public partial class BlockBodies : Node3D
         }
     }
 
-    private sealed class Body(int id, Vector3I origin, List<BodyBlock> blocks, ContactBody rigid, bool drops)
+    /// <summary>How a body moved at one moment: enough to work out any of its cells' velocity then.</summary>
+    private readonly record struct Motion(Vector3 Linear, Vector3 Angular, Transform3D Transform, Vector3 CenterOfMass)
+    {
+        public static Motion Of(RigidBody3D rigid) =>
+            new(rigid.LinearVelocity, rigid.AngularVelocity, rigid.Transform, rigid.Transform * rigid.CenterOfMass);
+
+        /// <summary>The velocity of a cell's center.</summary>
+        public Vector3 At(Vector3I local) => Linear + Angular.Cross(Transform * Center(local) - CenterOfMass);
+    }
+
+    /// <summary>A body's cells, with a lookup from position to index.</summary>
+    private abstract class CellSet(List<BodyBlock> blocks)
+    {
+        private List<BodyBlock> _blocks = blocks;
+        private Dictionary<Vector3I, int>? _index;
+
+        public List<BodyBlock> Blocks
+        {
+            get => _blocks;
+            set
+            {
+                _blocks = value;
+                _index = null;
+            }
+        }
+
+        /// <summary>The index of the cell at <paramref name="local"/>, or −1.</summary>
+        public int IndexOf(Vector3I local)
+        {
+            if (_index is null)
+            {
+                _index = new Dictionary<Vector3I, int>(_blocks.Count);
+                for (var i = 0; i < _blocks.Count; i++)
+                    _index[_blocks[i].Local] = i;
+            }
+            return _index.TryGetValue(local, out var index) ? index : -1;
+        }
+    }
+
+    private sealed class Body(int id, Vector3I origin, List<BodyBlock> blocks, ContactBody rigid, bool drops) : CellSet(blocks)
     {
         public int Id { get; } = id;
-        /// <summary>The world block its block coordinates count from (where it came loose).</summary>
+        /// <summary>The world cell its cell coordinates count from (where it came loose).</summary>
         public Vector3I Origin { get; } = origin;
-        public List<BodyBlock> Blocks { get; set; } = blocks;
         public ContactBody Rigid { get; } = rigid;
         public bool Drops { get; } = drops;
         public MeshInstance3D? Model { get; set; }
         public double Age { get; set; }
         public bool SentResting { get; set; }
-        /// <summary>How far its blocks reach from its center of mass.</summary>
+        /// <summary>How far its cells reach from its center of mass, in metres.</summary>
         public float Radius { get; set; }
-        /// <summary>Each block's velocity last step, to measure hits; null to start over.</summary>
-        public Dictionary<Vector3I, Vector3>? Previous { get; set; }
-        public Vector3? PreviousLinear { get; set; }
-        /// <summary>Each block's change of velocity over the last step.</summary>
-        public Dictionary<Vector3I, Vector3>? LastChange { get; set; }
+
+        /// <summary>Whether it has anything sturdier than shattering material (wood under the leaves), which leaves can't hold up.</summary>
+        public bool HasWood { get; set; }
+
+        /// <summary>Whether its leaves buried in the ground have been crushed since it last came to rest.</summary>
+        public bool CrushedBuried { get; set; }
+
+        /// <summary>Whether its leaves have burst off (see <see cref="ShedLeaves"/>).</summary>
+        public bool Shed { get; set; }
+
+        /// <summary>While tipping over (see <see cref="Tip"/>): the axis and speed it's kept turning at.</summary>
+        public (Vector3 Axis, float Speed)? Tipping { get; set; }
+
+        /// <summary>Counts model rebuilds, so only the latest background one is shown.</summary>
+        public int ModelVersion { get; set; }
+
+        /// <summary>A model meshed ahead of time for a new body (see <see cref="Prepare"/>), used once.</summary>
+        public MeshInstance3D? ReadyModel { get; set; }
+
+        /// <summary>Mass worked out ahead of time for a new body (see <see cref="Prepare"/>), used once.</summary>
+        public MassPlan? ReadyMass { get; set; }
+
+        /// <summary>Kept still until released (see <see cref="Spawn"/>).</summary>
+        public bool Held { get; set; }
+
+        /// <summary>Colliders worked out ahead of time for a new body (see <see cref="Prepare"/>), used once.</summary>
+        public ShapePlan? ReadyShapes { get; set; }
+        /// <summary>How it moved at the end of the last step, to measure hits against; null to start over.</summary>
+        public Motion? Previous { get; set; }
+        /// <summary>How it moved at the start of the last step and at the end of the one before: that step's change, for contacts reported late.</summary>
+        public Motion? LastStart { get; set; }
+        public Motion? LastPrevious { get; set; }
         /// <summary>How long it has been barely moving (see <c>Settle</c>).</summary>
         public double Settling { get; set; }
         /// <summary>When (by <see cref="Age"/>) it last made an impact sound.</summary>
         public double LastNoise { get; set; } = double.NegativeInfinity;
-
-        public int IndexOf(Vector3I local) => Blocks.FindIndex(b => b.Local == local);
     }
 
-    private sealed class View(Vector3I origin, List<BodyBlock> blocks, ItemView node, StaticBody3D collider)
+    private sealed class View(Vector3I origin, List<BodyBlock> blocks, ItemView node, StaticBody3D collider) : CellSet(blocks)
     {
         public Vector3I Origin { get; } = origin;
-        public List<BodyBlock> Blocks { get; set; } = blocks;
         public ItemView Node { get; } = node;
         public StaticBody3D Collider { get; } = collider;
+
+        /// <summary>Counts model rebuilds, so only the latest background one is shown.</summary>
+        public int ModelVersion { get; set; }
     }
 }

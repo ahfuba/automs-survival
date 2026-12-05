@@ -1,19 +1,20 @@
 # Automs Survival (working title)
 
-A procedurally generated survival builder, made for multiplayer. Gather, build, fight monsters, and engineer working machines and vehicles. The world is voxels underneath, so digging and building stay clean, but natural terrain is smooth rather than blocky.
+A procedurally generated survival builder, made for multiplayer. Gather, build, fight monsters, and engineer working machines and vehicles. The world is a fine voxel grid (¼ m cells under 1 m blocks), so digging and building stay clean while the ground gets soft steps and bumps instead of a staircase of whole blocks.
 
 > **Early development.** What's here is the world foundation and the start of the survival loop. Expect things to change and break.
 
 ## What works so far
 
-- Seeded terrain with smooth natural shapes, and crisp blocks wherever a player has dug or built
-- Mining with break times, placing blocks, item drops and pickup
+- Seeded terrain on a ¼ m grid: 1 m blocks that can sit at any ¼ m offset, and natural ground with small steps you walk up without jumping
+- Mining with break times, placing blocks, item drops and pickup. Pickaxes break a whole block; the chisel works on single cells.
 - Inventory, hotbar, and crafting (2 × 2 in the inventory, 3 × 3 at a workbench)
 - Block physics: anything that loses its connection to the ground falls as one body, and cut trees topple from the cut. Every block has a physical material (weight, friction, how hard a hit it takes, and more).
 - Footstep sounds for each ground type, and leaves rustle when broken
-- Tree designs: build a tree in game and save it, and the world grows your designs
+- Trees shaped after real oaks and pines that topple when cut. You can also build a tree in game and save it as a design the world grows.
 - Block rotation: logs lie along the face you place them against; blocks with a front face toward you
 - Multiplayer: host a game, join one, or run a dedicated server
+- Built for steady frame rates: players and items collide with the voxel grid directly, chunks go straight to the renderer, and heavy work runs on background threads within a per-frame budget (see "Performance architecture" in the plan)
 
 The full design and roadmap are in [PLAN.md](PLAN.md).
 
@@ -42,16 +43,17 @@ Add `-Name Alex` to set your player name, or `-Seed 12345` to pick a world seed.
 | Key | Action |
 |---|---|
 | W A S D | Move |
-| Space | Jump |
+| Space | Jump (flying: go up) |
 | Ctrl | Sprint |
-| Shift | Sneak (you won't walk off edges) |
+| Shift | Sneak, so you won't walk off edges (flying: go down) |
 | Left mouse | Break a block |
 | Right mouse | Place a block or use a workbench |
 | Middle mouse | Pick the block you're looking at |
 | 1–9 or mouse wheel | Choose a hotbar slot |
-| E | Inventory |
+| E | Inventory (R in it sorts) |
 | Q | Drop one item (Ctrl+Q drops the stack) |
 | F | Toggle flying |
+| F3 | Debug overlay |
 | F4 | Toggle creative mode |
 | F5 | Toggle third-person camera |
 | F7 | Save the tree you're aiming at as a tree design (see [assets/trees](assets/trees/README.md)) |

@@ -31,7 +31,8 @@ public sealed record PlayerRecord
 /// </remarks>
 public sealed class WorldSave
 {
-    public const int FormatVersion = 1;
+    /// <summary>2: the quarter-metre grid (1 m blocks before it are not read).</summary>
+    public const int FormatVersion = 2;
 
     private static readonly JsonSerializerOptions Json = new()
     {
@@ -77,7 +78,10 @@ public sealed class WorldSave
         if (meta.FormatVersion > FormatVersion)
             throw new InvalidDataException(
                 $"This world was saved by a newer version (format {meta.FormatVersion}); this build reads up to {FormatVersion}.");
-        // Older formats would be migrated here.
+        if (meta.FormatVersion < 2)
+            throw new InvalidDataException(
+                "This world was made with 1 m blocks, before the quarter-metre grid; it can't be opened. Start a new world.");
+        // Later formats would be migrated here.
 
         var save = new WorldSave(directory, meta.Settings, content);
         save.ReadPlayers();

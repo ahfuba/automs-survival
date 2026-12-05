@@ -3,6 +3,7 @@ using Automs.Core.Items;
 using Automs.Core.World;
 using Automs.Game.Net;
 using Automs.Game.Player;
+using Automs.Game.World;
 using Godot;
 
 namespace Automs.Game.Ui;
@@ -272,7 +273,7 @@ public partial class InventoryScreen : Control
             Layout();
         // Walking away from the workbench (or it being broken) closes the screen.
         if (_workbench is { } bench && (!_net.IsWorkbench(bench) ||
-            _player.GlobalPosition.DistanceTo(new Vector3(bench.X + 0.5f, bench.Y + 0.5f, bench.Z + 0.5f)) > WorkbenchRange))
+            _player.GlobalPosition.DistanceTo(Cells.Center(bench)) > WorkbenchRange))
             Close();
         if (_net.LocalInventory.Version != _shownVersion)
         {

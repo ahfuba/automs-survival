@@ -4,8 +4,8 @@ using Godot;
 namespace Automs.Game.World;
 
 /// <summary>
-/// The cracks that spread over a block while someone is breaking it: yours and other players'.
-/// Drawn with decals, so they follow the real surface whether it is smooth or blocky.
+/// The cracks that spread over what someone is breaking (a 1 m box, or one cell with a chisel):
+/// yours and other players'. Drawn with decals over the box, one crack texture across it.
 /// </summary>
 /// <remarks>
 /// The stages are <c>assets/textures/util/breaking_1.png</c>, <c>breaking_2.png</c>, … (as many as
@@ -16,11 +16,8 @@ public partial class BreakCracks : Node3D
     private const string Folder = "res://assets/textures/util/";
     private const int GeneratedStages = 10;
     private const int TextureSize = 16;
-    // The decal box is a little over a block, to catch rounded surfaces. The texture gets a
-    // transparent border to match, so its 16 pixels still cover exactly one block and line up
-    // with the block's own texture pixels.
-    private const int Padding = 2;
-    private const float BoxSize = (TextureSize + 2f * Padding) / TextureSize;
+    // The decal box is a hair bigger than the box being broken, to catch its faces.
+    private const float Margin = 0.02f;
 
     private static ImageTexture[]? _textures;
 
@@ -30,28 +27,31 @@ public partial class BreakCracks : Node3D
     public BreakCracks(VoxelWorld world)
     {
         _world = world;
-        _world.BlockChanged += OnBlockChanged;
+        _world.RegionChanged += OnRegionChanged;
     }
 
     public BreakCracks() : this(null!) { }
 
-    public override void _ExitTree() => _world.BlockChanged -= OnBlockChanged;
+    public override void _ExitTree() => _world.RegionChanged -= OnRegionChanged;
 
-    /// <summary>Shows cracks on a block at a given progress (0–1). The key identifies who is breaking.</summary>
-    public void Show(long key, BlockPos pos, float progress) =>
-        Place(key, pos, this, new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f)).Progress = progress;
+    /// <summary>Shows cracks over a box of cells at a given progress (0–1). The key identifies who is breaking.</summary>
+    public void Show(long key, BlockPos min, BlockPos max, float progress) =>
+        Place(key, (min, max), this, Cells.Center(min, max), Cells.Extent(min, max)).Progress = progress;
 
     /// <summary>
-    /// Shows cracks on a block of something that moves (a block body): attached to
-    /// <paramref name="parent"/>, on the block at <paramref name="local"/> in its coordinates.
+    /// Shows cracks on something that moves (a block body): attached to <paramref name="parent"/>,
+    /// over the box of its cells from <paramref name="min"/> to <paramref name="max"/> (inclusive, in its cells).
     /// </summary>
-    public void ShowOn(long key, Node3D parent, Vector3I local, float progress) =>
-        Place(key, (parent, local), parent, (Vector3)local + new Vector3(0.5f, 0.5f, 0.5f)).Progress = progress;
+    public void ShowOn(long key, Node3D parent, Vector3I min, Vector3I max, float progress)
+    {
+        var size = (Vector3)(max - min + Vector3I.One) * Cells.Size;
+        Place(key, (parent, min, max), parent, (Vector3)min * Cells.Size + size / 2, size).Progress = progress;
+    }
 
     /// <summary>Shows cracks that grow by themselves over <paramref name="seconds"/> (another player's breaking).</summary>
-    public void ShowTimed(long key, BlockPos pos, double seconds)
+    public void ShowTimed(long key, BlockPos min, BlockPos max, double seconds)
     {
-        var entry = Place(key, pos, this, new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f));
+        var entry = Place(key, (min, max), this, Cells.Center(min, max), Cells.Extent(min, max));
         entry.Progress = 0;
         entry.Duration = Math.Max(0.05, seconds);
     }
@@ -80,7 +80,7 @@ public partial class BreakCracks : Node3D
         }
     }
 
-    private Entry Place(long key, object target, Node3D parent, Vector3 center)
+    private Entry Place(long key, object target, Node3D parent, Vector3 center, Vector3 size)
     {
         if (_entries.TryGetValue(key, out var entry) && entry.Target.Equals(target) && IsInstanceValid(entry.Root))
             return entry;
@@ -92,7 +92,7 @@ public partial class BreakCracks : Node3D
         {
             var decal = new Decal
             {
-                Size = new Vector3(BoxSize, BoxSize, BoxSize),
+                Size = DecalSize(size, normal),
                 TextureAlbedo = Textures()[0],
                 NormalFade = 0.4f,
                 UpperFade = 0f,
@@ -108,6 +108,13 @@ public partial class BreakCracks : Node3D
         return entry;
     }
 
+    /// <summary>The decal's size in its own frame (its Y is the face normal), a hair over the box.</summary>
+    private static Vector3 DecalSize(Vector3 box, Vector3 normal)
+    {
+        var size = normal.Y != 0 ? box : normal.X != 0 ? new Vector3(box.Y, box.X, box.Z) : new Vector3(box.X, box.Z, box.Y);
+        return size + Vector3.One * Margin;
+    }
+
     /// <summary>A rotation whose up axis (the decal's projection side) is the given face normal.</summary>
     private static Basis FaceBasis(Vector3 normal)
     {
@@ -118,13 +125,17 @@ public partial class BreakCracks : Node3D
         return new Basis(new Quaternion(Vector3.Up, normal));
     }
 
-    private void OnBlockChanged(BlockPos pos, ushort oldId, ushort newId)
+    /// <summary>Cracks go away when what they were on changes (broken, or built over).</summary>
+    private void OnRegionChanged(BlockPos min, BlockPos max)
     {
-        foreach (var key in _entries.Where(e => e.Value.Target.Equals(pos)).Select(e => e.Key).ToList())
+        foreach (var key in _entries.Where(e => e.Value.Target is (BlockPos a, BlockPos b) && Touches(a, b, min, max)).Select(e => e.Key).ToList())
             Hide(key);
     }
 
-    /// <summary>The crack stages, loaded (or generated) on first use, each padded to the decal box.</summary>
+    private static bool Touches(BlockPos a, BlockPos b, BlockPos min, BlockPos max) =>
+        a.X <= max.X && b.X >= min.X && a.Y <= max.Y && b.Y >= min.Y && a.Z <= max.Z && b.Z >= min.Z;
+
+    /// <summary>The crack stages, loaded (or generated) on first use.</summary>
     private static ImageTexture[] Textures()
     {
         if (_textures is not null)
@@ -138,20 +149,16 @@ public partial class BreakCracks : Node3D
         else
             GD.Print($"Breaking stages: {images.Count} loaded from {Folder}");
 
-        _textures = [.. images.Select(image => ImageTexture.CreateFromImage(Padded(image)))];
+        _textures = [.. images.Select(image => ImageTexture.CreateFromImage(WithMipmaps(image)))];
         return _textures;
     }
 
-    /// <summary>The 16 × 16 image centered in a transparent border, with mipmaps.</summary>
-    private static Image Padded(Image image)
+    private static Image WithMipmaps(Image image)
     {
-        var size = TextureSize + 2 * Padding;
-        var source = (Image)image.Duplicate();
-        source.ClearMipmaps();
-        var padded = Image.CreateEmpty(size, size, false, Image.Format.Rgba8);
-        padded.BlitRect(source, new Rect2I(0, 0, TextureSize, TextureSize), new Vector2I(Padding, Padding));
-        padded.GenerateMipmaps();
-        return padded;
+        var copy = (Image)image.Duplicate();
+        copy.Convert(Image.Format.Rgba8);
+        copy.GenerateMipmaps();
+        return copy;
     }
 
     /// <summary>Stand-in stages from one random crack pattern, revealed a bit more each stage.</summary>
@@ -194,7 +201,7 @@ public partial class BreakCracks : Node3D
 
     private sealed class Entry(object target, Node3D root, List<Decal> decals)
     {
-        /// <summary>What is cracking: a world block position, or a (node, block) pair.</summary>
+        /// <summary>What is cracking: a box of world cells (min, max), or a (node, cell) pair.</summary>
         public object Target { get; } = target;
         public Node3D Root { get; } = root;
         public List<Decal> Decals { get; } = decals;

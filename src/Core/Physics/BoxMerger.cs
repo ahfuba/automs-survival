@@ -67,4 +67,51 @@ public static class BoxMerger
         }
         return boxes;
     }
+
+    /// <summary>
+    /// Merges the filled cells of a dense box (index <c>x + sizeX * (y + sizeY * z)</c>) into
+    /// boxes, the same way as <see cref="Merge"/> but without hashing: fast enough for whole
+    /// chunks of terrain.
+    /// </summary>
+    public static List<BlockBox> MergeGrid(ReadOnlySpan<bool> filled, int sizeX, int sizeY, int sizeZ)
+    {
+        var open = filled.ToArray();
+        var boxes = new List<BlockBox>();
+        int At(int x, int y, int z) => x + sizeX * (y + sizeY * z);
+        for (var z0 = 0; z0 < sizeZ; z0++)
+        for (var y0 = 0; y0 < sizeY; y0++)
+        for (var x0 = 0; x0 < sizeX; x0++)
+        {
+            if (!open[At(x0, y0, z0)])
+                continue;
+            var sx = 1;
+            while (x0 + sx < sizeX && open[At(x0 + sx, y0, z0)])
+                sx++;
+            var sy = 1;
+            while (y0 + sy < sizeY && RowOpen(open, x0, sx, y0 + sy, z0))
+                sy++;
+            var sz = 1;
+            while (z0 + sz < sizeZ && SlabOpen(open, x0, sx, y0, sy, z0 + sz))
+                sz++;
+            for (var z = z0; z < z0 + sz; z++)
+            for (var y = y0; y < y0 + sy; y++)
+                Array.Fill(open, false, At(x0, y, z), sx);
+            boxes.Add(new BlockBox((x0, y0, z0), (sx, sy, sz), 0));
+        }
+        return boxes;
+
+        bool RowOpen(bool[] o, int x, int sx, int y, int z)
+        {
+            var start = At(x, y, z);
+            return Array.IndexOf(o, false, start, sx) < 0;
+        }
+
+        bool SlabOpen(bool[] o, int x, int sx, int y, int sy, int z)
+        {
+            for (var yy = y; yy < y + sy; yy++)
+                if (!RowOpen(o, x, sx, yy, z))
+                    return false;
+            return true;
+        }
+    }
 }

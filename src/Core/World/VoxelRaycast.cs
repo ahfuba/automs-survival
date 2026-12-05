@@ -2,16 +2,29 @@ using System.Numerics;
 
 namespace Automs.Core.World;
 
-/// <summary>The result of a voxel raycast: the block hit and the face it was entered through.</summary>
-public readonly record struct VoxelHit(BlockPos Block, BlockPos Face, float Distance)
+/// <summary>
+/// The result of a voxel raycast: the cell hit, the face it was entered through, how far along
+/// the ray, and where the ray met it (in the units the ray was cast in).
+/// </summary>
+public readonly record struct VoxelHit(BlockPos Block, BlockPos Face, float Distance, Vector3 Point = default)
 {
     /// <summary>The empty cell in front of the hit face, where a placed block would go.</summary>
     public BlockPos Adjacent => Block.Offset(Face.X, Face.Y, Face.Z);
 }
 
-/// <summary>Walks the block grid along a ray (Amanatides–Woo), cell by cell, without physics.</summary>
+/// <summary>Walks the cell grid along a ray (Amanatides–Woo), cell by cell, without physics.</summary>
 public static class VoxelRaycast
 {
+    /// <summary>
+    /// Casts a ray given in metres through the cell grid. The hit's distance is in metres; its
+    /// point is in cells (a cell is 1 × 1 × 1 there), ready for <see cref="Brush"/>.
+    /// </summary>
+    public static VoxelHit? CastMeters(Vector3 originMeters, Vector3 direction, float maxMeters, Func<BlockPos, bool> isSolid)
+    {
+        var hit = Cast(originMeters * Grid.CellsPerMeter, direction, maxMeters * Grid.CellsPerMeter, isSolid);
+        return hit is { } h ? h with { Distance = h.Distance * Grid.CellSize } : null;
+    }
+
     public static VoxelHit? Cast(Vector3 origin, Vector3 direction, float maxDistance, Func<BlockPos, bool> isSolid)
     {
         if (direction.LengthSquared() < 1e-12f)
@@ -35,7 +48,7 @@ public static class VoxelRaycast
         {
             var pos = new BlockPos(x, y, z);
             if (isSolid(pos))
-                return new VoxelHit(pos, face, t);
+                return new VoxelHit(pos, face, t, origin + direction * t);
 
             if (tMaxX < tMaxY && tMaxX < tMaxZ)
             {

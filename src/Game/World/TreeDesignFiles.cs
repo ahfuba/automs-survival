@@ -43,6 +43,14 @@ public static class TreeDesignFiles
         return designs;
     }
 
+    /// <summary>Saves a design as <c>{name}.json</c>, replacing any design of that name.</summary>
+    public static void SaveAs(string name, TreeDesign design)
+    {
+        var folder = ProjectSettings.GlobalizePath(Folder);
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, name + ".json"), design.ToJson());
+    }
+
     /// <summary>Saves a new design as <c>{grows}_{n}.json</c> with the first free number. Returns its name.</summary>
     public static string Save(TreeDesign design)
     {

@@ -4,8 +4,8 @@ namespace Automs.Core.World;
 
 /// <summary>
 /// Works out which part of a tree comes down when a log is cut: the natural logs that no longer
-/// stand on anything, plus the leaves that belong to them. The caller removes those blocks from
-/// the world and lets them fall as one body.
+/// stand on anything, plus the leaves that belong to them. The caller removes those cells from
+/// the world and lets them fall as one body. Works on cells (a 1 m log is 4 × 4 × 4 of them).
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
@@ -14,16 +14,17 @@ namespace Automs.Core.World;
 /// <item>A group of connected logs stands if any of them rests on a solid block that isn't part
 /// of a tree. Touching a hillside from the side doesn't hold a tree up.</item>
 /// <item>Leaves go with the logs they are closest to (through other leaves), within a few
-/// blocks, so a felled tree doesn't strip the crown off a neighbor.</item>
+/// metres, so a felled tree doesn't strip the crown off a neighbor.</item>
 /// <item>Bounded: a log group bigger than <see cref="MaxLogs"/> counts as standing.</item>
 /// </list>
 /// </remarks>
 public sealed class TreeFelling
 {
-    public const int MaxLogs = 256;
+    /// <summary>The most log cells that can fall at once (256 m³ of trunk); a bigger group counts as standing.</summary>
+    public const int MaxLogs = 256 * Grid.CellsPerBlock;
 
-    /// <summary>How far (in steps through leaves) leaves can be from their log and still come along.</summary>
-    public const int LeafReach = 6;
+    /// <summary>How far (in cell steps through leaves, 6 m) leaves can be from their log and still come along.</summary>
+    public const int LeafReach = 6 * Grid.CellsPerMeter;
 
     private readonly GameContent _content;
     private readonly bool[] _log;
@@ -45,19 +46,91 @@ public sealed class TreeFelling
     public bool IsLeaves(ushort id) => _leaves[id];
 
     /// <summary>
-    /// After the block at <paramref name="removed"/> has been cleared: the natural tree blocks that
-    /// lost their footing, logs first. Empty when nothing falls (or the block wasn't a log).
+    /// After the cell at <paramref name="removed"/> has been cleared: the natural tree cells that
+    /// lost their footing, logs first. Empty when nothing falls (or the cell wasn't a log).
     /// </summary>
-    public List<(BlockPos Pos, ushort Id)> Detached(VoxelWorld world, BlockPos removed, ushort removedId)
+    public List<(BlockPos Pos, ushort Id)> Detached(VoxelWorld world, BlockPos removed, ushort removedId) =>
+        Detached(world, [(removed, removedId)]);
+
+    /// <summary>
+    /// After the cells in <paramref name="removed"/> have been cleared (one break): the natural
+    /// tree cells that lost their footing, logs first. Empty when nothing falls (or no log was cut).
+    /// </summary>
+    /// <summary>
+    /// The natural logs left holding a trunk up after a cut that took at least half of it: what's
+    /// left of the trunk in the layers the cut went through, next to it. Trunks are thicker than
+    /// a 1 m cut, so cutting halfway through is enough to fell a tree; the rest snaps (the caller
+    /// breaks these, then works out what falls). Empty if the cut took less than half.
+    /// </summary>
+    public List<BlockPos> Hinge(VoxelWorld world, IReadOnlyCollection<(BlockPos Pos, ushort Id)> removed)
+    {
+        var cut = removed.Where(r => _log[r.Id]).Select(r => r.Pos).ToList();
+        if (cut.Count == 0)
+            return [];
+        int minY = cut.Min(p => p.Y), maxY = cut.Max(p => p.Y);
+        int minX = cut.Min(p => p.X) - HingeReach, maxX = cut.Max(p => p.X) + HingeReach;
+        int minZ = cut.Min(p => p.Z) - HingeReach, maxZ = cut.Max(p => p.Z) + HingeReach;
+        // What's left of the trunk in those layers: natural logs joined to the cut sideways.
+        var cutSet = cut.ToHashSet();
+        var left = new HashSet<BlockPos>();
+        var queue = new Queue<BlockPos>(cut);
+        while (queue.Count > 0)
+        {
+            var pos = queue.Dequeue();
+            for (var dz = -1; dz <= 1; dz++)
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                var next = new BlockPos(pos.X + dx, pos.Y, pos.Z + dz);
+                if (next.X < minX || next.X > maxX || next.Z < minZ || next.Z > maxZ || cutSet.Contains(next) || left.Contains(next))
+                    continue;
+                if (!IsNaturalLog(world, next))
+                    continue;
+                left.Add(next);
+                queue.Enqueue(next);
+            }
+        }
+        if (left.Count == 0)
+            return [];
+        // The whole trunk just above the cut, for how much of it is gone (earlier cuts count too).
+        var above = new HashSet<BlockPos>();
+        var layer = new Queue<BlockPos>();
+        foreach (var p in cut.Concat(left))
+        {
+            var up = p with { Y = maxY + 1 };
+            if (IsNaturalLog(world, up) && above.Add(up))
+                layer.Enqueue(up);
+        }
+        while (layer.Count > 0)
+        {
+            var pos = layer.Dequeue();
+            for (var dz = -1; dz <= 1; dz++)
+            for (var dx = -1; dx <= 1; dx++)
+            {
+                var next = new BlockPos(pos.X + dx, pos.Y, pos.Z + dz);
+                if (next.X >= minX && next.X <= maxX && next.Z >= minZ && next.Z <= maxZ && !above.Contains(next) && IsNaturalLog(world, next))
+                {
+                    above.Add(next);
+                    layer.Enqueue(next);
+                }
+            }
+        }
+        var leftPerLayer = left.Count / (float)(maxY - minY + 1);
+        return leftPerLayer * 2 <= above.Count ? left.ToList() : [];
+    }
+
+    /// <summary>How far past a cut (in cells, sideways) the rest of a trunk is looked for (see <see cref="Hinge"/>).</summary>
+    private const int HingeReach = 2 * Grid.BlockCells;
+
+    public List<(BlockPos Pos, ushort Id)> Detached(VoxelWorld world, IReadOnlyCollection<(BlockPos Pos, ushort Id)> removed)
     {
         var result = new List<(BlockPos, ushort)>();
-        if (!_log[removedId])
+        if (!removed.Any(r => _log[r.Id]))
             return result;
 
         // Logs: each group of connected natural logs next to the cut, checked on its own.
         var seen = new HashSet<BlockPos>();
         var falling = new List<BlockPos>();
-        foreach (var start in Neighbors26(removed))
+        foreach (var start in removed.Where(r => _log[r.Id]).SelectMany(r => Neighbors26(r.Pos)))
         {
             if (seen.Contains(start) || !IsNaturalLog(world, start))
                 continue;
@@ -103,12 +176,27 @@ public sealed class TreeFelling
     private List<BlockPos> FallingLeaves(VoxelWorld world, List<BlockPos> falling)
     {
         var fallingSet = falling.ToHashSet();
-        int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue;
-        int maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
-        foreach (var p in falling)
+
+        // The standing logs that could claim any of these leaves: those within reach, through
+        // leaves, of the leaves the falling logs reach. Found by spreading through leaves, which
+        // only looks at the crown, not the whole box around it.
+        var standing = new HashSet<BlockPos>();
+        var visited = new HashSet<BlockPos>();
+        var wave = new List<BlockPos>(falling);
+        for (var step = 0; step < 2 * LeafReach && wave.Count > 0; step++)
         {
-            minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
-            maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+            var next = new List<BlockPos>();
+            foreach (var pos in wave)
+            foreach (var n in Neighbors6(pos))
+            {
+                if (fallingSet.Contains(n) || !visited.Add(n))
+                    continue;
+                if (IsNaturalLeaves(world, n))
+                    next.Add(n);
+                else if (IsNaturalLog(world, n))
+                    standing.Add(n);
+            }
+            wave = next;
         }
 
         // Who reached each leaf first: true = a falling log, false = a standing one.
@@ -116,15 +204,8 @@ public sealed class TreeFelling
         var frontier = new List<(BlockPos Pos, bool Falls)>();
         foreach (var p in falling)
             frontier.Add((p, true));
-        var r = 2 * LeafReach;
-        for (var z = minZ - r; z <= maxZ + r; z++)
-        for (var y = minY - r; y <= maxY + r; y++)
-        for (var x = minX - r; x <= maxX + r; x++)
-        {
-            var p = new BlockPos(x, y, z);
-            if (!fallingSet.Contains(p) && IsNaturalLog(world, p))
-                frontier.Add((p, false));
-        }
+        foreach (var p in standing)
+            frontier.Add((p, false));
 
         for (var step = 0; step < LeafReach && frontier.Count > 0; step++)
         {
@@ -148,6 +229,59 @@ public sealed class TreeFelling
     /// biggest first. Used when part of a felled tree breaks off.
     /// </summary>
     public static List<List<int>> Pieces(IReadOnlyList<BlockPos> blocks)
+    {
+        if (blocks.Count == 0)
+            return [];
+        // Cells by position in a flat grid over their box (with a border), for quick neighbour
+        // lookups: a felled tree is tens of thousands of cells.
+        int minX = int.MaxValue, minY = int.MaxValue, minZ = int.MaxValue, maxX = int.MinValue, maxY = int.MinValue, maxZ = int.MinValue;
+        foreach (var p in blocks)
+        {
+            minX = Math.Min(minX, p.X); minY = Math.Min(minY, p.Y); minZ = Math.Min(minZ, p.Z);
+            maxX = Math.Max(maxX, p.X); maxY = Math.Max(maxY, p.Y); maxZ = Math.Max(maxZ, p.Z);
+        }
+        long sx = maxX - minX + 3, sy = maxY - minY + 3, sz = maxZ - minZ + 3;
+        if (sx * sy * sz > 32_000_000)
+            return PiecesSparse(blocks);
+        var grid = new int[sx * sy * sz];
+        long At(int x, int y, int z) => (x - minX + 1) + (y - minY + 1) * sx + (z - minZ + 1) * sx * sy;
+        for (var i = 0; i < blocks.Count; i++)
+            grid[At(blocks[i].X, blocks[i].Y, blocks[i].Z)] = i + 1;
+        var seenCell = new bool[blocks.Count];
+        var result = new List<List<int>>();
+        for (var i = 0; i < blocks.Count; i++)
+        {
+            if (seenCell[i])
+                continue;
+            var piece = new List<int>();
+            var queue = new Queue<int>();
+            queue.Enqueue(i);
+            seenCell[i] = true;
+            while (queue.Count > 0)
+            {
+                var j = queue.Dequeue();
+                piece.Add(j);
+                var b = blocks[j];
+                var center = At(b.X, b.Y, b.Z);
+                for (var dz = -1; dz <= 1; dz++)
+                for (var dy = -1; dy <= 1; dy++)
+                for (var dx = -1; dx <= 1; dx++)
+                {
+                    var k = grid[center + dx + dy * sx + dz * sx * sy] - 1;
+                    if (k >= 0 && !seenCell[k])
+                    {
+                        seenCell[k] = true;
+                        queue.Enqueue(k);
+                    }
+                }
+            }
+            result.Add(piece);
+        }
+        return result.OrderByDescending(p => p.Count).ToList();
+    }
+
+    /// <summary><see cref="Pieces"/> for cells spread too far apart for a grid.</summary>
+    private static List<List<int>> PiecesSparse(IReadOnlyList<BlockPos> blocks)
     {
         var index = new Dictionary<BlockPos, int>();
         for (var i = 0; i < blocks.Count; i++)

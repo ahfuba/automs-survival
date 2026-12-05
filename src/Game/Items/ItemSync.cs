@@ -32,7 +32,8 @@ public partial class ItemSync : Node3D
     private const double ThrowPickupDelay = 1.5;
 
     private readonly GameContent _content;
-    private readonly Dictionary<int, ItemEntity> _entities = [];   // server
+    private readonly Dictionary<int, ItemEntity> _entities = [];
+    private readonly List<int> _expired = [];   // server
     private readonly Dictionary<int, ItemView> _views = [];        // clients
     private VoxelWorld? _world;
     private int _nextId = 1;
@@ -52,8 +53,6 @@ public partial class ItemSync : Node3D
     /// <summary>False on a dedicated server or bot, which draw nothing.</summary>
     public bool Draw { get; set; } = true;
 
-    public TerrainCollision? Collision { get; set; }
-
     /// <summary>Server: every player who can pick things up (id and feet position).</summary>
     public Func<IEnumerable<(long Id, Vector3 Feet)>> Players { get; set; } = () => [];
 
@@ -68,22 +67,24 @@ public partial class ItemSync : Node3D
     public void Attach(VoxelWorld world)
     {
         _world = world;
-        world.BlockChanged += OnBlockChanged;
+        world.RegionChanged += OnRegionChanged;
+        if (Draw)
+            ItemModel.Prewarm(_content);
     }
 
     public override void _ExitTree()
     {
         if (_world is not null)
-            _world.BlockChanged -= OnBlockChanged;
+            _world.RegionChanged -= OnRegionChanged;
     }
 
     // â”€â”€ Server: creating items â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
 
-    /// <summary>A broken block's item pops out of where the block was.</summary>
-    public void DropFromBlock(BlockPos block, ItemStack stack)
+    /// <summary>What breaking gives pops out of the middle of the box that was broken.</summary>
+    public void DropFromBox(BlockPos min, BlockPos max, ItemStack stack)
     {
         var random = Random.Shared;
-        var center = new Vector3(block.X + 0.5f, block.Y + 0.5f, block.Z + 0.5f);
+        var center = Cells.Center(min, max);
         var velocity = new Vector3(random.NextSingle() * 2 - 1, 2f + random.NextSingle(), random.NextSingle() * 2 - 1);
         Spawn(stack, center, RandomRotation(), velocity, RandomSpin(), BlockDropPickupDelay);
     }
@@ -141,7 +142,10 @@ public partial class ItemSync : Node3D
             return;
 
         var minY = (_world?.Topology.Settings.MinY ?? -256) - 32;
-        var expired = new List<int>();
+        _expired.Clear();
+        var expired = _expired;
+        var grid = _world is null ? null : new Core.Physics.GridCollision(_world);
+        var space = GetWorld3D().DirectSpaceState;
         foreach (var e in _entities.Values)
         {
             e.Age += delta;
@@ -152,9 +156,11 @@ public partial class ItemSync : Node3D
                 continue;
             }
             // Hold items still where there is no ground to land on yet (far from players, or loading).
-            var ready = Collision?.IsReadyAt(e.Position) ?? true;
+            var ready = _world is null || _world.TryGetChunk(_world.Topology.ChunkOf(Cells.At(e.Position)), out _);
             if (e.Freeze == ready)
                 e.Freeze = !ready;
+            if (grid is not null)
+                e.Step(grid, space, (float)delta);
             if (e.Model is not null)
                 e.Model.Visible = !Blinking(e.Age);
         }
@@ -309,22 +315,27 @@ public partial class ItemSync : Node3D
     private static Vector4[] Rotations(List<ItemEntity> list) => list.Select(e => Pack(e.Quaternion)).ToArray();
 
     /// <summary>When the ground changes, items nearby wake up and fall or settle again.</summary>
-    private void OnBlockChanged(BlockPos pos, ushort oldId, ushort newId)
+    private void OnRegionChanged(BlockPos min, BlockPos max)
     {
-        if (!IsServer)
+        if (!IsServer || _world is null)
             return;
-        var center = new Vector3(pos.X + 0.5f, pos.Y + 0.5f, pos.Z + 0.5f);
+        var low = Cells.Corner(min);
+        var high = Cells.Corner(max) + Vector3.One * Cells.Size;
         foreach (var e in _entities.Values)
         {
-            if (e.Position.DistanceTo(center) > 2.5f)
+            var p = e.Position;
+            if (p.X < low.X - 2 || p.X > high.X + 2 || p.Y < low.Y - 2 || p.Y > high.Y + 2 || p.Z < low.Z - 2 || p.Z > high.Z + 2)
                 continue;
-            // A new block placed over an item pushes it up on top.
-            if (newId != GameContent.Air &&
-                e.Position.X >= pos.X && e.Position.X <= pos.X + 1 &&
-                e.Position.Y >= pos.Y && e.Position.Y <= pos.Y + 1 &&
-                e.Position.Z >= pos.Z && e.Position.Z <= pos.Z + 1)
-                e.Position = e.Position with { Y = pos.Y + 1 + ItemModel.BlockSize };
-            e.Sleeping = false;
+            // Something placed over an item pushes it up on top of it.
+            var cell = Cells.At(p);
+            if (_world.IsSolid(cell))
+            {
+                var top = cell;
+                for (var i = 0; i < 64 && _world.IsSolid(top); i++)
+                    top = top.Offset(0, 1, 0);
+                e.Position = p with { Y = Cells.Corner(top).Y + ItemModel.BlockSize };
+            }
+            e.Wake();
         }
     }
 

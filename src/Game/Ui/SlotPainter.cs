@@ -1,5 +1,6 @@
 using Automs.Core.Content;
 using Automs.Core.Items;
+using Automs.Core.World;
 using Automs.Game.World;
 using Godot;
 
@@ -30,8 +31,20 @@ public static class SlotPainter
         if (stack.IsEmpty)
             return;
         DrawIcon(canvas, rect.GetCenter(), rect.Size.X * 0.3f, stack.Item, content);
-        if (stack.Count > 1)
+        if (content.Item(stack.Item).Measured)
+        {
+            // Whole 1 m blocks as a number, the part-block left over as a bar under it.
+            var blocks = stack.Count / Grid.CellsPerBlock;
+            var cells = stack.Count % Grid.CellsPerBlock;
+            if (cells > 0)
+                DrawFill(canvas, rect, (float)cells / Grid.CellsPerBlock);
+            if (blocks > 1 || (blocks == 1 && cells > 0))
+                DrawCount(canvas, rect, blocks.ToString(), raised: cells > 0);
+        }
+        else if (stack.Count > 1)
+        {
             DrawCount(canvas, rect, stack.Count.ToString());
+        }
     }
 
     public static void DrawIcon(CanvasItem canvas, Vector2 c, float s, int item, GameContent content)
@@ -66,13 +79,21 @@ public static class SlotPainter
         canvas.DrawPolygon(points, new[] { shade, shade, shade, shade }, uvs, texture);
     }
 
-    private static void DrawCount(CanvasItem canvas, Rect2 rect, string text)
+    private static void DrawCount(CanvasItem canvas, Rect2 rect, string text, bool raised = false)
     {
         var font = ThemeDB.FallbackFont;
         const int size = 15;
-        var position = new Vector2(rect.Position.X, rect.End.Y - 4);
+        var position = new Vector2(rect.Position.X, rect.End.Y - (raised ? 9 : 4));
         canvas.DrawStringOutline(font, position, text, HorizontalAlignment.Right, rect.Size.X - 4, size, 4, Colors.Black);
         canvas.DrawString(font, position, text, HorizontalAlignment.Right, rect.Size.X - 4, size, Colors.White);
+    }
+
+    /// <summary>A thin bar along the bottom of a slot, filled to <paramref name="fraction"/>: how much of a block a part-block is.</summary>
+    private static void DrawFill(CanvasItem canvas, Rect2 rect, float fraction)
+    {
+        var bar = new Rect2(rect.Position.X + 4, rect.End.Y - 7, rect.Size.X - 8, 4);
+        canvas.DrawRect(bar, new Color(0, 0, 0, 0.85f));
+        canvas.DrawRect(new Rect2(bar.Position + Vector2.One, new Vector2((bar.Size.X - 2) * Math.Clamp(fraction, 0.03f, 1f), bar.Size.Y - 2)), new Color(0.9f, 0.9f, 0.9f));
     }
 
     /// <summary>"base:deepslate_bricks" → "Deepslate bricks" (until names are translated text).</summary>

@@ -30,6 +30,9 @@ public readonly struct ItemStack : IEquatable<ItemStack>
 
     public int MaxStack(GameContent content) => IsEmpty ? 0 : content.Item(Item).MaxStack;
 
+    /// <summary>How much "one" of it is (a right click, dropping one): a cubic metre of a material, else one item.</summary>
+    public int Unit(GameContent content) => IsEmpty ? 1 : content.Item(Item).Unit;
+
     public bool Equals(ItemStack other) =>
         (IsEmpty && other.IsEmpty) || (Count == other.Count && CanStackWith(other));
 

@@ -55,6 +55,11 @@ function Find-Godot([switch]$Console) {
     return $exe.FullName
 }
 
+# Compile methods with loops optimized on first use, never swapped for a faster version in
+# the middle of a loop (that stalled the game for up to 20 ms at a time). The project sets this
+# too, but Godot only reads it from the environment when run from the editor's tools.
+$env:DOTNET_TC_QuickJitForLoops = '0'
+
 Write-Host 'Building...' -ForegroundColor Cyan
 dotnet build (Join-Path $root 'AutomsSurvival.csproj') --nologo -v quiet
 if ($LASTEXITCODE -ne 0) { Write-Host 'Build failed.' -ForegroundColor Red; exit $LASTEXITCODE }

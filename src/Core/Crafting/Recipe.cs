@@ -5,10 +5,21 @@ using Automs.Core.Tags;
 
 namespace Automs.Core.Crafting;
 
-/// <summary>What a recipe slot accepts: one item, or any item in a tag (<c>#base:planks</c>).</summary>
+/// <summary>
+/// What a recipe slot accepts: one item, or any item in a tag (<c>#base:planks</c>). A count
+/// after a star (<c>base:oak_log*64</c>, 1 m³) means that many must be in the slot, and that many are
+/// used. Counts apply to shaped recipes; shapeless ones take one of each.
+/// </summary>
 public readonly record struct Ingredient(string Text)
 {
     public bool IsTag => Text.StartsWith('#');
+
+    /// <summary>The item or tag, without the count.</summary>
+    public string Name => Text.IndexOf('*') is var star and >= 0 ? Text[..star] : Text;
+
+    /// <summary>How many the slot needs (1 unless given).</summary>
+    public int Count => Text.IndexOf('*') is var star and >= 0 && int.TryParse(Text[(star + 1)..], out var n) && n > 0 ? n : 1;
+
     public override string ToString() => Text;
 }
 
@@ -86,13 +97,13 @@ public sealed class Recipe
                 continue;
             if (ingredient.IsTag)
             {
-                var tag = TagKey.Parse(ingredient.Text);
+                var tag = TagKey.Parse(ingredient.Name);
                 foreach (var entry in content.ItemTags.Get(tag))
                     _accepts[i].Add(entry.RuntimeId);
                 if (_accepts[i].Count == 0)
                     yield return $"tag {ingredient} has no items";
             }
-            else if (ResourceId.TryParse(ingredient.Text, out var id) && content.Items.TryGet(id, out var item))
+            else if (ResourceId.TryParse(ingredient.Name, out var id) && content.Items.TryGet(id, out var item))
                 _accepts[i].Add(item.RuntimeId);
             else
                 yield return $"ingredient {ingredient} is not an item";
@@ -129,10 +140,41 @@ public sealed class Recipe
         {
             var slot = (mirror ? Width - 1 - x : x) + y * Width;
             var stack = grid[left + x + (top + y) * size];
-            if (Slots[slot] is null ? !stack.IsEmpty : stack.IsEmpty || !_accepts[slot].Contains(stack.Item))
+            if (Slots[slot] is not { } ingredient ? !stack.IsEmpty
+                : stack.IsEmpty || !_accepts[slot].Contains(stack.Item) || stack.Count < ingredient.Count)
                 return false;
         }
         return true;
+    }
+
+    /// <summary>
+    /// How many items crafting once takes from each grid cell (same layout as the grid).
+    /// Only call on a grid the recipe <see cref="Matches"/>.
+    /// </summary>
+    public int[] Uses(ReadOnlySpan<ItemStack> grid, int size)
+    {
+        var uses = new int[grid.Length];
+        if (!Shaped)
+        {
+            for (var i = 0; i < grid.Length; i++)
+                uses[i] = grid[i].IsEmpty ? 0 : 1;
+            return uses;
+        }
+        int minX = size, minY = size;
+        for (var y = 0; y < size; y++)
+        for (var x = 0; x < size; x++)
+        {
+            if (grid[x + y * size].IsEmpty)
+                continue;
+            minX = Math.Min(minX, x);
+            minY = Math.Min(minY, y);
+        }
+        var mirror = !MatchesAt(grid, size, minX, minY, mirror: false);
+        for (var y = 0; y < Height; y++)
+        for (var x = 0; x < Width; x++)
+            if (Slots[(mirror ? Width - 1 - x : x) + y * Width] is { } ingredient)
+                uses[minX + x + (minY + y) * size] = ingredient.Count;
+        return uses;
     }
 
     private bool MatchesShapeless(ReadOnlySpan<ItemStack> grid)

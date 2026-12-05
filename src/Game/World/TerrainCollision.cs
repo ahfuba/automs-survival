@@ -1,223 +1,222 @@
 using System.Collections.Concurrent;
-using System.Diagnostics;
-using Automs.Core.Meshing;
+using Automs.Core.Physics;
 using Automs.Core.World;
 using Godot;
 
 namespace Automs.Game.World;
 
 /// <summary>
-/// Terrain colliders around a set of points (players). Built from the same smooth mesh the
-/// player sees, so physical things rest exactly on the drawn ground. Runs on every machine that
-/// simulates physics: the server (around every player) and each client (around itself).
+/// Ground for block bodies (felled trees, things that lost their footing), and only around the
+/// ones that are moving. Players and items never need it: they collide with the cell grid
+/// directly (<see cref="GridCollision"/>). With nothing falling, there are no terrain colliders.
 /// </summary>
 /// <remarks>
-/// Meshing runs on worker threads; colliders are created on the main thread under a time budget.
-/// Edits rebuild the touched chunks at once, so nothing falls through a fresh hole's floor.
+/// <para>A chunk's ground is its solid cells merged into boxes on a worker thread (a flat chunk
+/// is a handful, deep rock one), made straight on the physics server: one static body, its
+/// shapes added while it's outside the physics world so the engine builds it once. Box shapes of
+/// one size are shared. Standing leaves are left out: falling bodies crash through crowns.</para>
+/// <para>Edits rebuild touched chunks the same frame (see <see cref="FlushEdits"/>), so nothing
+/// falls through a fresh hole's floor.</para>
 /// </remarks>
 public partial class TerrainCollision : Node3D
 {
-    private const double ApplyBudgetMs = 3.0;
+    /// <summary>How far past a body's reach (its radius) ground is built, in metres.</summary>
+    private const float Margin = 4f;
+
+    /// <summary>How much further ground stays before it is dropped, in metres (so a body rocking at the edge doesn't rebuild it).</summary>
+    private const float KeepMargin = 8f;
 
     private readonly VoxelWorld _world;
-    private readonly SurfaceNetsMesher _mesher;
-    private readonly Func<IEnumerable<Vector3>> _targets;
-    private readonly int _maxInFlight = Math.Max(1, System.Environment.ProcessorCount / 2);
+    private readonly Func<IEnumerable<(Vector3 Center, float Radius)>> _targets;
+    private readonly int _maxInFlight = Math.Max(1, Workers.Count / 2);
 
-    private readonly Dictionary<ChunkPos, StaticBody3D?> _bodies = [];
+    /// <summary>Each chunk with ground built: its static body (an empty Rid for a chunk with no ground).</summary>
+    private readonly Dictionary<ChunkPos, Rid> _bodies = [];
     private readonly Dictionary<ChunkPos, int> _versions = [];
     private readonly HashSet<ChunkPos> _inFlight = [];
     private readonly ConcurrentQueue<Result> _results = new();
     private readonly HashSet<ChunkPos> _wanted = [];
+    private readonly HashSet<ChunkPos> _keep = [];
     private readonly List<ChunkPos> _queue = [];
-    private readonly Queue<ChunkPos> _rebuild = new();
-    private List<ChunkPos> _centers = [];
-    private int _queueIndex;
+    private readonly List<ChunkPos> _drop = [];
+    private readonly List<(Vector3 Center, float Radius)> _targetList = [];
+    private readonly Dictionary<(int, int, int), Rid> _shapes = [];
+    private readonly bool[] _ground;
 
-    public TerrainCollision(VoxelWorld world, SurfaceNetsMesher mesher, Func<IEnumerable<Vector3>> targets)
+    public TerrainCollision(VoxelWorld world, Func<IEnumerable<(Vector3 Center, float Radius)>> targets)
     {
         _world = world;
-        _mesher = mesher;
         _targets = targets;
-        _world.BlockChanged += OnBlockChanged;
+        _world.RegionChanged += OnRegionChanged;
+        var solid = world.Content.SolidTable;
+        var cutout = world.Content.CutoutTable;
+        _ground = new bool[solid.Length];
+        for (var i = 0; i < solid.Length; i++)
+            _ground[i] = solid[i] && !cutout[i];
     }
 
-    public TerrainCollision() : this(null!, null!, null!) { }
+    public TerrainCollision() : this(null!, null!) { }
 
-    public int HorizontalRadius { get; set; } = 3;
-    public int VerticalRadius { get; set; } = 2;
+    /// <summary>Chunks with ground built.</summary>
     public int ColliderCount => _bodies.Count;
 
-    public override void _ExitTree() => _world.BlockChanged -= OnBlockChanged;
+    public override void _ExitTree()
+    {
+        _world.RegionChanged -= OnRegionChanged;
+        foreach (var body in _bodies.Values)
+            if (body.IsValid)
+                PhysicsServer3D.FreeRid(body);
+        _bodies.Clear();
+        foreach (var shape in _shapes.Values)
+            PhysicsServer3D.FreeRid(shape);
+        _shapes.Clear();
+    }
 
     /// <summary>True when the ground at and just below a position is solid to physics.</summary>
     public bool IsReadyAt(Vector3 position)
     {
-        var chunk = _world.Topology.ChunkOf(_world.Topology.BlockAt(position.X, position.Y, position.Z));
+        var chunk = _world.Topology.ChunkOf(_world.Topology.CellAt(position.X, position.Y, position.Z));
         return _bodies.ContainsKey(chunk) && _bodies.ContainsKey(chunk with { Y = chunk.Y - 1 });
-    }
-
-    /// <summary>Rebuilds every collider in the background (after a meshing setting changes).</summary>
-    public void RebuildAll()
-    {
-        _rebuild.Clear();
-        foreach (var pos in _bodies.Keys)
-            _rebuild.Enqueue(pos);
     }
 
     public override void _Process(double delta)
     {
         FlushEdits();
-        var centers = _targets()
-            .Select(p => _world.Topology.ChunkOf(_world.Topology.BlockAt(p.X, p.Y, p.Z)))
-            .Distinct()
-            .OrderBy(c => (c.X, c.Y, c.Z))
-            .ToList();
-        if (!centers.SequenceEqual(_centers))
-        {
-            _centers = centers;
-            Retarget();
-        }
+        Retarget();
         Schedule();
         ApplyResults();
     }
 
+    /// <summary>Works out which chunks need ground (near a body) and drops what's well away from every one.</summary>
     private void Retarget()
     {
+        _targetList.Clear();
+        _targetList.AddRange(_targets());
         _wanted.Clear();
-        foreach (var center in _centers)
-            for (var dz = -HorizontalRadius; dz <= HorizontalRadius; dz++)
-            for (var dx = -HorizontalRadius; dx <= HorizontalRadius; dx++)
-            {
-                if (dx * dx + dz * dz > HorizontalRadius * HorizontalRadius)
-                    continue;
-                for (var dy = -VerticalRadius; dy <= VerticalRadius; dy++)
-                {
-                    var pos = new ChunkPos(center.X + dx, center.Y + dy, center.Z + dz);
-                    if (_world.ChunkExists(pos))
-                        _wanted.Add(pos);
-                }
-            }
+        _keep.Clear();
+        foreach (var (center, radius) in _targetList)
+        {
+            Around(center, radius + Margin, _wanted);
+            Around(center, radius + Margin + KeepMargin, _keep);
+        }
 
         _queue.Clear();
-        _queueIndex = 0;
-        _queue.AddRange(_wanted.Where(p => !_bodies.ContainsKey(p)));
+        foreach (var pos in _wanted)
+            if (!_bodies.ContainsKey(pos) && !_inFlight.Contains(pos))
+                _queue.Add(pos);
         _queue.Sort((a, b) => Priority(a).CompareTo(Priority(b)));
 
-        // Keep a margin around what is wanted so walking back and forth doesn't rebuild.
-        foreach (var pos in _bodies.Keys.Where(p => !NearWanted(p)).ToList())
+        _drop.Clear();
+        foreach (var pos in _bodies.Keys)
+            if (!_keep.Contains(pos))
+                _drop.Add(pos);
+        foreach (var pos in _drop)
         {
-            _bodies[pos]?.QueueFree();
+            if (_bodies[pos].IsValid)
+                PhysicsServer3D.FreeRid(_bodies[pos]);
             _bodies.Remove(pos);
         }
+
+        void Around(Vector3 center, float reach, HashSet<ChunkPos> into)
+        {
+            var low = _world.Topology.ChunkOf(_world.Topology.CellAt(center.X - reach, center.Y - reach, center.Z - reach));
+            var high = _world.Topology.ChunkOf(_world.Topology.CellAt(center.X + reach, center.Y + reach, center.Z + reach));
+            for (var y = low.Y; y <= high.Y; y++)
+            for (var z = low.Z; z <= high.Z; z++)
+            for (var x = low.X; x <= high.X; x++)
+            {
+                var pos = new ChunkPos(x, y, z);
+                if (_world.ChunkExists(pos))
+                    into.Add(pos);
+            }
+        }
     }
 
-    private int Priority(ChunkPos pos)
+    /// <summary>Nearest a body first, and the chunk under it before the rest.</summary>
+    private float Priority(ChunkPos pos)
     {
-        var best = int.MaxValue;
-        foreach (var c in _centers)
-        {
-            int dx = pos.X - c.X, dy = pos.Y - c.Y, dz = pos.Z - c.Z;
-            best = Math.Min(best, dx * dx + dz * dz + 2 * dy * dy);
-        }
+        var size = _world.ChunkSize * Cells.Size;
+        var middle = (new Vector3(pos.X, pos.Y, pos.Z) + Vector3.One * 0.5f) * size;
+        var best = float.MaxValue;
+        foreach (var (center, _) in _targetList)
+            best = Math.Min(best, (middle - center).LengthSquared());
         return best;
-    }
-
-    private bool NearWanted(ChunkPos pos)
-    {
-        var r = HorizontalRadius + 1;
-        foreach (var c in _centers)
-        {
-            int dx = pos.X - c.X, dz = pos.Z - c.Z;
-            if (dx * dx + dz * dz <= r * r && Math.Abs(pos.Y - c.Y) <= VerticalRadius + 1)
-                return true;
-        }
-        return false;
     }
 
     private void Schedule()
     {
-        while (_inFlight.Count < _maxInFlight && (_rebuild.Count > 0 || _queueIndex < _queue.Count))
+        foreach (var pos in _queue)
         {
-            ChunkPos pos;
-            if (_rebuild.TryDequeue(out pos))
-            {
-                if (!_bodies.ContainsKey(pos) || !_inFlight.Add(pos))
-                    continue;
-            }
-            else
-            {
-                pos = _queue[_queueIndex++];
-                if (_bodies.ContainsKey(pos) || !_inFlight.Add(pos))
-                    continue;
-            }
-
+            if (_inFlight.Count >= _maxInFlight)
+                break;
+            _inFlight.Add(pos);
             var version = _versions.GetValueOrDefault(pos);
-            Task.Run(() =>
+            Workers.Run(() =>
             {
                 try
                 {
-                    _results.Enqueue(new Result(pos, version, _mesher.Mesh(_world, pos, collision: true), null));
+                    _results.Enqueue(new Result(pos, version, Boxes(pos), null));
                 }
                 catch (Exception e)
                 {
-                    _results.Enqueue(new Result(pos, version, MeshData.Empty, e));
+                    _results.Enqueue(new Result(pos, version, [], e));
                 }
             });
         }
     }
 
+    /// <summary>A chunk's ground as boxes, in cells from its corner. Safe on any thread.</summary>
+    private List<BlockBox> Boxes(ChunkPos pos)
+    {
+        var chunk = _world.GetOrGenerate(pos);
+        var size = chunk.Size;
+        if (chunk.Uniform is { } id)
+            return _ground[id] ? [new BlockBox((0, 0, 0), (size, size, size), 0)] : [];
+        var cells = chunk.Cells!;
+        // The chunk stores x + size * (y + size * z), the order MergeGrid wants.
+        var filled = new bool[cells.Length];
+        var any = false;
+        for (var i = 0; i < cells.Length; i++)
+            any |= filled[i] = _ground[cells[i]];
+        return any ? BoxMerger.MergeGrid(filled, size, size, size) : [];
+    }
+
+    /// <summary>Puts ground from the background in place, within the shared <see cref="FrameBudget"/>.</summary>
     private void ApplyResults()
     {
-        var timer = Stopwatch.StartNew();
-        while (timer.Elapsed.TotalMilliseconds < ApplyBudgetMs && _results.TryDequeue(out var result))
+        while (FrameBudget.HasTime && _results.TryDequeue(out var result))
         {
             _inFlight.Remove(result.Pos);
             if (result.Error is not null)
             {
-                GD.PushError($"Collision for chunk {result.Pos} failed: {result.Error}");
+                GD.PushError($"Ground for chunk {result.Pos} failed: {result.Error}");
                 continue;
             }
-            if (!NearWanted(result.Pos) || result.Version != _versions.GetValueOrDefault(result.Pos))
+            // Edited meanwhile (the edit rebuilt it) or no longer wanted: drop it.
+            if (!_keep.Contains(result.Pos) || result.Version != _versions.GetValueOrDefault(result.Pos))
                 continue;
-            Apply(result.Pos, result.Mesh);
+            using (FrameBudget.Measure())
+                SetChunk(result.Pos, result.Boxes);
         }
     }
 
-    private void OnBlockChanged(BlockPos pos, ushort oldId, ushort newId)
+    private void OnRegionChanged(BlockPos min, BlockPos max)
     {
-        var size = _world.ChunkSize;
-        var chunk = _world.Topology.ChunkOf(pos);
-        var (lx, ly, lz) = _world.Topology.LocalInChunk(pos);
-        Span<int> xs = [0, lx == 0 ? -1 : lx == size - 1 ? 1 : 0];
-        Span<int> ys = [0, ly == 0 ? -1 : ly == size - 1 ? 1 : 0];
-        Span<int> zs = [0, lz == 0 ? -1 : lz == size - 1 ? 1 : 0];
-
-        var done = new HashSet<ChunkPos>();
-        foreach (var dx in xs)
-        foreach (var dy in ys)
-        foreach (var dz in zs)
+        foreach (var target in Cells.ChunksAround(_world, min, max))
         {
-            var target = new ChunkPos(chunk.X + dx, chunk.Y + dy, chunk.Z + dz);
-            if (!done.Add(target) || !_world.ChunkExists(target))
-                continue;
             _versions[target] = _versions.GetValueOrDefault(target) + 1;
             if (_bodies.ContainsKey(target) || _inFlight.Contains(target))
                 _dirty.Add(target);
         }
     }
 
-    /// <summary>
-    /// Chunks edited since the last frame. They're remeshed together once per frame, not once per
-    /// block: a felled tree takes dozens of blocks out at once, and remeshing a chunk per block
-    /// froze the game for a moment.
-    /// </summary>
+    /// <summary>Chunks edited since the last frame, rebuilt together once per frame.</summary>
     private readonly HashSet<ChunkPos> _dirty = [];
 
     /// <summary>
-    /// Remeshes the edited chunks now (in parallel). Runs every frame, and also right before
-    /// blocks come out of the world as a body: the body must not start inside the colliders of
-    /// the very blocks it was made from.
+    /// Rebuilds the edited chunks' ground now (in parallel). Runs every frame, and also right
+    /// before blocks come out of the world as a body: the body must not start inside the ground
+    /// of the very blocks it was made from.
     /// </summary>
     public void FlushEdits()
     {
@@ -225,38 +224,49 @@ public partial class TerrainCollision : Node3D
             return;
         var targets = _dirty.ToArray();
         _dirty.Clear();
-        var meshes = new MeshData[targets.Length];
-        Parallel.For(0, targets.Length, i => meshes[i] = _mesher.Mesh(_world, targets[i], collision: true));
+        var boxes = new List<BlockBox>[targets.Length];
+        Parallel.For(0, targets.Length, i => boxes[i] = Boxes(targets[i]));
         for (var i = 0; i < targets.Length; i++)
-            Apply(targets[i], meshes[i]);
+            SetChunk(targets[i], boxes[i]);
     }
 
-    private void Apply(ChunkPos pos, MeshData mesh)
+    /// <summary>Replaces a chunk's ground with <paramref name="boxes"/> (in cells from its corner).</summary>
+    private void SetChunk(ChunkPos pos, List<BlockBox> boxes)
     {
-        if (_bodies.Remove(pos, out var old) && old is not null)
+        if (_bodies.TryGetValue(pos, out var old) && old.IsValid)
+            PhysicsServer3D.FreeRid(old);
+        if (boxes.Count == 0)
         {
-            RemoveChild(old); // out of the physics world now, not at the end of the frame
-            old.QueueFree();
-        }
-        if (mesh.IsEmpty)
-        {
-            _bodies[pos] = null; // nothing solid here, but it is known
+            _bodies[pos] = default;
             return;
         }
-
-        var faces = new Vector3[mesh.Indices.Length];
-        for (var i = 0; i < faces.Length; i++)
+        var body = PhysicsServer3D.BodyCreate();
+        PhysicsServer3D.BodySetMode(body, PhysicsServer3D.BodyMode.Static);
+        PhysicsServer3D.BodySetCollisionLayer(body, PhysicsLayers.Terrain);
+        PhysicsServer3D.BodySetCollisionMask(body, 0);
+        PhysicsServer3D.BodySetState(body, PhysicsServer3D.BodyState.Transform,
+            new Transform3D(Basis.Identity, Cells.ChunkCorner(pos, _world.ChunkSize)));
+        // All shapes first, then into the physics world: the engine builds the body once.
+        foreach (var box in boxes)
         {
-            var v = mesh.Positions[mesh.Indices[i]];
-            faces[i] = new Vector3(v.X, v.Y, v.Z);
+            var size = new Vector3(box.Size.X, box.Size.Y, box.Size.Z) * Cells.Size;
+            var center = new Vector3(box.Min.X, box.Min.Y, box.Min.Z) * Cells.Size + size / 2;
+            PhysicsServer3D.BodyAddShape(body, Shape(box.Size), new Transform3D(Basis.Identity, center));
         }
-        var shape = new ConcavePolygonShape3D { BackfaceCollision = true };
-        shape.SetFaces(faces);
-        var body = new StaticBody3D { Position = new Vector3(pos.X, pos.Y, pos.Z) * _world.ChunkSize };
-        body.AddChild(new CollisionShape3D { Shape = shape });
-        AddChild(body);
+        PhysicsServer3D.BodySetSpace(body, GetWorld3D().Space);
         _bodies[pos] = body;
     }
 
-    private readonly record struct Result(ChunkPos Pos, int Version, MeshData Mesh, Exception? Error);
+    /// <summary>A box shape of a size (in cells), shared by every box that size.</summary>
+    private Rid Shape((int X, int Y, int Z) cells)
+    {
+        if (_shapes.TryGetValue(cells, out var shape))
+            return shape;
+        shape = PhysicsServer3D.BoxShapeCreate();
+        PhysicsServer3D.ShapeSetData(shape, new Vector3(cells.X, cells.Y, cells.Z) * (Cells.Size / 2));
+        _shapes[cells] = shape;
+        return shape;
+    }
+
+    private readonly record struct Result(ChunkPos Pos, int Version, List<BlockBox> Boxes, Exception? Error);
 }

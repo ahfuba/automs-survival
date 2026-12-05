@@ -32,30 +32,10 @@ public sealed class BlockType
     /// </summary>
     public bool RandomTextureOrientation { get; init; }
 
-    /// <summary>
-    /// How strongly this material spreads over its neighbors' faces in natural terrain: where two
-    /// materials meet, the higher priority creeps over the lower along a ragged pixel edge.
-    /// Zero (stone, deepslate) neither spreads nor is spread over: hard edges.
-    /// </summary>
-    public int BlendPriority { get; init; }
-
-    /// <summary>How far, in blocks (0–1), this material spreads onto a neighbor's face.</summary>
-    public float BlendReach { get; init; } = 0.5f;
 
     /// <summary>Fallback color (sRGB, 0–1) for faces without a texture, and for item icons until they use textures.</summary>
     public (float R, float G, float B) Color { get; init; } = (1f, 0f, 1f);
 
-    /// <summary>
-    /// How rounded this material looks in natural terrain: 0 = cube corners, 1 = fully smooth.
-    /// Blocks a player has dug next to or placed are always drawn blocky, whatever this says.
-    /// </summary>
-    public float Smoothness { get; init; } = 0.8f;
-
-    /// <summary>
-    /// Which surface the block is meshed with. Blocks only smooth into others of the same group:
-    /// trees (group 1) are drawn as their own shapes and never melt into the ground (group 0).
-    /// </summary>
-    public int MeshGroup { get; init; }
 
     /// <summary>
     /// Drawn as crisp cubes whose texture's fully transparent pixels are see-through (leaves).
@@ -63,9 +43,6 @@ public sealed class BlockType
     /// Still a whole solid block to mining, physics, collision and saves.
     /// </summary>
     public bool Cutout { get; init; }
-
-    /// <summary>How much the material's surface is randomly roughened (0 = none, 1 = very jagged). Natural terrain only.</summary>
-    public float Jaggedness { get; init; }
 
     /// <summary>The item dropped when broken. Null means the item with the block's own ID, if there is one.</summary>
     public Ids.ResourceId? Drops { get; init; }
@@ -78,6 +55,9 @@ public sealed class BlockType
 
     /// <summary>What the block sounds like underfoot and when hit.</summary>
     public BlockSound Sound => SoundOverride ?? Material.Sound;
+
+    /// <summary>Falls when nothing solid is directly under it, and slides off edges into heaps (sand).</summary>
+    public bool Falls { get; init; }
 
     /// <summary>False for blocks that drop nothing when broken (leaves, for now).</summary>
     public bool DropsItem { get; init; } = true;

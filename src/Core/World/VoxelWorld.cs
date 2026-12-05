@@ -21,6 +21,7 @@ public sealed class VoxelWorld
         Generator = generator;
         Store = store;
         _bedrock = content.BlockId(BaseBlocks.BedrockId);
+        _loadOrGenerate = LoadOrGenerate;
     }
 
     public WorldTopology Topology { get; }
@@ -36,8 +37,11 @@ public sealed class VoxelWorld
     /// <summary>A snapshot of the positions of all chunks in memory.</summary>
     public ChunkPos[] LoadedPositions => _chunks.Keys.ToArray();
 
-    /// <summary>Raised after a block changes: position, old ID, new ID.</summary>
-    public event Action<BlockPos, ushort, ushort>? BlockChanged;
+    /// <summary>
+    /// Raised once after an edit: the box the changed cells lie in (both corners inclusive). One
+    /// event per edit, however many cells it changed (a 1 m break changes 64).
+    /// </summary>
+    public event Action<BlockPos, BlockPos>? RegionChanged;
 
     /// <summary>Whether a chunk position lies inside the world's vertical and north–south bounds (and east–west unless wrapping).</summary>
     public bool ChunkExists(ChunkPos pos)
@@ -46,7 +50,10 @@ public sealed class VoxelWorld
         return Topology.Contains(new BlockPos(pos.X * s, pos.Y * s, pos.Z * s));
     }
 
-    public Chunk GetOrGenerate(ChunkPos pos) => _chunks.GetOrAdd(pos, LoadOrGenerate);
+    public Chunk GetOrGenerate(ChunkPos pos) => _chunks.TryGetValue(pos, out var chunk) ? chunk : _chunks.GetOrAdd(pos, _loadOrGenerate);
+
+    /// <summary><see cref="LoadOrGenerate"/> as a delegate made once (a method group allocates one per call).</summary>
+    private readonly Func<ChunkPos, Chunk> _loadOrGenerate;
 
     private Chunk LoadOrGenerate(ChunkPos pos) => Store?.TryLoad(pos) ?? Generator.Generate(pos);
 
@@ -87,6 +94,16 @@ public sealed class VoxelWorld
         return GetOrGenerate(Topology.ChunkOf(pos)).GetRotation(x, y, z);
     }
 
+    /// <summary>Where the block at a position starts against the metre grid (<see cref="Grid.Phase"/>); 0 for natural ground.</summary>
+    public byte GetPhase(BlockPos pos)
+    {
+        if (!Topology.Contains(pos))
+            return 0;
+        pos = Topology.Canonicalize(pos);
+        var (x, y, z) = Topology.LocalInChunk(pos);
+        return GetOrGenerate(Topology.ChunkOf(pos)).GetPhase(x, y, z);
+    }
+
     /// <summary>Whether a player has dug or placed this cell (it is no longer as generated).</summary>
     public bool IsWorked(BlockPos pos)
     {
@@ -97,28 +114,104 @@ public sealed class VoxelWorld
     }
 
     /// <summary>
-    /// Sets a block. Returns false if the position is outside the world or nothing changed.
-    /// <paramref name="worked"/>: a player's edit (drawn crisp, never felled as a tree); false for
-    /// natural blocks, such as a tree grown by a tool. <paramref name="rotation"/>: how it's turned
-    /// (<see cref="Content.BlockRotations"/>). Changing only the rotation counts as a change.
+    /// Sets one cell. Returns false if the position is outside the world or nothing changed.
+    /// <paramref name="worked"/>: a player's edit (never felled as a tree); false for natural
+    /// blocks, such as a tree grown by a tool. <paramref name="rotation"/>: how it's turned
+    /// (<see cref="Content.BlockRotations"/>). <paramref name="phase"/>: where its block starts
+    /// (<see cref="Grid.Phase"/>). Changing only the rotation or phase counts as a change.
     /// </summary>
-    public bool SetBlock(BlockPos pos, ushort id, bool worked = true, byte rotation = 0)
+    public bool SetBlock(BlockPos pos, ushort id, bool worked = true, byte rotation = 0, byte phase = 0)
+    {
+        if (!Write(pos, id, worked, rotation, phase))
+            return false;
+        RegionChanged?.Invoke(pos, pos);
+        return true;
+    }
+
+    /// <summary>
+    /// Sets many cells to one block as a single edit (one <see cref="RegionChanged"/>). Returns
+    /// the cells that changed.
+    /// </summary>
+    public List<BlockPos> SetCells(IEnumerable<BlockPos> cells, ushort id, bool worked = true, byte rotation = 0, byte phase = 0)
+    {
+        var changed = new List<BlockPos>();
+        Chunk? chunk = null;
+        var chunkPos = default(ChunkPos);
+        foreach (var cell in cells)
+        {
+            if (!Topology.Contains(cell))
+                continue;
+            var pos = Topology.Canonicalize(cell);
+            // Consecutive cells are mostly in the same chunk: look it up only when that changes.
+            var at = Topology.ChunkOf(pos);
+            if (chunk is null || at != chunkPos)
+            {
+                chunk = GetOrGenerate(at);
+                chunkPos = at;
+            }
+            if (WriteIn(chunk, pos, id, worked, rotation, phase))
+                changed.Add(pos);
+        }
+        RaiseFor(changed);
+        return changed;
+    }
+
+    /// <summary>
+    /// Raises <see cref="RegionChanged"/> around cells that were changed without it (e.g. by
+    /// <see cref="Write"/>): once per chunk they're in, around the ones in it. One box around all
+    /// of a felled tree's cells spanned dozens of chunks it never touched, and every one of them
+    /// was remeshed.
+    /// </summary>
+    public void RaiseFor(IReadOnlyCollection<BlockPos> changed)
+    {
+        if (changed.Count == 0)
+            return;
+        var boxes = new Dictionary<ChunkPos, (BlockPos Min, BlockPos Max)>();
+        foreach (var p in changed)
+        {
+            var chunk = Topology.ChunkOf(p);
+            boxes[chunk] = boxes.TryGetValue(chunk, out var box)
+                ? (new BlockPos(Math.Min(box.Min.X, p.X), Math.Min(box.Min.Y, p.Y), Math.Min(box.Min.Z, p.Z)),
+                    new BlockPos(Math.Max(box.Max.X, p.X), Math.Max(box.Max.Y, p.Y), Math.Max(box.Max.Z, p.Z)))
+                : (p, p);
+        }
+        foreach (var (min, max) in boxes.Values)
+            RegionChanged?.Invoke(min, max);
+    }
+
+    /// <summary>Sets one cell without raising <see cref="RegionChanged"/> (batch edits raise it once with <see cref="RaiseFor"/>).</summary>
+    public bool Write(BlockPos pos, ushort id, bool worked = true, byte rotation = 0, byte phase = 0)
     {
         if (!Topology.Contains(pos))
             return false;
         pos = Topology.Canonicalize(pos);
-        var chunk = GetOrGenerate(Topology.ChunkOf(pos));
+        return WriteIn(GetOrGenerate(Topology.ChunkOf(pos)), pos, id, worked, rotation, phase);
+    }
+
+    /// <summary><see cref="Write"/> into the chunk <paramref name="pos"/> (inside the world, canonical) lies in.</summary>
+    private bool WriteIn(Chunk chunk, BlockPos pos, ushort id, bool worked, byte rotation, byte phase)
+    {
+        if (id == GameContent.Air)
+            phase = 0;
         var (x, y, z) = Topology.LocalInChunk(pos);
         var old = chunk.Get(x, y, z);
         if (Content.RotationTable[id] == BlockRotation.None)
             rotation = 0;
         else
             rotation = (byte)(rotation % BlockRotations.Count(Content.RotationTable[id]));
-        if (old == id && chunk.GetRotation(x, y, z) == rotation)
+        if (old == id && chunk.GetRotation(x, y, z) == rotation && chunk.GetPhase(x, y, z) == phase)
             return false;
-        chunk.Set(x, y, z, id, worked, rotation);
-        BlockChanged?.Invoke(pos, old, id);
+        chunk.Set(x, y, z, id, worked, rotation, phase);
         return true;
+    }
+
+    /// <summary>Every cell of a box, corners inclusive, lowest layer first.</summary>
+    public static IEnumerable<BlockPos> Box(BlockPos min, BlockPos max)
+    {
+        for (var y = min.Y; y <= max.Y; y++)
+        for (var z = min.Z; z <= max.Z; z++)
+        for (var x = min.X; x <= max.X; x++)
+            yield return new BlockPos(x, y, z);
     }
 
     /// <summary>

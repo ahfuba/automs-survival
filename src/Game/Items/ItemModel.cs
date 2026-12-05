@@ -34,6 +34,26 @@ public static class ItemModel
     /// <summary>How many pieces a stack of this size shows.</summary>
     public static int Pieces(int count) => count <= 1 ? 1 : count <= 16 ? 2 : count <= 32 ? 3 : 4;
 
+    /// <summary>
+    /// How a stack looks: how many pieces, and how big each is. Material (counted in cells) shows
+    /// its volume: under a cubic metre one smaller cube, sized by how much there is; a metre or
+    /// more, a pile of full-size ones.
+    /// </summary>
+    public static (int Pieces, float Scale) Shape(GameContent content, ItemStack stack)
+    {
+        var unit = stack.Unit(content);
+        if (unit <= 1)
+            return (Pieces(stack.Count), Pieces(stack.Count) > 1 ? 0.85f : 1f);
+        if (stack.Count < unit)
+        {
+            // Rounded to eighths so a stack's look only changes now and then.
+            var scale = MathF.Max(0.35f, MathF.Cbrt((float)stack.Count / unit));
+            return (1, MathF.Round(scale * 8) / 8);
+        }
+        var pieces = Pieces(stack.Count / unit);
+        return (pieces, pieces > 1 ? 0.85f : 1f);
+    }
+
     public static Node3D Build(GameContent content, ItemStack stack)
     {
         var root = new Node3D { Name = "Model" };
@@ -49,16 +69,28 @@ public static class ItemModel
         if (stack.IsEmpty)
             return;
         var mesh = Look(content, stack.Item);
-        var pieces = Pieces(stack.Count);
-        var scale = pieces > 1 ? 0.85f : 1f;
+        var (pieces, scale) = Shape(content, stack);
+        // A small piece sits on the bottom of the (full-size) physics box, not floating in its middle.
+        var drop = new Vector3(0, -Size(content, stack.Item).Y * (1 - scale) / 2, 0);
         for (var i = 0; i < pieces; i++)
             root.AddChild(new MeshInstance3D
             {
                 Mesh = mesh,
-                Position = Pile[i].Offset,
+                Position = Pile[i].Offset + drop,
                 Rotation = Pile[i].Rotation,
                 Scale = Vector3.One * scale,
             });
+    }
+
+    /// <summary>
+    /// Builds every item's model ahead, while the world loads: the first one built (its
+    /// materials, textures and code run for the first time) took about 40 ms, which landed on the
+    /// frame a tree was felled and its logs dropped.
+    /// </summary>
+    public static void Prewarm(GameContent content)
+    {
+        for (var item = 0; content.IsItem(item); item++)
+            Look(content, item);
     }
 
     private static Mesh Look(GameContent content, int item)

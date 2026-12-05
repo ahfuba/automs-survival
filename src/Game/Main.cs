@@ -19,10 +19,10 @@ namespace Automs.Game;
 /// <list type="bullet">
 /// <item>Mode: none (single-player), <c>--host</c>, <c>--server</c> (dedicated, run with --headless),
 /// <c>--join=address</c>, or <c>--bot=address</c> (a scripted test player).</item>
-/// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only), <c>--shaping=0..1</c>,
-/// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken).</item>
+/// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
+/// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-float[=seconds] --demo-undercut[=seconds] --debug-bodies --debug-hitches --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-offset --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] --demo-undercut[=seconds] --demo-sand[=seconds] --make-tree-designs --demo-trees[=oak|pine] --debug-bodies --debug-hitches --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// </list>
 /// </remarks>
@@ -40,19 +40,35 @@ public partial class Main : Node3D
     private int _framesAfterReady;
     private int _screenshotWait = 120;
     private double _quitIn = double.PositiveInfinity;
+    private bool _walkPending;
+    private double _statEvery = 5;
+    private double _flyPending;
+    private List<float>? _walkCamera, _walkAvatar;
+    private int _statFrames;
+    private double _statSeconds, _statProcess;
     private InventoryScreen? _openInventory;
 
     public override void _Ready()
     {
+        JitWarmup.Start();
         _args = ParseArgs();
         _content = GameContent.CreateBase();
+        if (_args.ContainsKey("make-tree-designs"))
+        {
+            // One-off: grow the tree designs and write them to assets/trees, then quit.
+            foreach (var (designName, design) in Automs.Core.World.Generation.TreeGrowth.All())
+            {
+                TreeDesignFiles.SaveAs(designName, design);
+                GD.Print($"Tree design {designName}: {design.Blocks.Count} cells ({design.Blocks.Count(b => b.Block == BaseBlocks.OakLogId || b.Block == BaseBlocks.PineLogId)} logs).");
+            }
+            GetTree().Quit();
+            return;
+        }
         _content.TreeDesigns = TreeDesignFiles.Load(_content);
         _status = CreateStatusLabel();
 
         _net = new NetSession(_content) { Name = "Net" };
         AddChild(_net);
-        if (_args.TryGetValue("shaping", out var sh) && float.TryParse(sh, CultureInfo.InvariantCulture, out var shaping))
-            _net.Mesher.Shaping = shaping;
         _net.StartCreative = _args.ContainsKey("creative");
         _net.FallingBlocks = !_args.ContainsKey("no-falling-blocks");
         _net.Bodies.DebugLog = _args.ContainsKey("debug-bodies");
@@ -107,6 +123,8 @@ public partial class Main : Node3D
             MakeDemoEdits(world);
         if (_args.ContainsKey("demo-drops") && _net.IsAuthority)
             MakeDemoDrops(world);
+        if (_args.ContainsKey("demo-offset") && _net.IsAuthority)
+            GetTree().CreateTimer(0.5).Timeout += () => MakeDemoOffsetBlocks(world);
         if (_net.Mode is NetSession.Role.DedicatedServer or NetSession.Role.Bot)
             return; // nothing to draw
 
@@ -126,12 +144,13 @@ public partial class Main : Node3D
         _net.Cracks = cracks;
         if (_args.ContainsKey("demo-crack"))
         {
-            // Debug: cracks at three stages on blocks in front of spawn.
+            // Debug: cracks at three stages on metres in front of spawn.
             for (var i = 0; i < 3; i++)
             {
-                var x = -1 + i;
-                var pos = new BlockPos(x, world.Generator.SurfaceHeight(x, -3), -3);
-                cracks.Show(-1 - i, pos, 0.3f + i * 0.3f);
+                var x = (-1 + i) * Grid.BlockCells;
+                var z = -3 * Grid.BlockCells;
+                var pos = new BlockPos(x, world.Generator.SurfaceHeight(x, z) - Grid.BlockCells + 1, z);
+                cracks.Show(-1 - i, pos, pos.Offset(Grid.BlockCells - 1, Grid.BlockCells - 1, Grid.BlockCells - 1), 0.3f + i * 0.3f);
                 GD.Print($"Demo crack at {pos.X},{pos.Y},{pos.Z}");
             }
         }
@@ -166,30 +185,116 @@ public partial class Main : Node3D
             DemoFloat(world, double.TryParse(floatDelay, CultureInfo.InvariantCulture, out var d) ? d : 1.0);
         if (_args.TryGetValue("demo-undercut", out var undercutDelay) && _net.IsAuthority)
             DemoUndercut(world, double.TryParse(undercutDelay, CultureInfo.InvariantCulture, out var u) ? u : 1.0);
+        if (_args.TryGetValue("demo-sand", out var sandDelay) && _net.IsAuthority)
+            DemoSand(world, double.TryParse(sandDelay, CultureInfo.InvariantCulture, out var s) ? s : 1.0);
+        if (_args.TryGetValue("demo-trees", out var treeKind) && _net.IsAuthority)
+            DemoTrees(world, treeKind);
         if (_args.ContainsKey("demo-sneak") && _net.IsAuthority)
             DemoSneak(world);
         if (_args.ContainsKey("demo-crush") && _net.IsAuthority)
             DemoCrush(world);
+        _walkPending = _args.ContainsKey("demo-walk");
+        _flyPending = _args.TryGetValue("demo-fly", out var fly) && double.TryParse(fly, CultureInfo.InvariantCulture, out var flySeconds) ? flySeconds : _args.ContainsKey("demo-fly") ? 30 : 0;
         if (_args.ContainsKey("third-person"))
             _player.SetThirdPerson(true);
         if (_args.ContainsKey("inventory"))
             _openInventory = hud.GetNode<InventoryScreen>("Inventory");
-        _debugHitches = _args.ContainsKey("debug-hitches");
+        _debugHitches = _args.TryGetValue("debug-hitches", out var hitchEvery);
+        _statEvery = double.TryParse(hitchEvery, CultureInfo.InvariantCulture, out var every) && every > 0 ? every : 5;
+        if (_debugHitches)
+        {
+            RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
+            // Brackets every node's _Process: this runs first, the probe last.
+            ProcessPriority = int.MinValue;
+            AddChild(_probe = new FrameProbe { ProcessPriority = int.MaxValue });
+        }
         _screenshotPath = _args.GetValueOrDefault("screenshot");
         if (_args.TryGetValue("wait", out var w) && int.TryParse(w, out var frames))
             _screenshotWait = frames;
     }
 
+    public override void _PhysicsProcess(double delta)
+    {
+        if (_debugHitches)
+        {
+            // How long the last physics step took, start to start (the engine's step and every script's).
+            var now = Time.GetTicksUsec();
+            if (_lastTickFrame == Engine.GetProcessFrames())
+                _longestTick = Math.Max(_longestTick, (now - _lastTickAt) / 1000.0);
+            (_lastTickAt, _lastTickFrame) = (now, Engine.GetProcessFrames());
+        }
+        FlyStep(delta);
+        if (_walkCamera is not null && _player is not null)
+        {
+            _walkCamera.Add(_player.Camera.GlobalPosition.Y);
+            if (_player.GetChildren().OfType<PlayerAvatar>().FirstOrDefault() is { Visible: true } avatar)
+                (_walkAvatar ??= []).Add(avatar.GlobalPosition.Y);
+        }
+    }
+
+    private (int, int, int) _lastGc;
+    private double _lastGcPause;
+    private ulong _lastPhysicsFrames;
+    private ulong _lastTickAt, _lastTickFrame;
+    private FrameProbe? _probe;
+
+    /// <summary>Notes when every node's _Process is done (see --debug-hitches).</summary>
+    private sealed partial class FrameProbe : Node
+    {
+        public double LastProcessMs;
+        public ulong Start;
+
+        public override void _Process(double delta) => LastProcessMs = (Time.GetTicksUsec() - Start) / 1000.0;
+    }
+    private double _longestTick;
+
     public override void _Process(double delta)
     {
         if (_debugHitches && delta > 0.025 && _player is { TerrainReady: true })
-            GD.Print($"Hitch: {delta * 1000:0} ms frame at {Time.GetTicksMsec() / 1000.0:0.00} s");
+        {
+            // With what the .NET garbage collector did since the last frame: a full collection of
+            // a big heap is a pause no script timing shows.
+            var gc = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
+            var since = (gc.Item1 - _lastGc.Item1, gc.Item2 - _lastGc.Item2, gc.Item3 - _lastGc.Item3);
+            GD.Print($"Hitch: {delta * 1000:0} ms frame at {Time.GetTicksMsec() / 1000.0:0.00} s, " +
+                $"scripts {_probe?.LastProcessMs:0} ms, render cpu {RenderingServer.ViewportGetMeasuredRenderTimeCpu(GetViewport().GetViewportRid()) + RenderingServer.GetFrameSetupTimeCpu():0} ms, " +
+                $"gpu {RenderingServer.ViewportGetMeasuredRenderTimeGpu(GetViewport().GetViewportRid()):0} ms, physics ticks {Engine.GetPhysicsFrames() - _lastPhysicsFrames} (longest {_longestTick:0} ms)" +
+                (since != (0, 0, 0) ? $" (GC {since.Item1}/{since.Item2}/{since.Item3}, paused {GC.GetTotalPauseDuration().TotalMilliseconds - _lastGcPause:0} ms)" : ""));
+        }
+        if (_debugHitches)
+        {
+            if (_probe is not null)
+                _probe.Start = Time.GetTicksUsec();
+            _lastPhysicsFrames = Engine.GetPhysicsFrames();
+            _longestTick = 0;
+            _lastGc = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
+            _lastGcPause = GC.GetTotalPauseDuration().TotalMilliseconds;
+        }
+        if (_debugHitches && (_statFrames++, _statSeconds += delta, _statProcess += Performance.GetMonitor(Performance.Monitor.TimeProcess)) is var _ && _statSeconds >= _statEvery)
+        {
+            GD.Print($"Frames: {_statFrames / _statSeconds:0} fps, process {_statProcess / _statFrames * 1000:0.0} ms avg, " +
+                $"physics {Performance.GetMonitor(Performance.Monitor.TimePhysicsProcess) * 1000:0.0} ms ({Performance.GetMonitor(Performance.Monitor.Physics3DActiveObjects):0} active, {Performance.GetMonitor(Performance.Monitor.Physics3DCollisionPairs):0} pairs), " +
+                $"{Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame) / 1e6:0.00}M triangles, {Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame):0} draws, " +
+                $"{Performance.GetMonitor(Performance.Monitor.RenderVideoMemUsed) / 1048576:0} MB video, " +
+                $"{OS.GetStaticMemoryUsage() / 1048576} MB static, {GC.GetTotalMemory(false) / 1048576} MB managed, at {Time.GetTicksMsec() / 1000.0:0} s");
+            (_statFrames, _statSeconds, _statProcess) = (0, 0, 0);
+        }
         _quitIn -= delta;
         if (_quitIn <= 0)
         {
             GD.Print("Quit timer reached; exiting.");
             GetTree().Quit();
             return;
+        }
+        if (_flyPending > 0 && _player is { TerrainReady: true })
+        {
+            DemoFly(_flyPending);
+            _flyPending = 0;
+        }
+        if (_walkPending && _player is { TerrainReady: true })
+        {
+            _walkPending = false;
+            DemoWalk();
         }
         if (_openInventory is not null && _player is { TerrainReady: true })
         {
@@ -218,25 +323,37 @@ public partial class Main : Node3D
         }
     }
 
+    private const int B = Grid.BlockCells; // cells in a metre
+
+    /// <summary>The 64 cells of the 1 m block whose lowest cell is <paramref name="corner"/>.</summary>
+    private static List<BlockPos> Metre(BlockPos corner) => VoxelWorld.Box(corner, corner.Offset(B - 1, B - 1, B - 1)).ToList();
+
+    /// <summary>The cells in a box, each with what it holds now (for <see cref="NetSession.AfterRemoved"/>).</summary>
+    private static List<(BlockPos Pos, ushort Id)> Holding(VoxelWorld world, IEnumerable<BlockPos> cells) =>
+        cells.Select(p => (p, world.GetBlock(p))).Where(c => world.Content.IsSolid(c.Item2)).ToList();
+
+    /// <summary>The top of the ground at a cell column, in metres.</summary>
+    private static float GroundMeters(VoxelWorld world, int x, int z) => (world.Generator.SurfaceHeight(x, z) + 1) * Cells.Size;
+
     /// <summary>
     /// Debug: finds the tree nearest spawn, stands the player a little way south of it looking at
-    /// it, and after <paramref name="delay"/> seconds cuts its bottom log so it falls east, across the view.
+    /// it, and after <paramref name="delay"/> seconds chops a metre into its trunk so it falls east, across the view.
     /// </summary>
-    private void DemoFell(VoxelWorld world, double delay)
+    private void DemoFell(VoxelWorld world, double delay, BlockPos? skip = null)
     {
         var logs = new[] { _content.BlockId(BaseBlocks.OakLogId), _content.BlockId(BaseBlocks.PineLogId) };
-        var spawn = _net.LocalSpawn.Feet;
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
         BlockPos? found = null;
-        for (var r = 0; r <= 40 && found is null; r++)
+        for (var r = 0; r <= 40 * B && found is null; r++)
         for (var dz = -r; dz <= r && found is null; dz++)
         for (var dx = -r; dx <= r && found is null; dx++)
         {
             if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != r)
                 continue;
-            var x = Mathf.FloorToInt(spawn.X) + dx;
-            var z = Mathf.FloorToInt(spawn.Z) + dz;
+            var x = spawn.X + dx;
+            var z = spawn.Z + dz;
             var pos = new BlockPos(x, world.Generator.SurfaceHeight(x, z) + 1, z);
-            if (logs.Contains(world.GetBlock(pos)))
+            if (logs.Contains(world.GetBlock(pos)) && (skip is not { } s || Math.Abs(s.X - x) + Math.Abs(s.Z - z) > 6 * B))
                 found = pos;
         }
         if (found is not { } bottom)
@@ -244,99 +361,158 @@ public partial class Main : Node3D
             GD.Print("Demo fell: no tree near spawn.");
             return;
         }
-        var standX = bottom.X;
-        var standZ = bottom.Z + 10;
-        if (!_args.ContainsKey("at"))
+        var stand = Cells.Corner(bottom) + new Vector3(0, 0, 10);
+        if (!_args.ContainsKey("at") && skip is null)
         {
-            _player!.PlaceAt(new Vector3(standX + 0.5f, world.Generator.SurfaceHeight(standX, standZ) + 1.5f, standZ + 0.5f));
+            _player!.PlaceAt(new Vector3(stand.X, GroundMeters(world, Grid.Cell(stand.X), Grid.Cell(stand.Z)) + 0.5f, stand.Z));
             _player.Look(0, 12);
         }
         GD.Print($"Demo fell: tree at {bottom.X},{bottom.Y},{bottom.Z}.");
         GetTree().CreateTimer(delay).Timeout += () =>
         {
-            var id = world.GetBlock(bottom);
-            if (!logs.Contains(id))
-                return;
-            _net.SetBlocksEverywhere([bottom], GameContent.Air);
-            _net.AfterRemoved(bottom, id, new Vector3(bottom.X - 2, bottom.Y, bottom.Z + 0.5f), drops: true);
+            // One 1 m chop into the middle of the trunk, a metre and a half up, as a player would
+            // (the found log may be a root): the rest of the trunk snaps.
+            var level = bottom.Offset(0, 6, 0);
+            var trunk = VoxelWorld.Box(level.Offset(-8, 0, -8), level.Offset(8, 0, 8)).Where(p => logs.Contains(world.GetBlock(p))).ToList();
+            var middle = trunk.Count == 0 ? level : new BlockPos((int)Math.Round(trunk.Average(p => p.X)), level.Y, (int)Math.Round(trunk.Average(p => p.Z)));
+            var cut = VoxelWorld.Box(middle.Offset(-2, -2, -2), middle.Offset(1, 1, 1))
+                .Where(p => logs.Contains(world.GetBlock(p))).ToList();
+            var removed = Holding(world, cut);
+            _net.SetCellsEverywhere(cut, GameContent.Air);
+            _net.AfterRemoved(removed, Cells.Corner(bottom) + new Vector3(-2, 0, 0.125f), drops: true);
+            // --demo-fell-again=seconds: then the next tree, to see what a fell costs once
+            // everything has run once (the first in a session also pays one-time setup).
+            if (skip is null && _args.TryGetValue("demo-fell-again", out var again))
+                DemoFell(world, double.TryParse(again, CultureInfo.InvariantCulture, out var next) ? next : 8.0, bottom);
         };
     }
 
     /// <summary>
     /// Debug: builds a plank post with a cobblestone beam on top in front of spawn, then after
-    /// <paramref name="delay"/> seconds knocks out the post's second block, so the rest comes loose.
+    /// <paramref name="delay"/> seconds knocks out the post's second metre, so the rest comes loose.
     /// </summary>
     private void DemoFloat(VoxelWorld world, double delay)
     {
         var planks = _content.BlockId(BaseBlocks.OakPlanksId);
         var cobble = _content.BlockId(BaseBlocks.CobblestoneId);
-        var spawn = _net.LocalSpawn.Feet;
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
         // Somewhere near spawn with clear air for the post and beam (not under a tree, which would hold the beam up).
         bool Clear(int px, int pz)
         {
             var g = world.Generator.SurfaceHeight(px, pz);
             for (var dx = -1; dx <= 7; dx++)
             for (var dz = -2; dz <= 2; dz++)
-            for (var y = g + 1; y <= g + 10; y++)
-                if (world.IsSolid(new BlockPos(px + dx, y, pz + dz)) || world.Generator.SurfaceHeight(px + dx, pz + dz) >= g + 4)
+            {
+                int cx = px + dx * B + B / 2, cz = pz + dz * B + B / 2;
+                if (world.Generator.SurfaceHeight(cx, cz) >= g + 4 * B)
                     return false;
+                for (var y = g + 1; y <= g + 10 * B; y += B / 2)
+                    if (world.IsSolid(new BlockPos(cx, y, cz)))
+                        return false;
+            }
             return true;
         }
-        var sx = Mathf.FloorToInt(spawn.X);
-        var sz = Mathf.FloorToInt(spawn.Z);
-        var (x, z) = (sx, sz - 8);
+        var (x, z) = (spawn.X, spawn.Z - 8 * B);
         foreach (var (cx, cz) in new[] { (0, -8), (8, -8), (-8, -8), (0, -16), (8, -16), (-8, -16), (0, 8), (8, 8), (-8, 8) })
-            if (Clear(sx + cx, sz + cz))
+            if (Clear(spawn.X + cx * B, spawn.Z + cz * B))
             {
-                (x, z) = (sx + cx, sz + cz);
+                (x, z) = (spawn.X + cx * B, spawn.Z + cz * B);
                 break;
             }
-        var ground = world.Generator.SurfaceHeight(x, z);
-        var top = ground + 7;
-        for (var y = ground + 1; y <= top; y++)
-            _net.SetBlocksEverywhere([new BlockPos(x, y, z)], planks);
+        var ground = world.Generator.SurfaceHeight(x, z) + 1;
+        var top = ground + 6 * B;
+        for (var y = ground; y <= top; y += B)
+            _net.SetCellsEverywhere(Metre(new BlockPos(x, y, z)), planks);
         for (var dx = 1; dx <= 5; dx++)
-            _net.SetBlocksEverywhere([new BlockPos(x + dx, top, z)], cobble);
-        _net.SetBlocksEverywhere([new BlockPos(x + 5, top - 1, z)], cobble);
+            _net.SetCellsEverywhere(Metre(new BlockPos(x + dx * B, top, z)), cobble);
+        _net.SetCellsEverywhere(Metre(new BlockPos(x + 5 * B, top - B, z)), cobble);
         if (!_args.ContainsKey("at"))
         {
-            _player!.PlaceAt(new Vector3(x + 2.5f, ground + 2.5f, z + 9.5f));
+            _player!.PlaceAt(Cells.Corner(new BlockPos(x, ground, z)) + new Vector3(2.5f, 1.5f, 9.5f));
             _player.Look(0, 12);
         }
-        GD.Print($"Demo float: post at {x},{ground + 1},{z}.");
-        var cut = new BlockPos(x, ground + 2, z);
+        GD.Print($"Demo float: post at {x},{ground},{z}.");
+        var cut = Metre(new BlockPos(x, ground + B, z));
         GetTree().CreateTimer(delay).Timeout += () =>
         {
-            _net.SetBlocksEverywhere([cut], GameContent.Air);
-            _net.AfterRemoved(cut, planks, null, drops: true);
+            var removed = Holding(world, cut);
+            _net.SetCellsEverywhere(cut, GameContent.Air);
+            _net.AfterRemoved(removed, null, drops: true);
         };
     }
 
     /// <summary>
-    /// Debug: in front of spawn, digs a trench around a 2 × 2 patch of natural ground and under
-    /// it, then after <paramref name="delay"/> seconds removes the last block holding it, so the
-    /// patch drops into the hole. Then, two seconds later, digs out what it landed on.
+    /// Debug: in front of spawn, after <paramref name="delay"/> seconds, drops a 1 × 3 × 1 m column
+    /// of sand from 4 m up, and puts a 2 m wide block of sand on a 2 m plank post so half of it
+    /// hangs over. Both should fall and heap up at about 45°.
     /// </summary>
+    private void DemoSand(VoxelWorld world, double delay)
+    {
+        var sand = _content.BlockId(BaseBlocks.SandId);
+        var planks = _content.BlockId(BaseBlocks.OakPlanksId);
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
+        var (x, z) = (spawn.X, spawn.Z - 6 * B);
+        var ground = world.Generator.SurfaceHeight(x, z) + 1;
+        if (!_args.ContainsKey("at"))
+        {
+            _player!.PlaceAt(Cells.Corner(new BlockPos(x, ground, z)) + new Vector3(2.5f, 4f, 12f));
+            _player.Look(0, -25);
+        }
+        var postX = x + 4 * B;
+        var postGround = world.Generator.SurfaceHeight(postX, z) + 1;
+        for (var y = postGround; y < postGround + 2 * B; y += B)
+            _net.SetCellsEverywhere(Metre(new BlockPos(postX, y, z)), planks);
+        GD.Print($"Demo sand: column at {x},{ground + 4 * B},{z}; post at {postX},{postGround},{z}.");
+        GetTree().CreateTimer(delay).Timeout += () =>
+        {
+            var column = VoxelWorld.Box(new BlockPos(x, ground + 4 * B, z), new BlockPos(x + B - 1, ground + 7 * B - 1, z + B - 1)).ToList();
+            _net.SetCellsEverywhere(column, sand, worked: false);
+            var top = postGround + 2 * B;
+            var slab = VoxelWorld.Box(new BlockPos(postX, top, z), new BlockPos(postX + 2 * B - 1, top + B - 1, z + B - 1)).ToList();
+            _net.SetCellsEverywhere(slab, sand, worked: false);
+        };
+    }
+
+    /// <summary>
+    /// Debug: a grass platform high in the air with every tree design (or only oaks or pines)
+    /// grown in a row on it, 9 m apart, and the player at the front looking at them.
+    /// </summary>
+    private void DemoTrees(VoxelWorld world, string kind)
+    {
+        var designs = _content.TreeDesigns.Where(d => kind is not ("oak" or "pine") || d.Grows == kind).ToList();
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
+        var y = world.Generator.SurfaceHeight(spawn.X, spawn.Z) + 60 * B;
+        const int spacing = 9 * B;
+        var width = Math.Max(designs.Count, 1) * spacing;
+        var (x0, z0) = (spawn.X - width / 2, spawn.Z - 12 * B);
+        var grass = _content.BlockId(BaseBlocks.GrassId);
+        _net.SetCellsEverywhere(VoxelWorld.Box(new BlockPos(x0 - 2 * B, y, z0 - 8 * B), new BlockPos(x0 + width + 2 * B, y, z0 + 20 * B)).ToList(), grass);
+        for (var i = 0; i < designs.Count; i++)
+            _net.GrowDesign(designs[i], new BlockPos(x0 + spacing / 2 + i * spacing, y + 1, z0));
+        if (!_args.ContainsKey("at"))
+        {
+            _player!.PlaceAt(Cells.Corner(new BlockPos(spawn.X, y + 1, z0 + 19 * B)));
+            _player.Look(0, 8);
+        }
+        GD.Print($"Demo trees: {string.Join(", ", designs.Select(d => d.Name))}.");
+    }
+
     /// <summary>
     /// Checks sneaking at an edge: the player stands on a pillar, then sneaks forward off it for
     /// three seconds. They should stop at the edge, not fall. Prints where they ended up.
     /// </summary>
     private void DemoSneak(VoxelWorld world)
     {
-        var spawn = _net.LocalSpawn.Feet;
-        var x = Mathf.FloorToInt(spawn.X);
-        var z = Mathf.FloorToInt(spawn.Z);
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
+        var (x, z) = (spawn.X, spawn.Z);
         var ground = world.Generator.SurfaceHeight(x, z);
-        var top = ground + 4;
-        var pillar = new List<BlockPos>();
-        for (var y = ground - 2; y < top; y++)
-        for (var dx = -1; dx <= 1; dx++)
-        for (var dz = -1; dz <= 1; dz++)
-            pillar.Add(new BlockPos(x + dx, y, z + dz));
-        _net.SetBlocksEverywhere(pillar, _content.BlockId(BaseBlocks.CobblestoneId));
-        _player!.PlaceAt(new Vector3(x + 0.5f, top + 0.1f, z + 0.5f));
+        var top = ground + 4 * B; // first air cell above the pillar
+        var pillar = VoxelWorld.Box(new BlockPos(x - 6, ground - 2 * B, z - 6), new BlockPos(x + 5, top - 1, z + 5)).ToList();
+        _net.SetCellsEverywhere(pillar, _content.BlockId(BaseBlocks.CobblestoneId));
+        var topMeters = top * Cells.Size;
+        _player!.PlaceAt(new Vector3(x * Cells.Size, topMeters + 0.1f, z * Cells.Size));
         _player.Look(0, -30);
-        GD.Print($"Demo sneak: pillar top at y {top}, edge at z {z - 1}.");
+        GD.Print($"Demo sneak: pillar top at y {topMeters:0.00} m, edge at z {(z - 6) * Cells.Size:0.00} m.");
 
         void Key(Godot.Key key, bool down) => Input.ParseInputEvent(new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = down });
         var timer = GetTree().CreateTimer(1.5);
@@ -354,7 +530,85 @@ public partial class Main : Node3D
                     Key(Godot.Key.W, false);
                     Key(Godot.Key.Shift, false);
                     var feet = _player.GlobalPosition;
-                    GD.Print($"Demo sneak: after 3 s of sneaking forward, feet at {feet:0.00}: {(feet.Y > top - 0.2f ? "stopped at the edge" : "FELL OFF")}.");
+                    GD.Print($"Demo sneak: after 3 s of sneaking forward, feet at {feet:0.00}: {(feet.Y > topMeters - 0.2f ? "stopped at the edge" : "FELL OFF")}.");
+                };
+            };
+        };
+    }
+
+    /// <summary>
+    /// Checks walking over the quarter-metre steps: once the terrain is ready, lands, then walks forward for four seconds
+    /// without jumping, printing where the feet are. Climbing means the step-up works.
+    /// </summary>
+    /// <summary>
+    /// Debug (<c>--demo-fly[=seconds]</c>, 30 s by default): carries the player north 20 m above
+    /// the ground at 10 m/s, to see how loading new land holds up.
+    /// </summary>
+    private void DemoFly(double seconds)
+    {
+        if (!_player!.Flying)
+        {
+            Input.ParseInputEvent(new InputEventKey { Keycode = Godot.Key.F, PhysicalKeycode = Godot.Key.F, Pressed = true });
+            Input.ParseInputEvent(new InputEventKey { Keycode = Godot.Key.F, PhysicalKeycode = Godot.Key.F, Pressed = false });
+        }
+        _flyLeft = seconds;
+        GD.Print($"Demo fly: start {_player.GlobalPosition:0}");
+    }
+
+    private double _flyLeft;
+
+    private void FlyStep(double delta)
+    {
+        if (_flyLeft <= 0 || _player is null)
+            return;
+        _flyLeft -= delta;
+        var p = _player.GlobalPosition + new Vector3(0, 0, -10f * (float)delta);
+        var ground = GroundMeters(_net.World!, Grid.Cell(p.X), Grid.Cell(p.Z));
+        _player.PlaceAt(new Vector3(p.X, ground + 20, p.Z));
+        _player.Look(0, -15);
+        if (_flyLeft <= 0)
+            GD.Print($"Demo fly: end {_player.GlobalPosition:0}");
+    }
+
+    private void DemoWalk()
+    {
+        void Key(Godot.Key key, bool down) => Input.ParseInputEvent(new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = down });
+        GetTree().CreateTimer(1.0).Timeout += () =>
+        {
+            if (_player!.Flying)
+            {
+                Key(Godot.Key.F, true); // stop flying
+                Key(Godot.Key.F, false);
+            }
+            GetTree().CreateTimer(1.5).Timeout += () =>
+            {
+                var start = _player!.GlobalPosition;
+                GD.Print($"Demo walk: start {start:0.00}");
+                Key(Godot.Key.W, true);
+                for (var i = 1; i <= 8; i++)
+                {
+                    var t = i * 0.5;
+                    GetTree().CreateTimer(t).Timeout += () =>
+                        GD.Print($"Demo walk: t {t:0.0}s feet {_player.GlobalPosition:0.00}, walked {new Vector2(_player.GlobalPosition.X - start.X, _player.GlobalPosition.Z - start.Z).Length():0.00} m, rose {_player.GlobalPosition.Y - start.Y:0.00} m");
+                }
+                _walkCamera = [];
+                GetTree().CreateTimer(4.2).Timeout += () =>
+                {
+                    Key(Godot.Key.W, false);
+                    // How smooth the view (and the avatar, in third person) was: big jumps and sharp changes in height show as jitter.
+                    void Report(string what, List<float> ys)
+                    {
+                        double bump = 0, biggest = 0;
+                        for (var i = 2; i < ys.Count; i++)
+                            bump += Math.Abs(ys[i] - 2 * ys[i - 1] + ys[i - 2]);
+                        for (var i = 1; i < ys.Count; i++)
+                            biggest = Math.Max(biggest, Math.Abs(ys[i] - ys[i - 1]));
+                        GD.Print($"Demo walk: {what} rose {ys[^1] - ys[0]:0.00} m over {ys.Count} ticks; bumpiness {bump:0.000} m, biggest tick jump {biggest * 100:0.0} cm");
+                    }
+                    Report("view", _walkCamera!);
+                    if (_walkAvatar is { Count: > 2 })
+                        Report("avatar", _walkAvatar);
+                    _walkCamera = _walkAvatar = null;
                 };
             };
         };
@@ -367,23 +621,19 @@ public partial class Main : Node3D
     /// </summary>
     private void DemoCrush(VoxelWorld world)
     {
-        var spawn = _net.LocalSpawn.Feet;
-        var x = Mathf.FloorToInt(spawn.X);
-        var z = Mathf.FloorToInt(spawn.Z);
-        var ground = world.Generator.SurfaceHeight(x, z);
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
+        var (x, z) = (spawn.X, spawn.Z);
+        var ground = world.Generator.SurfaceHeight(x, z) + 1;
         var cobble = _content.BlockId(BaseBlocks.CobblestoneId);
-        var slab = new List<BlockPos>();
-        for (var y = ground + 5; y <= ground + 6; y++)
-        for (var dx = -1; dx <= 1; dx++)
-        for (var dz = -1; dz <= 1; dz++)
-            slab.Add(new BlockPos(x + dx, y, z + dz));
-        var hook = new BlockPos(x + 2, ground + 6, z);
-        _net.SetBlocksEverywhere(slab, cobble);
-        _net.SetBlocksEverywhere([hook], cobble);
-        _player!.PlaceAt(new Vector3(x + 0.5f, ground + 1.2f, z + 0.5f));
+        var slab = VoxelWorld.Box(new BlockPos(x - 6, ground + 4 * B, z - 6), new BlockPos(x + 5, ground + 6 * B - 1, z + 5)).ToList();
+        var hook = VoxelWorld.Box(new BlockPos(x + 6, ground + 5 * B, z - 2), new BlockPos(x + 9, ground + 6 * B - 1, z + 1)).ToList();
+        _net.SetCellsEverywhere(slab, cobble);
+        _net.SetCellsEverywhere(hook, cobble);
+        var groundMeters = ground * Cells.Size;
+        _player!.PlaceAt(new Vector3(x * Cells.Size, groundMeters + 0.2f, z * Cells.Size));
         if (!_args.ContainsKey("at"))
             _player.Look(0, 0);
-        GD.Print($"Demo crush: ground at y {ground + 1}, slab at y {ground + 5}.");
+        GD.Print($"Demo crush: ground at y {groundMeters:0.00} m, slab at y {groundMeters + 4:0.00} m.");
 
         void Key(Godot.Key key, bool down) => Input.ParseInputEvent(new InputEventKey { Keycode = key, PhysicalKeycode = key, Pressed = down });
         GetTree().CreateTimer(1.5).Timeout += () =>
@@ -392,59 +642,61 @@ public partial class Main : Node3D
             Key(Godot.Key.F, false);
             GetTree().CreateTimer(1.0).Timeout += () =>
             {
-                _net.SetBlocksEverywhere([hook], GameContent.Air);
-                _net.AfterRemoved(hook, cobble, null, drops: true);
+                var removed = Holding(world, hook);
+                _net.SetCellsEverywhere(hook, GameContent.Air);
+                _net.AfterRemoved(removed, null, drops: true);
                 for (var i = 1; i <= 12; i++)
                 {
                     var t = i * 0.25;
                     GetTree().CreateTimer(t).Timeout += () =>
                         GD.Print($"Demo crush: t {t:0.00}s feet y {_player.GlobalPosition.Y:0.00} inside {_player.InsideBody} suffocation {_player.Suffocation:0.00}"
-                            + (_player.GlobalPosition.Y < ground + 0.5f ? "  BELOW GROUND" : ""));
+                            + (_player.GlobalPosition.Y < groundMeters - 0.5f ? "  BELOW GROUND" : ""));
                 }
             };
         };
     }
 
+    /// <summary>
+    /// Debug: in front of spawn, digs a trench around a 2 × 2 m patch of natural ground and under
+    /// it, then after <paramref name="delay"/> seconds removes the last metre holding it, so the
+    /// patch drops into the hole. Then, a little later, digs out what it landed on.
+    /// </summary>
     private void DemoUndercut(VoxelWorld world, double delay)
     {
-        var spawn = _net.LocalSpawn.Feet;
-        var x0 = Mathf.FloorToInt(spawn.X);
-        var z0 = Mathf.FloorToInt(spawn.Z) - 7;
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
+        var x0 = spawn.X;
+        var z0 = spawn.Z - 7 * B;
         var top = world.Generator.SurfaceHeight(x0, z0);
+        var under = top - 2 * B; // the patch is the two metres above this
+        // A 4 × 4 m ring around the patch, from 2 m above the ground to 6 m down, and the 4 m under the patch, except one metre.
         var dig = new List<BlockPos>();
-        // A 4 × 4 ring around the patch, five deep, and the layer under the patch, except one block.
-        for (var y = top - 5; y <= top + 2; y++)
-        for (var dz = -1; dz <= 2; dz++)
-        for (var dx = -1; dx <= 2; dx++)
+        foreach (var p in VoxelWorld.Box(new BlockPos(x0 - B, under - 4 * B + 1, z0 - B), new BlockPos(x0 + 3 * B - 1, top + 2 * B, z0 + 3 * B - 1)))
         {
-            var inPatch = dx is 0 or 1 && dz is 0 or 1;
-            if (!inPatch || y <= top - 2)
-                dig.Add(new BlockPos(x0 + dx, y, z0 + dz));
+            var inPatch = p.X >= x0 && p.X < x0 + 2 * B && p.Z >= z0 && p.Z < z0 + 2 * B;
+            if (!inPatch || p.Y <= under)
+                dig.Add(p);
         }
-        var last = new BlockPos(x0, top - 2, z0);
-        dig.Remove(last);
-        _net.SetBlocksEverywhere(dig, GameContent.Air);
+        var last = Metre(new BlockPos(x0, under - B + 1, z0));
+        var keep = last.ToHashSet();
+        dig.RemoveAll(keep.Contains);
+        _net.SetCellsEverywhere(dig, GameContent.Air);
         if (!_args.ContainsKey("at"))
         {
-            _player!.PlaceAt(new Vector3(x0 + 1f, top + 3f, z0 + 7f));
+            _player!.PlaceAt(Cells.Corner(new BlockPos(x0, top, z0)) + new Vector3(1f, 3f, 7f));
             _player.Look(0, -25);
         }
         GD.Print($"Demo undercut: patch at {x0},{top},{z0}.");
         GetTree().CreateTimer(delay).Timeout += () =>
         {
-            var id = world.GetBlock(last);
-            _net.SetBlocksEverywhere([last], GameContent.Air);
-            _net.AfterRemoved(last, id, null, drops: true);
+            var removed = Holding(world, last);
+            _net.SetCellsEverywhere(last, GameContent.Air);
+            _net.AfterRemoved(removed, null, drops: true);
         };
         GetTree().CreateTimer(delay + 2.5).Timeout += () =>
         {
-            var floor = new List<BlockPos>();
-            for (var y = top - 9; y <= top - 6; y++)
-            for (var dz = -1; dz <= 2; dz++)
-            for (var dx = -1; dx <= 2; dx++)
-                floor.Add(new BlockPos(x0 + dx, y, z0 + dz));
+            var floor = VoxelWorld.Box(new BlockPos(x0 - B, under - 8 * B + 1, z0 - B), new BlockPos(x0 + 3 * B - 1, under - 4 * B, z0 + 3 * B - 1)).ToList();
             GD.Print("Demo undercut: digging out the floor under it.");
-            _net.SetBlocksEverywhere(floor, GameContent.Air);
+            _net.SetCellsEverywhere(floor, GameContent.Air);
         };
     }
 
@@ -454,19 +706,64 @@ public partial class Main : Node3D
         var content = world.Content;
         var stone = content.BlockId(BaseBlocks.StoneId);
         var sand = content.BlockId(BaseBlocks.SandId);
-        for (var x = -2; x <= 0; x++)
-        for (var z = -6; z <= -4; z++)
+        for (var x = -2 * B; x < B; x++)
+        for (var z = -6 * B; z < -3 * B; z++)
         {
             var top = world.Generator.SurfaceHeight(x, z);
-            for (var y = top - 2; y <= top; y++)
-                world.SetBlock(new BlockPos(x, y, z), GameContent.Air);
+            world.SetCells(VoxelWorld.Box(new BlockPos(x, top - 3 * B + 1, z), new BlockPos(x, top, z)), GameContent.Air);
         }
-        for (var x = 2; x <= 4; x++)
+        for (var bx = 2; bx <= 4; bx++)
         {
-            var top = world.Generator.SurfaceHeight(x, -5);
-            for (var y = top + 1; y <= top + 2; y++)
-                world.SetBlock(new BlockPos(x, y, -5), x == 3 ? sand : stone);
+            var x = bx * B;
+            var top = world.Generator.SurfaceHeight(x, -5 * B) + 1;
+            for (var by = 0; by < 2; by++)
+                world.SetCells(Metre(new BlockPos(x, top + by * B, -5 * B)), bx == 3 ? sand : stone);
         }
+    }
+
+    /// <summary>
+    /// Debug (creative): places logs lying east–west and planks the way a player does, each pair
+    /// a quarter metre further off the metre grid than the last, a second block on top of each,
+    /// to check every block shows its texture from its own corner.
+    /// </summary>
+    private void MakeDemoOffsetBlocks(VoxelWorld world)
+    {
+        var content = world.Content;
+        if (!_net.LocalCreative)
+        {
+            GD.Print("Demo offset: needs --creative.");
+            return;
+        }
+        foreach (var (item, slot) in new[] { (BaseBlocks.OakLogId, 0), (BaseBlocks.OakPlanksId, 1) })
+        {
+            _net.Act(new InventoryAction(InventoryActionKind.TakeCreative, 0, content.ItemId(item)));
+            _net.Act(new InventoryAction(InventoryActionKind.Click, slot));
+        }
+        // In front of spawn, within reach of where the player stands now.
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
+        foreach (var (slot, dz) in new[] { (0, -2 * B), (1, -4 * B) })
+        for (var i = 0; i < 4; i++)
+        {
+            // A cell's gap between blocks, so each starts one cell further off the metre grid.
+            // The box is centred on the aimed point: aiming at x + 1 starts it at x.
+            var x = (spawn.X & ~(B - 1)) - 2 * B + i * (B + 1) + 1;
+            var z = spawn.Z + dz;
+            var top = world.Generator.SurfaceHeight(x, z);
+            for (var level = 0; level < 2; level++)
+            {
+                var y = level == 0 ? top : top + B;
+                var aim = new VoxelHit(new BlockPos(x, y, z), new BlockPos(0, 1, 0), 1f, new System.Numerics.Vector3(x + 0.5f, y + 1, z + 0.5f));
+                _net.RequestPlace(aim, slot, rotation: 1);
+            }
+        }
+        if (!_args.ContainsKey("at"))
+        {
+            // Step back south to look north at them.
+            var stand = spawn.Offset(_args.TryGetValue("demo-offset", out var view) && view == "side" ? 5 * B : 0, 0, 3 * B);
+            _player!.PlaceAt(new Vector3(stand.X * Cells.Size, GroundMeters(world, stand.X, stand.Z) + 0.5f, stand.Z * Cells.Size));
+            _player.Look(view == "side" ? 50 : 0, -20);
+        }
+        GD.Print("Demo offset: placed blocks 0, ¼, ½ and ¾ m off the metre grid.");
     }
 
     /// <summary>Debug: rains a mix of items onto the slope in front of spawn, and a few onto the player.</summary>
@@ -479,15 +776,19 @@ public partial class Main : Node3D
         {
             var x = -3 + random.NextSingle() * 6;
             var z = -9 + random.NextSingle() * 5;
-            var y = world.Generator.SurfaceHeight((int)MathF.Floor(x), (int)MathF.Floor(z)) + 2 + random.NextSingle() * 3;
-            var stack = new ItemStack(items[i % items.Length], 1 + random.Next(i % 3 == 0 ? 40 : 3));
+            var y = GroundMeters(world, Grid.Cell(x), Grid.Cell(z)) + 1 + random.NextSingle() * 3;
+            var item = items[i % items.Length];
+            var stack = new ItemStack(item, (1 + random.Next(i % 3 == 0 ? 40 : 3)) * content.Item(item).Unit / (i % 2 == 0 ? 1 : 8));
             _net.Items.Spawn(stack, new Vector3(x, y, z), Quaternion.Identity,
                 new Vector3(random.NextSingle() - 0.5f, 0, random.NextSingle() - 0.5f), Vector3.One * (random.NextSingle() * 4), 0.5);
         }
         var feet = _net.LocalSpawn.Feet;
         for (var i = 0; i < 6; i++)
-            _net.Items.Spawn(new ItemStack(items[i % items.Length], 10 + i * 9), feet + new Vector3(0, 2 + i * 0.3f, 0),
+        {
+            var item = items[i % items.Length];
+            _net.Items.Spawn(new ItemStack(item, (i + 1) * 11 + i % 3 * 9 * content.Item(item).Unit), feet + new Vector3(0, 2 + i * 0.3f, 0),
                 Quaternion.Identity, Vector3.Zero, Vector3.Zero, 0.5);
+        }
     }
 
     /// <summary>Reads <c>--key=value</c> and bare <c>--flag</c> arguments given after <c>++</c>.</summary>
@@ -528,13 +829,28 @@ public partial class Main : Node3D
         var environment = new Godot.Environment
         {
             BackgroundMode = Godot.Environment.BGMode.Sky,
-            Sky = new Sky { SkyMaterial = new ProceduralSkyMaterial() },
+            Sky = new Sky
+            {
+                // Below the horizon the sky is the horizon's colour, so past the edge of the drawn
+                // world there is no dark band, just the same haze.
+                SkyMaterial = new ProceduralSkyMaterial
+                {
+                    GroundHorizonColor = new Color(0.6463f, 0.6558f, 0.6708f),
+                    GroundBottomColor = new Color(0.6463f, 0.6558f, 0.6708f),
+                },
+            },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
             TonemapMode = Godot.Environment.ToneMapper.Filmic,
+            // Clear air up close; the fog only rises near the edge of the drawn world (128 m), to hide where it ends.
             FogEnabled = true,
+            FogMode = Godot.Environment.FogModeEnum.Depth,
+            FogDepthBegin = 85f,
+            FogDepthEnd = 128f,
+            FogDepthCurve = 1.6f,
+            FogDensity = 1f,
             FogLightColor = new Color(0.62f, 0.7f, 0.8f),
-            FogDensity = 0.006f,
-            FogSkyAffect = 0.3f,
+            FogSkyAffect = 0.15f,
+            FogAerialPerspective = 1f, // fog takes the sky's colour behind it, so far hills melt into the horizon
         };
         return new WorldEnvironment { Name = "Environment", Environment = environment };
     }

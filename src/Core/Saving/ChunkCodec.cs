@@ -5,22 +5,26 @@ using Automs.Core.World;
 namespace Automs.Core.Saving;
 
 /// <summary>
-/// Turns a chunk into bytes for saving and back. Blocks are stored by <em>name</em> through a
-/// small per-chunk palette, never by runtime number, so adding, removing or reordering content
-/// (including mods) never scrambles a saved world.
+/// Turns a chunk into bytes for saving and sending, and back. Blocks are stored by <em>name</em>
+/// through a small per-chunk palette, never by runtime number, so adding, removing or reordering
+/// content (including mods) never scrambles a saved world.
 /// </summary>
 /// <remarks>
-/// Layout (version 2): version byte; palette count and names; flags; one cell index per block
-/// (a byte if the palette has ≤ 256 entries, otherwise two); then the worked flags as bits; then
-/// one rotation byte per cell, if any block is turned. Version 1 (no rotations) still reads.
+/// Layout (version 4, the quarter-metre grid): version byte; palette count and names; flags; then
+/// the cells as runs (run count, then per run a length and a palette index), or nothing more for
+/// a chunk that is one block all through; then, if any, the worked flags as runs of alternating
+/// false/true lengths, the rotations as runs of (length, rotation), and the phases (where each
+/// cell's block starts, see <see cref="Grid.Phase"/>) as runs of (length, phase). Terrain is mostly long
+/// runs, so a chunk is usually a few hundred bytes. Older versions (1 m blocks) are not read.
 /// </remarks>
 public static class ChunkCodec
 {
-    public const byte Version = 2;
+    public const byte Version = 4;
 
     private const byte HasCells = 1;
     private const byte HasWorked = 2;
     private const byte HasRotations = 4;
+    private const byte HasPhases = 8;
 
     public static byte[] Encode(Chunk chunk, GameContent content)
     {
@@ -29,54 +33,106 @@ public static class ChunkCodec
         writer.Write(Version);
 
         var cells = chunk.Cells;
-        var worked = chunk.WorkedFlags;
+        var worked = chunk.WorkedFlags is { } w && Array.Exists(w, b => b) ? w : null;
         var rotations = chunk.Rotations is { } r && Array.Exists(r, b => b != 0) ? r : null;
+        var phases = chunk.Phases is { } ph && Array.Exists(ph, b => b != 0) ? ph : null;
 
         // Palette: each distinct runtime ID once, written by name.
         var paletteIndex = new Dictionary<ushort, ushort>();
         var palette = new List<ushort>();
-        if (cells is not null)
+        void Add(ushort id)
         {
-            foreach (var id in cells)
-            {
-                if (paletteIndex.ContainsKey(id))
-                    continue;
-                paletteIndex[id] = (ushort)palette.Count;
+            if (paletteIndex.TryAdd(id, (ushort)palette.Count))
                 palette.Add(id);
-            }
         }
+        if (cells is not null)
+            foreach (var id in cells)
+                Add(id);
+        else
+            Add(chunk.Uniform ?? GameContent.Air);
         writer.Write((ushort)palette.Count);
         foreach (var id in palette)
             writer.Write(content.Blocks.Get(id).Id.ToString());
 
-        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0) | (rotations is not null ? HasRotations : 0)));
+        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0) | (rotations is not null ? HasRotations : 0) | (phases is not null ? HasPhases : 0)));
 
         if (cells is not null)
         {
-            var wide = palette.Count > 256;
-            foreach (var id in cells)
+            var runs = Runs(cells.Length, i => paletteIndex[cells[i]]);
+            writer.Write7BitEncodedInt(runs.Count);
+            foreach (var (length, value) in runs)
             {
-                if (wide)
-                    writer.Write(paletteIndex[id]);
-                else
-                    writer.Write((byte)paletteIndex[id]);
+                writer.Write7BitEncodedInt(length);
+                writer.Write7BitEncodedInt(value);
             }
         }
-
         if (worked is not null)
         {
-            var bits = new byte[(worked.Length + 7) / 8];
-            for (var i = 0; i < worked.Length; i++)
-                if (worked[i])
-                    bits[i >> 3] |= (byte)(1 << (i & 7));
-            writer.Write(bits);
+            // Alternating run lengths, starting with "not worked".
+            var runs = Runs(worked.Length, i => worked[i] ? 1 : 0);
+            var lengths = new List<int>();
+            var expect = 0;
+            foreach (var (length, value) in runs)
+            {
+                if (value != expect)
+                    lengths.Add(0);
+                lengths.Add(length);
+                expect = 1 - value;
+            }
+            writer.Write7BitEncodedInt(lengths.Count);
+            foreach (var length in lengths)
+                writer.Write7BitEncodedInt(length);
         }
-
         if (rotations is not null)
-            writer.Write(rotations);
+            WriteByteRuns(writer, rotations);
+        if (phases is not null)
+            WriteByteRuns(writer, phases);
 
         writer.Flush();
         return stream.ToArray();
+    }
+
+    private static void WriteByteRuns(BinaryWriter writer, byte[] values)
+    {
+        var runs = Runs(values.Length, i => values[i]);
+        writer.Write7BitEncodedInt(runs.Count);
+        foreach (var (length, value) in runs)
+        {
+            writer.Write7BitEncodedInt(length);
+            writer.Write((byte)value);
+        }
+    }
+
+    private static byte[] ReadByteRuns(BinaryReader reader, int volume, ChunkPos pos, string what)
+    {
+        var values = new byte[volume];
+        var runs = reader.Read7BitEncodedInt();
+        var at = 0;
+        for (var r = 0; r < runs; r++)
+        {
+            var length = reader.Read7BitEncodedInt();
+            var value = reader.ReadByte();
+            if (length < 0 || at + length > volume)
+                throw new InvalidDataException($"Chunk {pos} has bad {what} runs.");
+            Array.Fill(values, value, at, length);
+            at += length;
+        }
+        return values;
+    }
+
+    private static List<(int Length, int Value)> Runs(int count, Func<int, int> valueAt)
+    {
+        var runs = new List<(int, int)>();
+        var i = 0;
+        while (i < count)
+        {
+            var value = valueAt(i);
+            var start = i;
+            while (i < count && valueAt(i) == value)
+                i++;
+            runs.Add((i - start, value));
+        }
+        return runs;
     }
 
     /// <summary>
@@ -87,10 +143,12 @@ public static class ChunkCodec
     {
         using var reader = new BinaryReader(new MemoryStream(data));
         var version = reader.ReadByte();
-        if (version is not (1 or Version))
-            throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads 1 to {Version}.");
+        if (version != Version)
+            throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads {Version} (the quarter-metre grid).");
 
         var paletteCount = reader.ReadUInt16();
+        if (paletteCount == 0)
+            throw new InvalidDataException($"Chunk {pos} has an empty palette.");
         var palette = new ushort[paletteCount];
         var paletteMissing = new bool[paletteCount];
         for (var i = 0; i < paletteCount; i++)
@@ -112,38 +170,56 @@ public static class ChunkCodec
         missingBlocks = 0;
 
         ushort[]? cells = null;
+        ushort uniform = palette[0];
         if ((flags & HasCells) != 0)
         {
             cells = new ushort[volume];
-            var wide = paletteCount > 256;
-            for (var i = 0; i < volume; i++)
+            var at = 0;
+            var runs = reader.Read7BitEncodedInt();
+            for (var r = 0; r < runs; r++)
             {
-                int index = wide ? reader.ReadUInt16() : reader.ReadByte();
-                if (index >= paletteCount)
-                    throw new InvalidDataException($"Chunk {pos} has a bad palette index.");
-                cells[i] = palette[index];
+                var length = reader.Read7BitEncodedInt();
+                var index = reader.Read7BitEncodedInt();
+                if (index >= paletteCount || length < 0 || at + length > volume)
+                    throw new InvalidDataException($"Chunk {pos} has bad cell runs.");
+                Array.Fill(cells, palette[index], at, length);
                 if (paletteMissing[index])
-                    missingBlocks++;
+                    missingBlocks += length;
+                at += length;
             }
+            if (at != volume)
+                throw new InvalidDataException($"Chunk {pos} has {at} cells, expected {volume}.");
+        }
+        else if (paletteMissing[0])
+        {
+            missingBlocks = volume;
         }
 
         bool[]? worked = null;
         if ((flags & HasWorked) != 0)
         {
-            var bits = reader.ReadBytes((volume + 7) / 8);
             worked = new bool[volume];
-            for (var i = 0; i < volume; i++)
-                worked[i] = (bits[i >> 3] & (1 << (i & 7))) != 0;
+            var count = reader.Read7BitEncodedInt();
+            var at = 0;
+            for (var r = 0; r < count; r++)
+            {
+                var length = reader.Read7BitEncodedInt();
+                if (length < 0 || at + length > volume)
+                    throw new InvalidDataException($"Chunk {pos} has bad worked runs.");
+                if (r % 2 == 1)
+                    Array.Fill(worked, true, at, length);
+                at += length;
+            }
         }
 
-        byte[]? rotations = null;
-        if ((flags & HasRotations) != 0)
+        var rotations = (flags & HasRotations) != 0 ? ReadByteRuns(reader, volume, pos, "rotation") : null;
+        var phases = (flags & HasPhases) != 0 ? ReadByteRuns(reader, volume, pos, "phase") : null;
+
+        if (cells is null && (worked is not null || rotations is not null || phases is not null))
         {
-            rotations = reader.ReadBytes(volume);
-            if (rotations.Length != volume)
-                throw new InvalidDataException($"Chunk {pos} ends early.");
+            cells = new ushort[volume];
+            Array.Fill(cells, uniform);
         }
-
-        return Chunk.FromSave(pos, size, cells, worked, rotations);
+        return Chunk.FromSave(pos, size, cells, worked, rotations, uniform, phases);
     }
 }

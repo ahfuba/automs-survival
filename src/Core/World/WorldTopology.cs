@@ -64,9 +64,8 @@ public sealed class WorldTopology
         return (p.X & _chunkMask, p.Y & _chunkMask, p.Z & _chunkMask);
     }
 
-    /// <summary>The block containing a world-space point (meters), using floor so negatives round down.</summary>
-    public BlockPos BlockAt(double x, double y, double z) =>
-        new((int)Math.Floor(x), (int)Math.Floor(y), (int)Math.Floor(z));
+    /// <summary>The cell containing a world-space point (metres), using floor so negatives round down.</summary>
+    public BlockPos CellAt(double x, double y, double z) => new(Grid.Cell(x), Grid.Cell(y), Grid.Cell(z));
 
     private int WrapX(int x)
     {

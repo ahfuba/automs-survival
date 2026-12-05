@@ -7,8 +7,8 @@ using Automs.Core.Ids;
 namespace Automs.Core.World.Generation;
 
 /// <summary>
-/// One block of a <see cref="TreeDesign"/>, relative to the trunk base, and how it's turned
-/// (<see cref="BlockRotations"/>: a branch is a log lying sideways).
+/// One block (or cell, see <see cref="TreeDesign.Scale"/>) of a <see cref="TreeDesign"/>, relative
+/// to the trunk base, and how it's turned (<see cref="BlockRotations"/>: a branch is a log lying sideways).
 /// </summary>
 public readonly record struct TreeDesignBlock(int X, int Y, int Z, ResourceId Block, byte Rotation = 0);
 
@@ -17,8 +17,11 @@ public readonly record struct TreeDesignBlock(int X, int Y, int Z, ResourceId Bl
 /// built-in shapes (see <see cref="TreeGenerator"/>), randomly turned and mirrored.
 /// </summary>
 /// <remarks>
-/// <para>Blocks are relative to the trunk base: (0, 0, 0) is the bottom log, which stands on the
-/// ground. Blocks below it are ignored (trees never dig into the ground).</para>
+/// <para>Positions are relative to the trunk base: (0, 0, 0) is the middle of the bottom log,
+/// which stands on the ground. Anything below it is ignored (trees never dig into the ground).</para>
+/// <para><see cref="Scale"/> says how big each position is: <c>"scale": "cells"</c> for quarter-metre
+/// cells (captured with F7, or grown by <see cref="TreeGrowth"/>), or left out for 1 m blocks of
+/// 4 × 4 × 4 cells (older designs).</para>
 /// <para><see cref="Grows"/> says where: <c>oak</c> in the lowlands, <c>pine</c> higher up.</para>
 /// <para>A fourth number is the block's rotation, when it's turned (for logs: 1 lies east–west, 2 north–south).</para>
 /// <para>Saved as small JSON files, one per design, that can also be edited by hand:</para>
@@ -32,20 +35,24 @@ public readonly record struct TreeDesignBlock(int X, int Y, int Z, ResourceId Bl
 /// }
 /// </code>
 /// </remarks>
-public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDesignBlock> Blocks)
+public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDesignBlock> Blocks, int Scale = Grid.BlockCells)
 {
+    /// <summary>The <see cref="Scale"/> of a design in cells.</summary>
+    public const int CellScale = 1;
+
     public const string Oak = "oak";
     public const string Pine = "pine";
 
-    /// <summary>The most blocks a design may have, and how far from where you aimed it may reach.</summary>
+    /// <summary>How big a captured tree may be (m³) and how far from where you aimed it may reach (m).</summary>
     public const int MaxBlocks = 4096;
     public const int MaxReach = 24;
 
     /// <summary>
-    /// Captures the tree at <paramref name="start"/>: every log and leaf block connected to it
-    /// (diagonals count), within <see cref="MaxReach"/>. Returns null with a reason if there's no
-    /// tree there or it's too big.
+    /// Captures the tree at the cell <paramref name="start"/>: every log and leaf cell connected to
+    /// it (diagonals count), within <see cref="MaxReach"/> metres. Returns null with a reason if
+    /// there's no tree there or it's too big.
     /// </summary>
+    /// <remarks>The design is in cells, from the middle of the lowest layer of logs.</remarks>
     public static TreeDesign? Capture(VoxelWorld world, BlockPos start, out string? problem)
     {
         var content = world.Content;
@@ -63,6 +70,9 @@ public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDes
             return null;
         }
 
+        const int b = Grid.BlockCells;
+        const int maxCells = MaxBlocks * Grid.CellsPerBlock;
+        const int reach = MaxReach * b;
         var found = new Dictionary<BlockPos, ushort>();
         var queue = new Queue<BlockPos>();
         found[start] = world.GetBlock(start);
@@ -80,10 +90,10 @@ public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDes
                 var id = world.GetBlock(next);
                 if (!tree[id])
                     continue;
-                if (Math.Abs(next.X - start.X) > MaxReach || Math.Abs(next.Y - start.Y) > MaxReach || Math.Abs(next.Z - start.Z) > MaxReach
-                    || found.Count >= MaxBlocks)
+                if (Math.Abs(next.X - start.X) > reach || Math.Abs(next.Y - start.Y) > reach || Math.Abs(next.Z - start.Z) > reach
+                    || found.Count >= maxCells)
                 {
-                    problem = $"That tree is too big (more than {MaxBlocks} blocks, or wider than {MaxReach} blocks from where you aimed). Is it touching another tree?";
+                    problem = $"That tree is too big (more than {MaxBlocks} m³, or reaching more than {MaxReach} m from where you aimed). Is it touching another tree?";
                     return null;
                 }
                 found[next] = id;
@@ -91,7 +101,7 @@ public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDes
             }
         }
 
-        // The trunk base: the lowest log, the most central one if there are several.
+        // The trunk base: the middle of the lowest layer of logs is (0, 0, 0).
         var trunk = found.Where(f => logs[f.Value]).Select(f => f.Key).ToList();
         if (trunk.Count == 0)
         {
@@ -100,8 +110,7 @@ public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDes
         }
         var lowest = trunk.Min(p => p.Y);
         var bottom = trunk.Where(p => p.Y == lowest).ToList();
-        double cx = bottom.Average(p => p.X), cz = bottom.Average(p => p.Z);
-        var anchor = bottom.MinBy(p => (p.X - cx) * (p.X - cx) + (p.Z - cz) * (p.Z - cz));
+        var anchor = new BlockPos(FloorDiv(bottom.Min(p => p.X) + bottom.Max(p => p.X), 2), lowest, FloorDiv(bottom.Min(p => p.Z) + bottom.Max(p => p.Z), 2));
 
         // Where it grows: by its most common log.
         var mainLog = found.Values.Where(id => logs[id]).GroupBy(id => id).MaxBy(g => g.Count())!.Key;
@@ -111,14 +120,19 @@ public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDes
             .Select(f => new TreeDesignBlock(f.Key.X - anchor.X, f.Key.Y - anchor.Y, f.Key.Z - anchor.Z, content.Blocks.Get(f.Value).Id, world.GetRotation(f.Key)))
             .OrderBy(b => b.Block.ToString()).ThenBy(b => b.Y).ThenBy(b => b.Z).ThenBy(b => b.X)
             .ToList();
-        return new TreeDesign("", grows, blocks);
+        return new TreeDesign("", grows, blocks, CellScale);
     }
+
+    private static int FloorDiv(int a, int d) => (int)Math.Floor(a / (double)d);
 
     /// <summary>The design as JSON: one line per block type, so it stays readable and diffable.</summary>
     public string ToJson()
     {
         var text = new StringBuilder();
-        text.Append("{\n  \"grows\": ").Append(JsonSerializer.Serialize(Grows)).Append(",\n  \"blocks\": {\n");
+        text.Append("{\n  \"grows\": ").Append(JsonSerializer.Serialize(Grows));
+        if (Scale == CellScale)
+            text.Append(",\n  \"scale\": \"cells\"");
+        text.Append(",\n  \"blocks\": {\n");
         var groups = Blocks.GroupBy(b => b.Block.ToString()).OrderBy(g => g.Key).ToList();
         for (var i = 0; i < groups.Count; i++)
         {
@@ -153,6 +167,12 @@ public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDes
             var grows = root.TryGetProperty("grows", out var g) ? g.GetString() ?? Oak : Oak;
             if (grows is not (Oak or Pine))
                 throw new FormatException($"\"grows\" must be \"{Oak}\" or \"{Pine}\", not \"{grows}\".");
+            var scale = (root.TryGetProperty("scale", out var sc) ? sc.GetString() : "blocks") switch
+            {
+                "cells" => CellScale,
+                "blocks" => Grid.BlockCells,
+                var other => throw new FormatException($"\"scale\" must be \"cells\" or \"blocks\", not \"{other}\"."),
+            };
             var blocks = new List<TreeDesignBlock>();
             foreach (var group in root.GetProperty("blocks").EnumerateObject())
             {
@@ -167,7 +187,7 @@ public sealed record TreeDesign(string Name, string Grows, IReadOnlyList<TreeDes
                     blocks.Add(new TreeDesignBlock(p[0].GetInt32(), p[1].GetInt32(), p[2].GetInt32(), id, (byte)rotation));
                 }
             }
-            return new TreeDesign(name, grows, blocks);
+            return new TreeDesign(name, grows, blocks, scale);
         }
         catch (Exception e) when (e is JsonException or KeyNotFoundException or InvalidOperationException)
         {
