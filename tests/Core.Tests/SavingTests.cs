@@ -127,6 +127,22 @@ public sealed class SavingTests : IDisposable
     }
 
     [Fact]
+    public void Impact_damage_survives_saving_in_the_ground_and_in_bodies()
+    {
+        var save = WorldSave.OpenOrCreate(_directory, new WorldSettings { Seed = 3 }, Content);
+        save.GroundDamage = [new GroundDamageRecord { X = 4, Y = 50, Z = -2, Damage = 2.5f }];
+        save.Bodies = [new BlockBodyRecord { Blocks = [new BodyBlockRecord { X = 1, Block = "base:stone", Damage = 1.25f }, new BodyBlockRecord { Block = "base:stone" }] }];
+        save.Save(WorldFor(save));
+
+        var reopened = WorldSave.OpenOrCreate(_directory, new WorldSettings(), Content);
+        var ground = Assert.Single(reopened.GroundDamage);
+        Assert.Equal((4, 50, -2, 2.5f), (ground.X, ground.Y, ground.Z, ground.Damage));
+        var blocks = Assert.Single(reopened.Bodies).Blocks;
+        Assert.Equal(1.25f, blocks[0].Damage);
+        Assert.Equal(0f, blocks[1].Damage);
+    }
+
+    [Fact]
     public void Saved_chunks_can_unload_and_come_back()
     {
         var save = WorldSave.OpenOrCreate(_directory, new WorldSettings { Seed = 5 }, Content);

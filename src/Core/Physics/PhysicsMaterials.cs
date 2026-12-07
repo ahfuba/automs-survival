@@ -70,6 +70,16 @@ public static class PhysicsMaterials
     };
 
     /// <summary>Bedrock: never breaks.</summary>
+    /// <summary>Glass: about as heavy as stone, but brittle: a hard knock shatters it, and the cracks run.</summary>
+    public static readonly PhysicsMaterial Glass = new()
+    {
+        Density = 100f, Friction = 0.4f, Bounce = 0.05f,
+        ImpactThreshold = 2.5f, Toughness = 0.5f, Spread = 1.5f, Shatters = true, DebrisScale = 0.6f, Sound = BlockSound.Stone,
+        Bending = 300f, Tension = 150f, // about 2 out; hangs little
+        Strength = 4f, TorsionResistance = 3f, Brittleness = 1f,
+        ThermalConductivity = 1f, HeatCapacity = 0.8f, Buoyancy = 0.4f,
+    };
+
     public static readonly PhysicsMaterial Bedrock = Stone with
     {
         Density = 1000f, Toughness = float.PositiveInfinity, Bending = float.PositiveInfinity, Tension = float.PositiveInfinity,
@@ -83,6 +93,7 @@ public static class PhysicsMaterials
     public static readonly ResourceId DirtId = ResourceId.Base("dirt");
     public static readonly ResourceId SandId = ResourceId.Base("sand");
     public static readonly ResourceId BedrockId = ResourceId.Base("bedrock");
+    public static readonly ResourceId GlassId = ResourceId.Base("glass");
 
     public static void Register(GameContent content)
     {
@@ -94,5 +105,6 @@ public static class PhysicsMaterials
         materials.Register(DirtId, Dirt);
         materials.Register(SandId, Sand);
         materials.Register(BedrockId, Bedrock);
+        materials.Register(GlassId, Glass);
     }
 }

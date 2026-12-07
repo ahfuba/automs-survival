@@ -29,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 18; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies
+    public const int ProtocolVersion = 19; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies; 19: impact damage shown as cracks
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -264,6 +264,7 @@ public partial class NetSession : Node
         {
             Items.Load(_save.Items);
             Bodies.Load(_save.Bodies);
+            Bodies.LoadGroundDamage(_save.GroundDamage);
         }
 
         if (localName is not null)
@@ -313,6 +314,7 @@ public partial class NetSession : Node
             RecordPlayer(player);
         _save.Items = Items.ToRecords();
         _save.Bodies = Bodies.ToRecords();
+        _save.GroundDamage = Bodies.GroundDamageRecords();
         var count = _save.Save(World);
         _sinceSave = 0;
         _lastSaveAge = 0;

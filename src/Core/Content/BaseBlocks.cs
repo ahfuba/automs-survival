@@ -22,6 +22,7 @@ public static class BaseBlocks
     public static readonly ResourceId PinePlanksId = ResourceId.Base("pine_planks");
     public static readonly ResourceId WorkbenchId = ResourceId.Base("workbench");
     public static readonly ResourceId CobblestoneId = ResourceId.Base("cobblestone");
+    public static readonly ResourceId GlassId = ResourceId.Base("glass");
 
     public static readonly TagKey MineableShovel = TagKey.Parse("#base:mineable/shovel");
     public static readonly TagKey MineablePickaxe = TagKey.Parse("#base:mineable/pickaxe");
@@ -55,6 +56,8 @@ public static class BaseBlocks
         blocks.Register(WorkbenchId, new BlockType { Material = PhysicsMaterials.Planks, Hardness = 2.5f, Color = (0.55f, 0.38f, 0.22f) });
         // What mined stone gives: rough building stone.
         blocks.Register(CobblestoneId, new BlockType { Material = PhysicsMaterials.Stone, Hardness = 2f, Color = (0.50f, 0.50f, 0.50f) });
+        // Glass: shatters into nothing when broken, by hand or by a hit.
+        blocks.Register(GlassId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.3f, DropsItem = false, Color = (0.72f, 0.86f, 0.92f) });
         blocks.Register(BedrockId, new BlockType { Material = PhysicsMaterials.Bedrock, RandomTextureOrientation = true, Hardness = -1f, Color = (0.10f, 0.10f, 0.11f) });
 
         content.BlockTags.Define(MineableShovel, [

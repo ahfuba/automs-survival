@@ -23,7 +23,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
 /// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-trees[=oak|pine] --debug-bodies --debug-hitches --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
@@ -130,6 +130,7 @@ public partial class Main : Node3D
         var cracks = new BreakCracks(world) { Name = "Cracks" };
         AddChild(cracks);
         _net.Cracks = cracks;
+        _net.Bodies.Cracks = cracks;
         if (_args.ContainsKey("demo-crack"))
         {
             // Debug: cracks at three stages on metres in front of spawn.
@@ -181,6 +182,8 @@ public partial class Main : Node3D
             DemoSneak(world);
         if (_args.ContainsKey("demo-crush") && _net.IsAuthority)
             DemoCrush(world);
+        if (_args.ContainsKey("demo-impact") && _net.IsAuthority)
+            DemoImpact(world);
         if (_args.TryGetValue("physics-checks", out var checks) && _net.IsAuthority)
             AddChild(new PhysicsChecks(_net, world, _player, checks) { Name = "PhysicsChecks" });
         _walkPending = _args.ContainsKey("demo-walk");
@@ -660,6 +663,39 @@ public partial class Main : Node3D
     /// pushed into or through the ground: at worst stuck inside it, suffocating. Prints their
     /// height and state over time.
     /// </summary>
+    /// <summary>
+    /// Debug: impact damage in front of spawn. A stone block dropped onto a cobblestone pad cracks
+    /// both; one dropped lower onto the grass cracks it; a plank block dropped onto the grass
+    /// cracks itself; a stone dart drops through a glass pane on posts. Then look (or take a screenshot).
+    /// </summary>
+    private void DemoImpact(VoxelWorld world)
+    {
+        var spawn = Cells.At(_net.LocalSpawn.Feet);
+        var (x, z) = (spawn.X, spawn.Z - 7);
+        var ground = world.Generator.SurfaceHeight(x, z) + 1;
+        var cobble = _content.BlockId(BaseBlocks.CobblestoneId);
+        var stone = _content.BlockId(BaseBlocks.StoneId);
+        var glass = _content.BlockId(BaseBlocks.GlassId);
+        _net.SetCellsEverywhere(VoxelWorld.Box(new BlockPos(x - 1, ground, z - 1), new BlockPos(x + 1, ground, z + 1)).ToList(), cobble);
+        foreach (var (dx, dz) in new[] { (4, -1), (6, -1), (4, 1), (6, 1) })
+            _net.SetCellsEverywhere(VoxelWorld.Box(new BlockPos(x + dx, ground, z + dz), new BlockPos(x + dx, ground + 2, z + dz)).ToList(), cobble);
+        _net.SetCellsEverywhere(VoxelWorld.Box(new BlockPos(x + 4, ground + 3, z - 1), new BlockPos(x + 6, ground + 3, z + 1)).ToList(), glass);
+        _player!.PlaceAt(new Vector3(x + 1.5f, ground + 2.5f, z + 5));
+        if (!_args.ContainsKey("at"))
+            _player.Look(0, -35);
+        void Drop(int dx, int height, int dz, ushort? block = null) =>
+            _net.Bodies.Spawn([(new BlockPos(x + dx, ground + height, z + dz), block ?? stone, true, (byte)0, (byte)0)], drops: true);
+        GetTree().CreateTimer(1.0).Timeout += () =>
+        {
+            Drop(0, 9, 0);   // onto the pad: cracks both
+            Drop(-4, 5, 0);  // onto the grass, gently: cracks it
+            Drop(5, 9, 0);   // a dart through the glass
+            Drop(-2, 7, 2, _content.BlockId(BaseBlocks.OakPlanksId)); // a plank block onto the grass: the plank cracks
+        };
+        GetTree().CreateTimer(4.0).Timeout += () => Drop(0, 9, 1); // the pad again, beside: cracks run on
+        GD.Print($"Demo impact: pad at {x},{ground},{z}.");
+    }
+
     private void DemoCrush(VoxelWorld world)
     {
         var spawn = Cells.At(_net.LocalSpawn.Feet);

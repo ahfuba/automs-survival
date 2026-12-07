@@ -36,4 +36,16 @@ public sealed record BodyBlockRecord
 
     /// <summary>Its shape: branch thickness (<see cref="World.Branches"/>); 0 for a whole block.</summary>
     public int Shape { get; init; }
+
+    /// <summary>Impact damage it has taken (see <see cref="Physics.ImpactDamage"/>); 0 for none.</summary>
+    public float Damage { get; init; }
+}
+
+/// <summary>Impact damage a world cell has taken from bodies landing on it (see <see cref="Physics.ImpactDamage"/>).</summary>
+public sealed record GroundDamageRecord
+{
+    public int X { get; init; }
+    public int Y { get; init; }
+    public int Z { get; init; }
+    public float Damage { get; init; }
 }

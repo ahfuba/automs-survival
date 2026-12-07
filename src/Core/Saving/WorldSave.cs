@@ -23,7 +23,7 @@ public sealed record PlayerRecord
 
 /// <summary>
 /// One saved world on disk: a folder with <c>world.json</c> (settings and seed),
-/// <c>players.json</c>, <c>items.json</c> (items lying around) and a <c>regions</c> folder of modified chunks.
+/// <c>players.json</c>, <c>items.json</c> (items and bodies lying around, and impact damage) and a <c>regions</c> folder of modified chunks.
 /// </summary>
 /// <remarks>
 /// Every file carries a format version. When a format changes, a migration step will upgrade
@@ -95,6 +95,9 @@ public sealed class WorldSave
     /// <summary>Block bodies lying in the world (or still falling). Saved with the items.</summary>
     public List<BlockBodyRecord> Bodies { get; set; } = [];
 
+    /// <summary>Impact damage in world cells. Set before <see cref="Save"/>; filled when a world is opened.</summary>
+    public List<GroundDamageRecord> GroundDamage { get; set; } = [];
+
     public PlayerRecord? FindPlayer(string name) => _players.GetValueOrDefault(name);
 
     public void SetPlayer(PlayerRecord record) => _players[record.Name] = record;
@@ -107,7 +110,7 @@ public sealed class WorldSave
         WriteAtomic(Path.Combine(Directory, "players.json"),
             JsonSerializer.Serialize(new PlayersFile { FormatVersion = FormatVersion, Players = [.. _players.Values] }, Json));
         WriteAtomic(Path.Combine(Directory, "items.json"),
-            JsonSerializer.Serialize(new ItemsFile { FormatVersion = FormatVersion, Items = Items, Bodies = Bodies }, Json));
+            JsonSerializer.Serialize(new ItemsFile { FormatVersion = FormatVersion, Items = Items, Bodies = Bodies, GroundDamage = GroundDamage }, Json));
         return dirty.Count;
     }
 
@@ -133,6 +136,7 @@ public sealed class WorldSave
         var file = JsonSerializer.Deserialize<ItemsFile>(File.ReadAllText(path), Json);
         Items = file?.Items ?? [];
         Bodies = file?.Bodies ?? [];
+        GroundDamage = file?.GroundDamage ?? [];
     }
 
     private static void WriteAtomic(string path, string text)
@@ -153,6 +157,7 @@ public sealed class WorldSave
         public int FormatVersion { get; init; }
         public List<DroppedItemRecord> Items { get; init; } = [];
         public List<BlockBodyRecord> Bodies { get; init; } = [];
+        public List<GroundDamageRecord> GroundDamage { get; init; } = [];
     }
 
     private sealed class PlayersFile

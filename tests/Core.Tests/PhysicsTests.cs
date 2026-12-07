@@ -86,6 +86,6 @@ public sealed class PhysicsTests
         Assert.Equal(BlockSound.Grass, grass.Sound); // grass is dirt to physics, but sounds like grass
         Assert.True(bedrock.Material.IsUnbreakable);
         Assert.True(log.Material.Flammability > 0 && PhysicsMaterials.Stone.Flammability == 0);
-        Assert.Equal(7, Content.Materials.Count);
+        Assert.Equal(8, Content.Materials.Count);
     }
 }

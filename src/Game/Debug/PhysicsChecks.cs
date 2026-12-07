@@ -71,6 +71,10 @@ public sealed partial class PhysicsChecks : Node
         ("impact-dust", ImpactDust),
         ("impact-adds-up", ImpactAddsUp),
         ("impact-crater", ImpactCrater),
+        ("glass-dart", GlassDart),
+        ("glass-dart-built", GlassDartBuilt),
+        ("bodies-both-hurt", BodiesBothHurt),
+        ("damage-cracks-saved", DamageCracksSaved),
     ];
 
     public override void _Ready() => _ = RunAll();
@@ -448,6 +452,95 @@ public sealed partial class PhysicsChecks : Node
             : $"{dug} dirt knocked out (want over 4), {whole} of 8 cube cells left (want all), {dust} puffs (want some)";
     }
 
+    /// <summary>
+    /// A stone dart dropped ten metres onto a loose 3×3 glass pane lying on the floor: the pane
+    /// shatters (glass is far weaker, and takes the dart's whole blow), the dart comes through unharmed.
+    /// </summary>
+    private async Task<string?> GlassDart(BlockPos at)
+    {
+        var glass = _content.BlockId(BaseBlocks.GlassId);
+        var cells = new List<(Vector3I, ushort)>();
+        for (var x = 0; x < 3; x++)
+        for (var z = 0; z < 3; z++)
+            cells.Add((new Vector3I(x, 0, z), glass));
+        var pane = await SpawnBody(at.Offset(-1, 1, -1), cells);
+        await Seconds(1.5);
+        var dart = await SpawnBody(at.Offset(0, 11, 0), [(Vector3I.Zero, Stone)], waitAwake: true);
+        await Seconds(3);
+        var left = _net.Bodies.State(pane)?.Count ?? 0;
+        var dartCells = _net.Bodies.State(dart)?.Count ?? 0;
+        var dartDamage = _net.Bodies.DamageOf(dart, Vector3I.Zero);
+        return left < 9 && dartCells == 1 && dartDamage == 0 ? Note($"{9 - left} of 9 glass shattered, the dart unharmed")
+            : $"{9 - left} of 9 glass shattered (want some), dart {dartCells} cell(s) with damage {dartDamage:0.0} (want whole, none)";
+    }
+
+    /// <summary>The same dart onto a glass pane built on four posts: it punches through and lands whole.</summary>
+    private async Task<string?> GlassDartBuilt(BlockPos at)
+    {
+        var glass = _content.BlockId(BaseBlocks.GlassId);
+        foreach (var (x, z) in new[] { (-2, -2), (2, -2), (-2, 2), (2, 2) })
+            Fill(at.Offset(x, 1, z), at.Offset(x, 3, z), Stone);
+        Fill(at.Offset(-2, 4, -2), at.Offset(2, 4, 2), glass);
+        var pane = VoxelWorld.Box(at.Offset(-2, 4, -2), at.Offset(2, 4, 2)).ToList();
+        await Seconds(1);
+        // From five metres over the pane: hard enough for glass, soft enough to land on the floor after.
+        var dart = await SpawnBody(at.Offset(0, 9, 0), [(Vector3I.Zero, Stone)], waitAwake: true);
+        await Seconds(3);
+        var shattered = pane.Count(p => _world.GetBlock(p) != glass);
+        var dartCells = _net.Bodies.State(dart)?.Count ?? 0;
+        var through = _net.Bodies.State(dart) is { } d && d.Cells.Origin.Y < Cells.Corner(at.Offset(0, 4, 0)).Y;
+        return _world.GetBlock(at.Offset(0, 4, 0)) != glass && dartCells == 1 && through
+            ? Note($"{shattered} glass shattered, the dart went through whole")
+            : $"{shattered} glass shattered, centre {(_world.GetBlock(at.Offset(0, 4, 0)) != glass ? "gone" : "standing")}, dart {dartCells} cell(s), {(through ? "through" : "not through")}";
+    }
+
+    /// <summary>
+    /// A stone block dropped onto a loose stone slab: both are hurt (the same blow on both sides),
+    /// where before only the one moving was.
+    /// </summary>
+    private async Task<string?> BodiesBothHurt(BlockPos at)
+    {
+        var slab = new List<(Vector3I, ushort)>();
+        for (var x = 0; x < 3; x++)
+        for (var z = 0; z < 3; z++)
+            slab.Add((new Vector3I(x, 0, z), Stone));
+        var below = await SpawnBody(at.Offset(-1, 1, -1), slab);
+        await Seconds(1.5);
+        var block = await SpawnBody(at.Offset(0, 11, 0), [(Vector3I.Zero, Stone)], waitAwake: true);
+        await Seconds(3);
+        var slabHurt = Enumerable.Range(0, 3).SelectMany(x => Enumerable.Range(0, 3).Select(z => new Vector3I(x, 0, z)))
+            .Count(c => _net.Bodies.DamageOf(below, BodyCell(below, c)) > 0) + (9 - (_net.Bodies.State(below)?.Count ?? 0));
+        var blockHurt = _net.Bodies.DamageOf(block, Vector3I.Zero) > 0 || (_net.Bodies.State(block)?.Count ?? 0) == 0;
+        return slabHurt > 0 && blockHurt ? Note($"{slabHurt} slab cell(s) hurt, and the block")
+            : $"{slabHurt} slab cell(s) hurt (want some), block {(blockHurt ? "hurt" : "unhurt")} (want hurt)";
+    }
+
+    /// <summary>
+    /// A stone block dropped eight metres onto the stone floor cracks both: each shows cracks, and
+    /// both damages go into the save. Knocking the cracked floor cell out takes its cracks away.
+    /// </summary>
+    private async Task<string?> DamageCracksSaved(BlockPos at)
+    {
+        var block = await SpawnBody(at.Offset(0, 9, 0), [(Vector3I.Zero, Stone)], waitAwake: true);
+        // Until it has landed and come to rest (far out, the ground under it can take a while to build).
+        await Seconds(1);
+        for (var i = 0; i < 80 && _net.Bodies.State(block) is { Sleeping: false } or { Frozen: true }; i++)
+            await Seconds(0.1);
+        await Seconds(0.5);
+        var floor = new Vector3I(at.X, at.Y, at.Z);
+        var groundCrack = _net.Bodies.ShowsCrack(0, floor);
+        var bodyCrack = _net.Bodies.ShowsCrack(block, Vector3I.Zero);
+        var savedGround = _net.Bodies.GroundDamageRecords().Any(r => r.X == at.X && r.Y == at.Y && r.Z == at.Z && r.Damage > 0);
+        var savedBody = _net.Bodies.DamageOf(block, Vector3I.Zero) > 0 && _net.Bodies.ToRecords().Any(r => r.Blocks.Any(b => b.Damage > 0));
+        _net.SetCellsEverywhere([at], GameContent.Air);
+        await PhysicsFrames(3);
+        var cleared = !_net.Bodies.ShowsCrack(0, floor) && !_net.Bodies.GroundDamageRecords().Any(r => r.X == at.X && r.Y == at.Y && r.Z == at.Z);
+        return groundCrack && bodyCrack && savedGround && savedBody && cleared
+            ? Note($"cracks on the floor and the block, both saved; gone with the cell ({_net.Bodies.CracksShown} shown)")
+            : $"floor crack {groundCrack}, block crack {bodyCrack}, saved floor {savedGround}, saved block {savedBody}, cleared with the cell {cleared}"
+              + $" (block {(_net.Bodies.State(block) is { } st ? $"at {st.Cells.Origin:0.0}, {(st.Frozen ? "frozen" : st.Sleeping ? "asleep" : "awake")}" : "gone")}, floor at {at.X},{at.Y},{at.Z})";
+    }
+
     // ── Building blocks ───────────────────────────────────────────────────────
 
     /// <summary>
@@ -594,13 +687,21 @@ public sealed partial class PhysicsChecks : Node
     private void Fill(BlockPos min, BlockPos max, ushort id, bool worked = true) => _net.SetCellsEverywhere(VoxelWorld.Box(min, max).ToList(), id, worked: worked);
 
     /// <summary>
-    /// The next scene's floor centre: a 25 m stone floor on bedrock, 60 m from the last, 300 m up. It counts
+    /// The next scene's floor centre: a 25 m stone floor on bedrock, 60 m from the others, 300 m up (or higher, over a hill). It counts
     /// as natural ground (not placed), so builds on it are anchored as they would be on a hill.
     /// </summary>
     private BlockPos NextArea()
     {
         var spawn = Cells.At(_net.LocalSpawn.Feet);
-        var at = new BlockPos(spawn.X + 60 * _area++, 300, spawn.Z - 200);
+        // In rows of eight, so the scenes stay near spawn (well inside the world) however many there are.
+        var (x, z) = (spawn.X + 60 * (_area % 8), spawn.Z - 200 - 60 * (_area / 8));
+        _area++;
+        // Well clear of the terrain under it (a hill can reach past 300 m), with room to drop things.
+        var top = 0;
+        for (var dx = -20; dx <= 20; dx += 4)
+        for (var dz = -20; dz <= 20; dz += 4)
+            top = Math.Max(top, _world.Generator.SurfaceHeight(x + dx, z + dz));
+        var at = new BlockPos(x, Math.Max(300, top + 50), z);
         Fill(at.Offset(-12, 0, -12), at.Offset(12, 0, 12), Stone, worked: false);
         // Bedrock under it holds it up as the ground would (it floats, so knocking a cell out of it
         // would otherwise drop the whole floor).
