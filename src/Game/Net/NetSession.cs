@@ -237,6 +237,7 @@ public partial class NetSession : Node
         // Sand lands on block bodies and pours off them when they tip.
         Sand.Bodies = Bodies;
         Bodies.Spilled += Sand.Drop;
+        Bodies.GroundBroken += BreakGround;
         Sand.Ended += id =>
         {
             if (Mode is Role.Host or Role.DedicatedServer)
@@ -935,6 +936,25 @@ public partial class NetSession : Node
         });
         foreach (var group in _ground.Floating(World!, removed.Select(r => r.Pos).ToList()))
             Bodies.Spawn(TakeOut(group), drops);
+    }
+
+    /// <summary>
+    /// World cells knocked out by a body landing hard on them: they come out as if mined (each
+    /// dropping its item), and whatever they held up comes loose.
+    /// </summary>
+    private void BreakGround(List<(BlockPos Pos, ushort Id)> broken)
+    {
+        if (World is null)
+            return;
+        var still = broken.Where(b => World.GetBlock(b.Pos) == b.Id).ToList();
+        if (still.Count == 0)
+            return;
+        var shaped = still.Select(c => (c.Pos, c.Id, Shape: World.GetShape(c.Pos))).ToList();
+        SetCellsEverywhere(still.Select(c => c.Pos).ToList(), GameContent.Air);
+        foreach (var (pos, id, shape) in shaped)
+            foreach (var (item, count) in Brush.Drops(_content, [(id, shape)]))
+                Items.DropFromBox(pos, pos, new ItemStack(item, count));
+        AfterRemoved(still, null, drops: true);
     }
 
     /// <summary>A felled tree worked out in the background (see <see cref="AfterRemoved"/>).</summary>

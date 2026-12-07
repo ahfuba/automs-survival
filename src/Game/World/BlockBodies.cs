@@ -6,6 +6,7 @@ using Automs.Core.World;
 using Automs.Game.Audio;
 using Automs.Game.Items;
 using Godot;
+using ImpactDamage = Automs.Core.Physics.ImpactDamage;
 
 namespace Automs.Game.World;
 
@@ -31,10 +32,12 @@ public readonly record struct BodyHit(int Body, Vector3I Local, Vector3I Face, V
 /// <remarks>
 /// <para><b>Impacts are per contact, where it is.</b> Each physics step, every contact point is
 /// traced to the body's cell there. That cell's hit is how sharply its speed into the surface
-/// changed. If the hit beats its material's <see cref="Core.Physics.PhysicsMaterial.ImpactThreshold"/>,
-/// a metre-sized clump of that material around it breaks (and drops), as a whole block used to.
-/// It soaks up that much of the hit, and the body keeps the rest of its speed, so a crash chews
-/// through fragile material and stops at sturdy ones. Cells that touch nothing never break.
+/// changed. Past its material's <see cref="Core.Physics.PhysicsMaterial.ImpactThreshold"/>, the
+/// rest is damage (<see cref="ImpactDamage"/>): it spreads around the cell like a crater, adds up
+/// over hits, and a cell that has taken more than its toughness breaks (and drops). A broken cell
+/// soaks up its threshold's worth of the hit, and the body keeps the rest of its speed, so a crash
+/// chews through fragile material and stops at sturdy ones. The ground it lands on takes damage
+/// the same way, and gives way too (<see cref="GroundBroken"/>). Hard hits throw up dust.
 /// Shattering material (leaves) on a body with wood in it crumples wherever it touches
 /// anything, however gently, so a tree never ends up propped on its own crown.</para>
 /// <para>When breaking cuts a body in two, each part becomes its own body.</para>
@@ -63,8 +66,9 @@ public partial class BlockBodies : Node3D
     private const float GravityScale = 1.5f;    // falling a little faster than real feels heavier
     private const float BoxInset = 0.02f;       // colliders sit this far inside each face (see SetShapes)
     private const float LeafInset = 0.075f;     // shattering material's colliders sit further in, so crowns sink a little into what they land on
-    private const int ImpactClump = Grid.BlockCells; // an impact breaks this many cells across of the material it hit (a metre)
     private const int MaxBurstPoints = 256;     // particles come from at most this many broken cells
+    private const float PuffSpeed = 6f;         // m/s: hits harder than this throw up dust
+    private const double PuffInterval = 0.12;   // seconds: at most this often per body
     private const float SettleSpeed = 0.3f;     // m/s (and rad/s × reach): slower than this counts as settling
     private const double SettleDampAfter = 0.2; // seconds of settling before damping ramps up
     private const double SettleSleepAfter = 0.5; // seconds of settling before it's put to sleep
@@ -133,6 +137,20 @@ public partial class BlockBodies : Node3D
         if (!IsServer)
             return;
         WakeNear(Cells.Center(min, max), Cells.Extent(min, max).Length() / 2);
+        // A changed cell starts over: damage was the old block's.
+        if (_groundDamage.Count > 0)
+        {
+            if ((long)(max.X - min.X + 1) * (max.Y - min.Y + 1) * (max.Z - min.Z + 1) <= _groundDamage.Count)
+            {
+                foreach (var cell in VoxelWorld.Box(min, max))
+                    _groundDamage.Remove(cell);
+            }
+            else
+            {
+                foreach (var cell in _groundDamage.Keys.Where(c => c.X >= min.X && c.X <= max.X && c.Y >= min.Y && c.Y <= max.Y && c.Z >= min.Z && c.Z <= max.Z).ToList())
+                    _groundDamage.Remove(cell);
+            }
+        }
     }
 
     /// <summary>Wakes every body that reaches within <paramref name="reach"/> (plus a margin) of a point.</summary>
@@ -464,12 +482,16 @@ public partial class BlockBodies : Node3D
         var broken = new HashSet<int>();
         var breaks = 0;
         var giveBack = Vector3.Zero;
-        var loudest = (Hit: 0f, Point: Vector3.Zero, Index: -1);
+        var loudest = (Hit: 0f, Point: Vector3.Zero, Index: -1, Ground: (BlockPos?)null);
+        var hitNow = new HashSet<Vector3I>();
+        var groundHits = new Dictionary<BlockPos, (float Hit, Core.Physics.PhysicsMaterial Hitter)>();
+        var stepDamage = new Dictionary<int, float>();
+        var landings = new List<(int Index, Vector3 Change, float Own, float Threshold)>();
         if (body.Previous is { } previous && body.Age > ImpactGrace)
         {
             var inverse = transform.AffineInverse();
             var checkedCells = new HashSet<Vector3I>();
-            foreach (var (point, normal) in rigid.Contacts)
+            foreach (var (point, normal, collider) in rigid.Contacts)
             {
                 if (BlockAt(body, inverse * point, inverse.Basis * normal) is not { } index || broken.Contains(index))
                     continue;
@@ -477,20 +499,25 @@ public partial class BlockBodies : Node3D
                 if (!checkedCells.Add(local))
                     continue;
                 // How sharply it was stopped against the surface. Contacts are reported a step
-                // after the collision changed the speed, so the change may be last step's.
+                // after the collision changed the speed, so the change may be last step's (unless
+                // that one was counted last step already: damage adds up, so it mustn't count twice).
                 var change = (now.At(local) - previous.At(local)).Project(normal);
-                if (body.LastStart is { } lastStart && body.LastPrevious is { } lastPrevious)
+                if (body.LastStart is { } lastStart && body.LastPrevious is { } lastPrevious && !body.HitLast.Contains(local))
                 {
                     var earlier = (lastStart.At(local) - lastPrevious.At(local)).Project(normal);
                     if (earlier.Length() > change.Length())
                         change = earlier;
                 }
                 var hit = change.Length();
-                if (hit > loudest.Hit)
-                    loudest = (hit, point, index);
                 var id = body.Blocks[index].Id;
                 var material = _content.Block(id).Material;
-                var integrity = material.ImpactThreshold;
+                // What it hit: the world's ground (not another body), and which cell of it.
+                var ground = BodyOf(collider) is null ? GroundAt(point, normal) : null;
+                var groundMaterial = ground is { } g ? _content.Block(_world!.GetBlock(g)).Material : null;
+                if (hit > loudest.Hit)
+                    loudest = (hit, point, index, ground);
+                if (ground is { } landed && hit > groundHits.GetValueOrDefault(landed).Hit)
+                    groundHits[landed] = (hit, material);
                 if (material.Shatters && body.HasWood)
                 {
                     // A felled tree's leaves have no colliders (see SetShapes), so this is wood
@@ -499,13 +526,57 @@ public partial class BlockBodies : Node3D
                     // clump at a time re-split and reshaped the whole tree each time: a freeze.
                     continue;
                 }
-                if (hit <= integrity)
+                // Landing on something lighter (leaves, dirt for a stone block) hurts it less.
+                var own = hit * (groundMaterial is null ? 1f : ImpactDamage.Severity(groundMaterial, material));
+                if (own <= material.ImpactThreshold)
                     continue;
-                breaks++;
-                foreach (var i in Clump(body, local, id))
-                    broken.Add(i);
-                giveBack -= change * (1 - integrity / hit); // the part of the hit this clump didn't absorb
+                hitNow.Add(local);
+                // The damage spreads around where it landed, like a crater. A cell reached from
+                // several contacts at once (a flat face landing) takes the hardest, not the sum.
+                landings.Add((index, change, own, material.ImpactThreshold));
+                foreach (var (x, y, z, share) in ImpactDamage.Around(material.Spread))
+                {
+                    var cell = local + new Vector3I(x, y, z);
+                    var i = body.IndexOf(cell);
+                    if (i < 0)
+                        continue;
+                    var m = _content.Block(body.Blocks[i].Id).Material;
+                    if (m.Shatters && body.HasWood)
+                        continue;
+                    var damage = ImpactDamage.Damage(own, m, share);
+                    if (damage > stepDamage.GetValueOrDefault(i))
+                        stepDamage[i] = damage;
+                }
             }
+        }
+        // It adds up over hits: past its toughness a cell breaks.
+        foreach (var (i, damage) in stepDamage)
+        {
+            var cell = body.Blocks[i].Local;
+            var total = body.Damage.GetValueOrDefault(cell) + damage;
+            if (ImpactDamage.Breaks(total, _content.Block(body.Blocks[i].Id).Material))
+            {
+                body.Damage.Remove(cell);
+                broken.Add(i);
+            }
+            else
+                body.Damage[cell] = total;
+        }
+        foreach (var (index, change, own, threshold) in landings)
+            if (broken.Contains(index))
+            {
+                breaks++;
+                giveBack -= change * (1 - threshold / own); // the part of the hit this block didn't absorb
+            }
+        body.HitLast = hitNow;
+        if (groundHits.Count > 0)
+            DamageGround(groundHits);
+
+        // A hard hit throws up dust and chips, of the body and of what it hit.
+        if (loudest.Hit > PuffSpeed && body.Age - body.LastPuff > PuffInterval && loudest.Index >= 0)
+        {
+            body.LastPuff = body.Age;
+            Puff(loudest.Point, loudest.Hit, body.Blocks[loudest.Index].Id, loudest.Ground is { } on ? _world!.GetBlock(on) : null);
         }
 
         // A felled tree's crown bursts off when it hits the ground, leaving the wood to chop. Not
@@ -545,26 +616,123 @@ public partial class BlockBodies : Node3D
             body.Previous = Motion.Of(body);
     }
 
-    /// <summary>
-    /// The cells an impact on <paramref name="local"/> breaks: those of the same block in the
-    /// metre around it. One cell at a time would make a crash nibble instead of crunch.
-    /// </summary>
-    private static IEnumerable<int> Clump(Body body, Vector3I local, ushort id)
+    /// <summary>The world cell a body touches at a contact (world point and normal), if it's solid ground.</summary>
+    private BlockPos? GroundAt(Vector3 point, Vector3 normal)
     {
-        var low = local - Vector3I.One * (ImpactClump / 2);
-        for (var z = 0; z < ImpactClump; z++)
-        for (var y = 0; y < ImpactClump; y++)
-        for (var x = 0; x < ImpactClump; x++)
-            if (body.IndexOf(low + new Vector3I(x, y, z)) is var i and >= 0 && body.Blocks[i].Id == id)
-                yield return i;
+        if (_world is null)
+            return null;
+        // The normal may point either way: the solid side is the ground.
+        foreach (var offset in new[] { 0.05f, -0.05f, 0.15f, -0.15f })
+        {
+            var cell = Cells.At(point + normal.Normalized() * offset);
+            if (_world.IsSolid(cell))
+                return cell;
+        }
+        return null;
     }
+
+    /// <summary>Damage built up in world cells by bodies landing on them (server), cleared when a cell changes.</summary>
+    private readonly Dictionary<BlockPos, float> _groundDamage = [];
+
+    /// <summary>More damaged cells than this and the oldest damage is forgotten (it heals), so it can't grow without end.</summary>
+    private const int MaxGroundDamage = 4096;
+
+    /// <summary>World cells knocked out by bodies landing on them (server). The session takes them out of the world.</summary>
+    public event Action<List<(BlockPos Pos, ushort Id)>>? GroundBroken;
+
+    /// <summary>
+    /// The ground a body hit takes the damage too, by the same rules as the body (see
+    /// <see cref="ImpactDamage"/>): it adds up, spreads around where it landed, and past its
+    /// toughness the block is knocked out (dropping, as if mined). Unbreakable blocks never are.
+    /// </summary>
+    private void DamageGround(Dictionary<BlockPos, (float Hit, Core.Physics.PhysicsMaterial Hitter)> hits)
+    {
+        var world = _world!;
+        var stepDamage = new Dictionary<BlockPos, float>();
+        foreach (var (at, (hit, hitter)) in hits)
+        {
+            var landedOn = _content.Block(world.GetBlock(at));
+            if (!landedOn.IsBreakable)
+                continue;
+            var strength = hit * ImpactDamage.Severity(hitter, landedOn.Material);
+            if (strength <= landedOn.Material.ImpactThreshold)
+                continue;
+            foreach (var (x, y, z, share) in ImpactDamage.Around(landedOn.Material.Spread))
+            {
+                var cell = at.Offset(x, y, z);
+                var id = world.GetBlock(cell);
+                if (!_content.IsSolid(id) || !_content.Block(id).IsBreakable)
+                    continue;
+                // The hardest of this step's hits that reach it, not their sum (see Impacts).
+                var damage = ImpactDamage.Damage(strength, _content.Block(id).Material, share);
+                if (damage > stepDamage.GetValueOrDefault(cell))
+                    stepDamage[cell] = damage;
+            }
+        }
+        var broken = new List<(BlockPos, ushort)>();
+        foreach (var (cell, damage) in stepDamage)
+        {
+            var id = world.GetBlock(cell);
+            var total = _groundDamage.GetValueOrDefault(cell) + damage;
+            if (ImpactDamage.Breaks(total, _content.Block(id).Material))
+            {
+                _groundDamage.Remove(cell);
+                broken.Add((cell, id));
+            }
+            else
+            {
+                if (_groundDamage.Count >= MaxGroundDamage && !_groundDamage.ContainsKey(cell))
+                    _groundDamage.Remove(_groundDamage.Keys.First());
+                _groundDamage[cell] = total;
+            }
+        }
+        if (broken.Count == 0)
+            return;
+        // Bits fly from it, as from a broken body block.
+        var points = broken.Select(b => Cells.Center(b.Item1, b.Item1)).ToArray();
+        var colors = broken.Select(b => BlockColor(b.Item2)).ToArray();
+        if (Draw && IsInsideTree())
+            Burst(points, colors);
+        if (Networked)
+            Rpc(MethodName.Burst, points, colors);
+        // After this step: taking cells out may shake bodies loose, which changes the body list.
+        Callable.From(() => GroundBroken?.Invoke(broken)).CallDeferred();
+    }
+
+    /// <summary>Dust and chips thrown up where a body hit something hard: more the harder the hit.</summary>
+    private void Puff(Vector3 at, float hit, ushort block, ushort? ground)
+    {
+        var count = Math.Clamp((int)((hit - PuffSpeed) / 3f) + 1, 1, 6);
+        var points = new List<Vector3>();
+        var colors = new List<Color>();
+        foreach (var id in ground is { } g && _content.IsSolid(g) ? [block, g] : new[] { block })
+            for (var i = 0; i < count; i++)
+            {
+                points.Add(at);
+                colors.Add(BlockColor(id));
+            }
+        Puffs++;
+        if (Draw && IsInsideTree())
+            Burst(points, colors);
+        if (Networked)
+            Rpc(MethodName.Burst, points.ToArray(), colors.ToArray());
+    }
+
+    /// <summary>The impact damage a world cell has taken so far (server; 0 when none).</summary>
+    public float GroundDamage(BlockPos cell) => _groundDamage.GetValueOrDefault(cell);
+
+    /// <summary>The impact damage a body's cell has taken so far (server; 0 when none).</summary>
+    public float DamageOf(int id, Vector3I local) => _bodies.TryGetValue(id, out var b) ? b.Damage.GetValueOrDefault(local) : 0;
+
+    /// <summary>How many dust puffs hard hits have thrown up (server), for checks.</summary>
+    public int Puffs { get; private set; }
 
     /// <summary>Whether a cell not in <paramref name="broken"/> touches something that stops the body moving along <paramref name="motion"/>.</summary>
     private static bool Blocked(Body body, HashSet<int> broken, Vector3 motion)
     {
         var inverse = CellFrame(body).AffineInverse();
         var along = motion.Normalized();
-        foreach (var (point, normal) in body.Rigid.Contacts)
+        foreach (var (point, normal, _) in body.Rigid.Contacts)
         {
             if (Mathf.Abs(normal.Normalized().Dot(along)) < 0.5f)
                 continue;
@@ -686,6 +854,10 @@ public partial class BlockBodies : Node3D
             var split = Add(body.Origin, parts[p].Select(i => blocks[i]).ToList(), transform, body.Drops, age: body.Age);
             split.Rigid.LinearVelocity = VelocityAt(split.Rigid.Transform * split.Rigid.CenterOfMass);
             split.Rigid.AngularVelocity = spin;
+            // The damage its cells had taken goes with them.
+            foreach (var b in split.Blocks)
+                if (body.Damage.Remove(b.Local, out var damage))
+                    split.Damage[b.Local] = damage;
             split.Previous = Motion.Of(split);
         }
         body.Blocks = parts[0].Select(i => blocks[i]).ToList();
@@ -1793,13 +1965,13 @@ public partial class BlockBodies : Node3D
     /// <summary>A rigid body that keeps the contact points of its last physics step (Godot only shows them during the step).</summary>
     private sealed partial class ContactBody : RigidBody3D
     {
-        public List<(Vector3 Point, Vector3 Normal)> Contacts { get; } = [];
+        public List<(Vector3 Point, Vector3 Normal, GodotObject? Collider)> Contacts { get; } = [];
 
         public override void _IntegrateForces(PhysicsDirectBodyState3D state)
         {
             Contacts.Clear();
             for (var i = 0; i < state.GetContactCount(); i++)
-                Contacts.Add((state.GetContactLocalPosition(i), state.GetContactLocalNormal(i)));
+                Contacts.Add((state.GetContactLocalPosition(i), state.GetContactLocalNormal(i), state.GetContactColliderObject(i)));
         }
     }
 
@@ -1892,6 +2064,15 @@ public partial class BlockBodies : Node3D
 
         /// <summary>Colliders worked out ahead of time for a new body (see <see cref="Prepare"/>), used once.</summary>
         public ShapePlan? ReadyShapes { get; set; }
+        /// <summary>Impact damage its cells have taken so far (see <see cref="ImpactDamage"/>); a cell breaks past its toughness.</summary>
+        public Dictionary<Vector3I, float> Damage { get; } = [];
+
+        /// <summary>The cells hit last step: their hit was counted then, so a late contact for it isn't counted again.</summary>
+        public HashSet<Vector3I> HitLast { get; set; } = [];
+
+        /// <summary>When (its age) it last threw up dust from a hard hit.</summary>
+        public double LastPuff { get; set; } = double.NegativeInfinity;
+
         /// <summary>How it moved at the end of the last step, to measure hits against; null to start over.</summary>
         public Motion? Previous { get; set; }
         /// <summary>How it moved at the start of the last step and at the end of the one before: that step's change, for contacts reported late.</summary>

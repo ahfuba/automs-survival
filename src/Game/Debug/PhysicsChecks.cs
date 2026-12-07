@@ -68,6 +68,9 @@ public sealed partial class PhysicsChecks : Node
         ("overhang-breaks", OverhangBreaks),
         ("load-breaks", LoadBreaks),
         ("tree-fell", TreeFell),
+        ("impact-dust", ImpactDust),
+        ("impact-adds-up", ImpactAddsUp),
+        ("impact-crater", ImpactCrater),
     ];
 
     public override void _Ready() => _ = RunAll();
@@ -376,6 +379,75 @@ public sealed partial class PhysicsChecks : Node
         return up < 0.7f ? Note($"{bodies.Count} bodies, the biggest lying (up·Y {up:0.00})") : $"the felled tree still stands (up·Y {up:0.00})";
     }
 
+    /// <summary>A stone block set down from a metre and a half throws up no dust; dropped from eight, it does.</summary>
+    private async Task<string?> ImpactDust(BlockPos at)
+    {
+        var before = _net.Bodies.Puffs;
+        await SpawnBody(at.Offset(-3, 2, 0), [(Vector3I.Zero, Stone)], waitAwake: true);
+        await Seconds(2);
+        var soft = _net.Bodies.Puffs - before;
+        before = _net.Bodies.Puffs;
+        await SpawnBody(at.Offset(3, 9, 0), [(Vector3I.Zero, Stone)], waitAwake: true);
+        await Seconds(3);
+        var hard = _net.Bodies.Puffs - before;
+        return soft == 0 && hard > 0 ? Note($"{soft} puffs from the soft landing, {hard} from the hard one")
+            : $"{soft} puffs from the soft landing (want none), {hard} from the hard one (want some)";
+    }
+
+    /// <summary>
+    /// Stone blocks dropped eight metres onto the same spot of a stone floor: the first only
+    /// cracks it (damage, nothing broken); hit again, it gives way.
+    /// </summary>
+    private async Task<string?> ImpactAddsUp(BlockPos at)
+    {
+        var spot = at;
+        var firstDamage = 0f;
+        for (var drop = 1; drop <= 4; drop++)
+        {
+            var id = await SpawnBody(at.Offset(0, 9, 0), [(Vector3I.Zero, Stone)], waitAwake: true);
+            await Seconds(2.5);
+            var gone = _world.GetBlock(spot) != Stone;
+            if (drop == 1)
+            {
+                firstDamage = _net.Bodies.GroundDamage(spot);
+                if (gone)
+                    return "the floor broke on the first drop (want it only cracked)";
+                if (firstDamage <= 0)
+                    return "the first drop did the floor no damage";
+            }
+            else if (gone)
+                return Note($"cracked by the first drop ({firstDamage:0.0}), broke on drop {drop}");
+            if (_net.Bodies.State(id) is not null)
+                _net.Bodies.Chop(id, new Vector3I(-50, -50, -50), new Vector3I(50, 50, 50), drops: false);
+            await PhysicsFrames(5);
+        }
+        return $"four drops and the floor still stands (damage {_net.Bodies.GroundDamage(spot):0.0})";
+    }
+
+    /// <summary>
+    /// A 2 m stone cube dropped fifteen metres onto a dirt patch: it knocks a crater into the dirt
+    /// (more than the cells right under it) and comes through whole, throwing up dust.
+    /// </summary>
+    private async Task<string?> ImpactCrater(BlockPos at)
+    {
+        var dirt = _content.BlockId(BaseBlocks.DirtId);
+        Fill(at.Offset(-3, 1, -3), at.Offset(3, 2, 3), dirt, worked: false);
+        var patch = VoxelWorld.Box(at.Offset(-3, 1, -3), at.Offset(3, 2, 3)).ToList();
+        var cube = new List<(Vector3I, ushort)>();
+        for (var x = 0; x < 2; x++)
+        for (var y = 0; y < 2; y++)
+        for (var z = 0; z < 2; z++)
+            cube.Add((new Vector3I(x, y, z), Stone));
+        var puffs = _net.Bodies.Puffs;
+        var id = await SpawnBody(at.Offset(0, 18, 0), cube, waitAwake: true);
+        await Seconds(4);
+        var dug = patch.Count(p => _world.GetBlock(p) != dirt);
+        var whole = _net.Bodies.State(id) is { } s ? s.Count : 0;
+        var dust = _net.Bodies.Puffs - puffs;
+        return dug > 4 && whole == 8 && dust > 0 ? Note($"{dug} dirt knocked out, the cube whole, {dust} puffs")
+            : $"{dug} dirt knocked out (want over 4), {whole} of 8 cube cells left (want all), {dust} puffs (want some)";
+    }
+
     // ── Building blocks ───────────────────────────────────────────────────────
 
     /// <summary>
@@ -522,7 +594,7 @@ public sealed partial class PhysicsChecks : Node
     private void Fill(BlockPos min, BlockPos max, ushort id, bool worked = true) => _net.SetCellsEverywhere(VoxelWorld.Box(min, max).ToList(), id, worked: worked);
 
     /// <summary>
-    /// The next scene's floor centre: a 25 m stone floor, 60 m from the last, 300 m up. It counts
+    /// The next scene's floor centre: a 25 m stone floor on bedrock, 60 m from the last, 300 m up. It counts
     /// as natural ground (not placed), so builds on it are anchored as they would be on a hill.
     /// </summary>
     private BlockPos NextArea()
@@ -530,6 +602,9 @@ public sealed partial class PhysicsChecks : Node
         var spawn = Cells.At(_net.LocalSpawn.Feet);
         var at = new BlockPos(spawn.X + 60 * _area++, 300, spawn.Z - 200);
         Fill(at.Offset(-12, 0, -12), at.Offset(12, 0, 12), Stone, worked: false);
+        // Bedrock under it holds it up as the ground would (it floats, so knocking a cell out of it
+        // would otherwise drop the whole floor).
+        Fill(at.Offset(-12, -1, -12), at.Offset(12, -1, 12), _content.BlockId(BaseBlocks.BedrockId), worked: false);
         ParkPlayer(at);
         return at;
     }
