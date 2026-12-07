@@ -29,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 17; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes
+    public const int ProtocolVersion = 18; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -90,6 +90,7 @@ public partial class NetSession : Node
     public FallingSand Sand { get; private set; } = null!;
     private TreeFelling _felling = null!;
     private GroundSupport _ground = null!;
+    private StructureLimits _structure = null!;
 
     /// <summary>The local player's inventory (the real one on a server, a predicted copy on a client).</summary>
     public Inventory LocalInventory =>
@@ -136,10 +137,12 @@ public partial class NetSession : Node
         Items.PlayerCenter = PlayerCenter;
         Bodies = new BlockBodies(_content, Mesher, Items) { Name = "Bodies" };
         AddChild(Bodies);
+        Items.Bodies = Bodies;
         Sand = new FallingSand(_content) { Name = "Sand" };
         AddChild(Sand);
         _felling = new TreeFelling(_content);
         _ground = new GroundSupport(_content);
+        _structure = new StructureLimits(_content);
     }
 
     // ── Starting ─────────────────────────────────────────────────────────────
@@ -502,18 +505,18 @@ public partial class NetSession : Node
         if (Mode == Role.Bot)
             RunBot(StateInterval);
         else if (LocalPlayer is { TerrainReady: true } player)
-            SendLocalState(player.GlobalPosition, player.Yaw, player.Pitch, player.Sneaking);
+            SendLocalState(player.GlobalPosition, player.Yaw, player.Pitch, player.Sneaking, player.Pushing);
 
         if (IsAuthority && Mode != Role.Offline)
             BroadcastStates();
     }
 
-    private void SendLocalState(Vector3 feet, float yaw, float pitch, bool sneaking = false)
+    private void SendLocalState(Vector3 feet, float yaw, float pitch, bool sneaking = false, Vector3 pushing = default)
     {
         if (IsAuthority)
-            UpdatePlayerState(LocalId, feet, yaw, pitch, sneaking);
+            UpdatePlayerState(LocalId, feet, yaw, pitch, sneaking, pushing);
         else if (Multiplayer.MultiplayerPeer.GetConnectionStatus() == MultiplayerPeer.ConnectionStatus.Connected)
-            RpcId(1, MethodName.SubmitState, feet, yaw, pitch, sneaking);
+            RpcId(1, MethodName.SubmitState, feet, yaw, pitch, sneaking, pushing);
     }
 
     /// <summary>
@@ -604,6 +607,118 @@ public partial class NetSession : Node
 
         /// <summary>The last inventory action of theirs that was applied, echoed in snapshots.</summary>
         public int LastAction { get; set; }
+
+        /// <summary>How fast they were moving at their last update (from where they were before), and when that came.</summary>
+        public Vector3 Velocity { get; set; }
+        public double StateAt { get; set; }
+
+        /// <summary>The speed of a fall that just ended (m/s), until it's put into what they landed on; else 0.</summary>
+        public float Landing { get; set; }
+
+        /// <summary>Whether they're falling (faster than a landing counts), and from what height.</summary>
+        public bool Falling { get; set; }
+
+        public float FallTop { get; set; }
+
+        /// <summary>Where they're trying to walk into the side of a block body (m/s, flat), or zero.</summary>
+        public Vector3 Pushing { get; set; }
+    }
+
+    // ── Server: players on block bodies ─────────────────────────────────────
+
+    /// <summary>Falls faster than this (m/s) that stop on a body knock it with the player's momentum.</summary>
+    private const float LandingSpeed = 3f;
+
+    /// <summary>The hardest landing counted (m/s), so a fall from the sky doesn't fling what it lands on.</summary>
+    private const float MaxLandingSpeed = 30f;
+
+    /// <summary>The hardest a player shoves a body they walk into, in newtons: enough to slide a plank or a log, not a stone block.</summary>
+    private const float PushForce = 1000f;
+
+    private const float PushSpeedLimit = 6f;
+
+    /// <summary>The gravity bodies fall with, so a player's weight tips them as a block would.</summary>
+    private const float BodyGravity = 9.8f * 1.5f;
+
+    public override void _PhysicsProcess(double delta)
+    {
+        if (IsAuthority && World is not null)
+        {
+            PressPlayers();
+            CheckStrained();
+        }
+    }
+
+    /// <summary>Cells changed since the last tick, around which builds are checked against their limits.</summary>
+    private readonly HashSet<BlockPos> _strained = [];
+
+    /// <summary>
+    /// Builds near cells that changed: any part whose joint can't hold it (a beam reaching out too
+    /// far, too much piled on its end) breaks off and falls as a block body. What's left is looked
+    /// at again next tick, now lighter.
+    /// </summary>
+    private void CheckStrained()
+    {
+        if (_strained.Count == 0)
+            return;
+        var changed = _strained.ToList();
+        _strained.Clear();
+        foreach (var piece in _structure.Overloaded(World!, changed))
+        {
+            GD.Print($"A build gave way: {piece.Count} block(s) broke off at {piece[0].Pos.X},{piece[0].Pos.Y},{piece[0].Pos.Z}.");
+            Bodies.Spawn(TakeOut(piece), drops: true);
+        }
+    }
+
+    /// <summary>
+    /// Players are two-way with block bodies, though they move on the grid: standing on one
+    /// presses it with their weight (shared over the spots under their feet), landing on one
+    /// knocks it with their fall, and walking into the side of one shoves it.
+    /// </summary>
+    private void PressPlayers()
+    {
+        Span<Vector2> spots = [Vector2.Zero, new(-1, -1), new(1, -1), new(-1, 1), new(1, 1)];
+        var under = new List<(int Id, Vector3 Point)>(5);
+        foreach (var player in _players.Values)
+        {
+            if (!player.HasState)
+                continue;
+            under.Clear();
+            var reach = PlayerController.Radius * 0.8f;
+            foreach (var spot in spots)
+            {
+                var at = player.Feet + new Vector3(spot.X * reach, 0, spot.Y * reach);
+                if (Bodies.Ray(at + Vector3.Up * 0.3f, at + Vector3.Down * 0.12f) is { } hit && hit.Normal.Y > 0.5f)
+                    under.Add((hit.Id, hit.Point));
+            }
+            if (under.Count > 0)
+            {
+                var share = Core.Physics.Weights.Player * BodyGravity / under.Count;
+                foreach (var (id, point) in under)
+                    Bodies.Press(id, point, Vector3.Down * share);
+                if (player.Landing > 0)
+                    Bodies.Strike(under[0].Id, under[0].Point, Vector3.Down * (Core.Physics.Weights.Player * player.Landing));
+            }
+            // A landing waits a moment for the feet to be found on something (the state and the
+            // physics tick don't line up exactly), then is dropped.
+            if (player.Landing > 0 && (under.Count > 0 || Now - player.StateAt > 0.2))
+                player.Landing = 0;
+
+            if (player.Pushing.LengthSquared() > 0.01f)
+            {
+                var along = player.Pushing.Normalized();
+                var waist = player.Feet + Vector3.Up * 0.8f;
+                if (Bodies.Ray(waist, waist + along * (PlayerController.Radius + 0.3f)) is { } side)
+                {
+                    // Less the faster the body already moves away (it gets no faster than the player walks).
+                    var wanted = player.Pushing.Length();
+                    var moving = Bodies.VelocityAt(side.Id, side.Point).Dot(along);
+                    var force = PushForce * Mathf.Clamp((wanted - moving) / wanted, 0f, 1f);
+                    if (force > 0)
+                        Bodies.Press(side.Id, side.Point, along * force);
+                }
+            }
+        }
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
@@ -690,16 +805,42 @@ public partial class NetSession : Node
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.UnreliableOrdered)]
-    private void SubmitState(Vector3 feet, float yaw, float pitch, bool sneaking)
+    private void SubmitState(Vector3 feet, float yaw, float pitch, bool sneaking, Vector3 pushing)
     {
         if (IsAuthority)
-            UpdatePlayerState(Multiplayer.GetRemoteSenderId(), feet, yaw, pitch, sneaking);
+            UpdatePlayerState(Multiplayer.GetRemoteSenderId(), feet, yaw, pitch, sneaking, pushing);
     }
 
-    private void UpdatePlayerState(long id, Vector3 feet, float yaw, float pitch, bool sneaking)
+    private void UpdatePlayerState(long id, Vector3 feet, float yaw, float pitch, bool sneaking, Vector3 pushing)
     {
         if (!_players.TryGetValue(id, out var player))
             return;
+        // How fast they move, from where they were: a fall that just stopped is a landing.
+        var now = Now;
+        if (player.HasState && now > player.StateAt)
+        {
+            var velocity = (feet - player.Feet) / (float)(now - player.StateAt);
+            // A landing's speed comes from how far they fell, not from these samples' timing
+            // (which jitters with the network): the top of the fall to where it stopped.
+            if (velocity.Length() > MaxLandingSpeed * 2)
+                player.Falling = false; // moved, not fell (a teleport, a respawn)
+            else if (velocity.Y < -LandingSpeed)
+                player.Falling = true;
+            else if (velocity.Y > -0.5f)
+            {
+                var drop = player.FallTop - feet.Y;
+                if (player.Falling && drop > 0)
+                    player.Landing = Mathf.Min(Mathf.Sqrt(2 * PlayerController.Gravity * drop), MaxLandingSpeed);
+                player.Falling = false;
+            }
+            if (!player.Falling)
+                player.FallTop = feet.Y;
+            player.Velocity = velocity;
+        }
+        player.StateAt = now;
+        // A push can't be faster than sprinting (a client could claim anything).
+        pushing.Y = 0;
+        player.Pushing = pushing.LimitLength(PushSpeedLimit);
         player.Feet = feet;
         player.Yaw = yaw;
         player.Pitch = pitch;
@@ -1054,6 +1195,8 @@ public partial class NetSession : Node
         var written = World.SetCells(cells, id, worked, rotation, shape);
         if (written.Count == 0)
             return 0;
+        if (IsAuthority && FallingBlocks)
+            _strained.UnionWith(written); // builds there are checked against their limits next tick
         CellsSound(before.Where(c => c.Old != id).Select(c => (c.Pos, c.Old, id)));
         BroadcastRegion(written);
         return written.Count;

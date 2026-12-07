@@ -52,6 +52,18 @@ public sealed record PhysicsMaterial
     /// <summary>What it sounds like underfoot and when hit. A block can override it.</summary>
     public BlockSound Sound { get; init; } = BlockSound.Generic;
 
+    // ── Standing builds (see World.StructureLimits) ─────────────────────────
+
+    /// <summary>
+    /// How much bending a sideways joint takes, in kilogram-metres: the weight reaching out past
+    /// it times how far out its middle is. Sets how far a beam of it reaches out bare (about
+    /// √(2 × Bending ÷ Density) blocks) and how much its end carries.
+    /// </summary>
+    public float Bending { get; init; } = 800f;
+
+    /// <summary>How much weight (kilograms) a block of it holds hanging underneath.</summary>
+    public float Tension { get; init; } = 600f;
+
     // ── Structural stress ────────────────────────────────────────────────────
 
     /// <summary>How much bending or pulling a joint between two blocks of this material takes before it snaps.</summary>

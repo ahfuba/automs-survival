@@ -161,6 +161,7 @@ public partial class ItemSync : Node3D
                 e.Freeze = !ready;
             if (grid is not null)
                 e.Step(grid, space, (float)delta);
+            PressOnBody(e);
             if (e.Model is not null)
                 e.Model.Visible = !Blinking(e.Age);
         }
@@ -183,6 +184,38 @@ public partial class ItemSync : Node3D
             Merge();
         }
     }
+
+    /// <summary>Block bodies, so items lying on them weigh on them (set on the server).</summary>
+    public World.BlockBodies? Bodies { get; set; }
+
+    /// <summary>
+    /// An item lying on a block body presses on it with its weight, and knocks it when it lands;
+    /// when the body moves, the item wakes and is carried along with it rather than left in the air.
+    /// </summary>
+    private void PressOnBody(ItemEntity e)
+    {
+        if (Bodies?.BodyOf(e.RestingOn) is not { } body)
+        {
+            e.Landing = 0;
+            return;
+        }
+        var mass = Core.Physics.Weights.Of(_content, e.Stack);
+        if (e.Landing > 0)
+        {
+            Bodies.Strike(body, e.RestPoint, Vector3.Down * (mass * e.Landing));
+            e.Landing = 0;
+        }
+        Bodies.Press(body, e.RestPoint, Vector3.Down * (mass * BodyGravity));
+        if (!Bodies.IsMoving(body))
+            return;
+        // Carried along: it moves as the spot it lies on does (it doesn't slide on bodies).
+        if (e.Sleeping)
+            e.Wake();
+        e.LinearVelocity = Bodies.VelocityAt(body, e.RestPoint);
+    }
+
+    /// <summary>The gravity bodies fall with, so an item's weight counts as a block's would.</summary>
+    private const float BodyGravity = 9.8f * 1.5f;
 
     private static bool Blinking(double age) =>
         age > Lifetime - BlinkTime && (int)(age * (age > Lifetime - 3 ? 8 : 4)) % 2 == 0;

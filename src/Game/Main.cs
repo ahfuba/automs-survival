@@ -25,6 +25,7 @@ namespace Automs.Game;
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
 /// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
+/// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
 /// </remarks>
 public partial class Main : Node3D
@@ -180,6 +181,8 @@ public partial class Main : Node3D
             DemoSneak(world);
         if (_args.ContainsKey("demo-crush") && _net.IsAuthority)
             DemoCrush(world);
+        if (_args.TryGetValue("physics-checks", out var checks) && _net.IsAuthority)
+            AddChild(new PhysicsChecks(_net, world, _player, checks) { Name = "PhysicsChecks" });
         _walkPending = _args.ContainsKey("demo-walk");
         _flyPending = _args.TryGetValue("demo-fly", out var fly) && double.TryParse(fly, CultureInfo.InvariantCulture, out var flySeconds) ? flySeconds : _args.ContainsKey("demo-fly") ? 30 : 0;
         if (_args.ContainsKey("third-person"))
@@ -372,8 +375,10 @@ public partial class Main : Node3D
     }
 
     /// <summary>
-    /// Debug: builds a plank post with a cobblestone beam on top in front of spawn, then after
+    /// Debug: builds a plank post with a plank beam on top in front of spawn, then after
     /// <paramref name="delay"/> seconds knocks out the post's second metre, so the rest comes loose.
+    /// (Planks, and a shorter deck with sand on top, so the beam is within what the joints hold: see
+    /// <see cref="StructureLimits"/>.)
     /// </summary>
     private void DemoFloat(VoxelWorld world, double delay)
     {
@@ -407,19 +412,20 @@ public partial class Main : Node3D
         var top = ground + 6 * B;
         for (var y = ground; y <= top; y += B)
             _net.SetCellsEverywhere(Metre(new BlockPos(x, y, z)), planks);
-        for (var dx = 1; dx <= 5; dx++)
-            _net.SetCellsEverywhere(Metre(new BlockPos(x + dx * B, top, z)), cobble);
-        _net.SetCellsEverywhere(Metre(new BlockPos(x + 5 * B, top - B, z)), cobble);
         var sandy = _args.ContainsKey("sand-on-top");
+        var reach = sandy ? 4 : 5;
+        for (var dx = 1; dx <= reach; dx++)
+            _net.SetCellsEverywhere(Metre(new BlockPos(x + dx * B, top, z)), planks);
+        _net.SetCellsEverywhere(Metre(new BlockPos(x + reach * B, top - B, z)), planks);
         if (sandy)
         {
             // Sand on the beam, to ride it down and pour off when it lands tipped; and more dropped onto it after.
             // The beam is a deck three wide here, or the sand would slide off its sides before it comes loose.
             var sand = _content.BlockId(BaseBlocks.SandId);
-            for (var dx = 1; dx <= 5; dx++)
+            for (var dx = 1; dx <= reach; dx++)
             for (var dz = -1; dz <= 1; dz += 2)
-                _net.SetCellsEverywhere(Metre(new BlockPos(x + dx * B, top, z + dz * B)), cobble);
-            for (var dx = 1; dx <= 4; dx++)
+                _net.SetCellsEverywhere(Metre(new BlockPos(x + dx * B, top, z + dz * B)), planks);
+            for (var dx = 1; dx <= reach; dx++)
                 _net.SetCellsEverywhere(Metre(new BlockPos(x + dx * B, top + B, z)), sand, worked: false);
             // And a flat slab dropped beside it, level, for sand to land on and stay.
             // (From just over the ground: from higher it would break on landing.)

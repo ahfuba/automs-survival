@@ -37,7 +37,7 @@ public partial class PlayerController : CharacterBody3D
     private const float FlyPickUp = 3.5f;  // how quickly flying gets up to speed (per second)
     private const float FlyGlide = 2.5f;   // how quickly it slows with no key held: a short glide
     private const float FlyVertical = 7f;  // up and down settle faster, as in creative flight
-    private const float Gravity = 28f;
+    public const float Gravity = 28f;
     private const float JumpVelocity = 8.4f; // about 1.25 m high
     private const float StepHeight = 0.55f; // ledges up to half a block (thin branches, roots) are walked up; whole blocks need a jump
 
@@ -362,6 +362,7 @@ public partial class PlayerController : CharacterBody3D
         for (var axis = 0; axis < 3; axis++)
             if (Mathf.Abs(actual[axis] - moved[axis]) > 1e-3f && Mathf.Abs(actual[axis]) < Mathf.Abs(moved[axis]))
                 velocity[axis] = 0; // stopped by a body
+        Pushing = PushOf(new Vector3(wish.X, 0, wish.Z) * (Flying ? 0 : (Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed)));
         var onBody = IsOnFloor();
         if (onBody && velocity.Y < 0)
             velocity.Y = 0;
@@ -375,6 +376,31 @@ public partial class PlayerController : CharacterBody3D
         _stepLag = Smoothing.Damp(Mathf.Clamp(_stepLag, -MaxStepLag, MaxStepLag), 0, ref _stepLagSpeed, StepSmoothTime, dt);
         _eye = Mathf.Lerp(_eye, Sneaking ? SneakEyeHeight : EyeHeight, Mathf.Min(1, 14 * dt));
         _head.Position = _head.Position with { Y = _eye + _stepLag };
+    }
+
+    /// <summary>
+    /// What the player is pushing against: where they want to go, into the side of a block body
+    /// they bumped into this tick (m/s, world, flat), or zero. The server pushes the body with it
+    /// (see <c>NetSession.PressPlayers</c>); the player's own movement doesn't change.
+    /// </summary>
+    public Vector3 Pushing { get; private set; }
+
+    private Vector3 PushOf(Vector3 wanted)
+    {
+        if (wanted.LengthSquared() < 1e-4f)
+            return Vector3.Zero;
+        var push = Vector3.Zero;
+        for (var i = 0; i < GetSlideCollisionCount(); i++)
+        {
+            var normal = GetSlideCollision(i).GetNormal();
+            if (Mathf.Abs(normal.Y) > 0.5f)
+                continue; // floor or ceiling, not a side
+            var into = -new Vector3(normal.X, 0, normal.Z).Normalized();
+            var along = wanted.Dot(into);
+            if (along > push.Length())
+                push = into * along;
+        }
+        return push;
     }
 
     /// <summary>

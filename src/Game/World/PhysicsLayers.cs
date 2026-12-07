@@ -4,8 +4,8 @@ namespace Automs.Game.World;
 /// The physics layers. Only block bodies really live in the physics engine: players and items
 /// collide with the terrain grid directly (<see cref="Core.Physics.GridCollision"/>) and ask the
 /// engine only about bodies. Terrain colliders exist only around bodies that are moving (see
-/// <see cref="TerrainCollision"/>). Bodies don't see players, so walking on one never shoves it:
-/// bodies carry players, but players don't push bodies.
+/// <see cref="TerrainCollision"/>). Bodies don't see players in the engine: a player's weight and
+/// pushes reach a body as forces the server applies (see <c>NetSession.PressPlayers</c>), not contacts.
 /// </summary>
 public static class PhysicsLayers
 {

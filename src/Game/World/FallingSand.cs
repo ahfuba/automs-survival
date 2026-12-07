@@ -240,7 +240,7 @@ public sealed partial class FallingSand : Node3D
         {
             var end = rest is { } g ? MathF.Max(fall.Bottom, g.Y) : fall.Bottom;
             var middle = new Vector2(fall.X + 0.5f, fall.Z + 0.5f) * Cells.Size;
-            if (Bodies.CatchSand(new Vector3(middle.X, was * Cells.Size, middle.Y), new Vector3(middle.X, (end - 0.02f) * Cells.Size, middle.Y), fall.Cells) is { } met)
+            if (Bodies.CatchSand(new Vector3(middle.X, was * Cells.Size, middle.Y), new Vector3(middle.X, (end - 0.02f) * Cells.Size, middle.Y), fall.Cells, fall.Speed) is { } met)
             {
                 var aside = new BlockPos(fall.X + met.Dx, (int)MathF.Floor(was), fall.Z + met.Dz);
                 if (met.Caught || !world.IsSolid(aside))

@@ -60,6 +60,16 @@ public partial class ItemEntity : Node3D
 
     public bool Resting => Sleeping || Freeze;
 
+    /// <summary>The block body collider it lies on (as of its last step), and where; null on the ground or in the air.</summary>
+    public GodotObject? RestingOn { get; private set; }
+    public Vector3 RestPoint { get; private set; }
+
+    /// <summary>How fast it was falling when it landed on a body (m/s), until that's been put into the body; else 0.</summary>
+    public float Landing { get; set; }
+
+    /// <summary>Falls slower than this onto a body are just weight, not a knock.</summary>
+    private const float LandingSpeed = 2f;
+
     public void Wake()
     {
         Sleeping = false;
@@ -126,18 +136,25 @@ public partial class ItemEntity : Node3D
         var bodyQuery = PhysicsRayQueryParameters3D.Create(Position + moved + Vector3.Up * half.Y, Position + moved + Vector3.Down * (half.Y + 0.02f), PhysicsLayers.Bodies);
         bodyQuery.HitFromInside = true;
         var hit = space.IntersectRay(bodyQuery);
+        var wasOnBody = RestingOn is not null;
+        RestingOn = null;
         if (hit.Count > 0)
         {
             var at = (Vector3)hit["position"];
             var top = at.Y + half.Y;
             if ((Vector3)hit["normal"] == Vector3.Zero)
                 v.Y = Math.Max(v.Y, 3f); // inside a body: climb out
-            else if (Position.Y + moved.Y < top)
+            else if (Position.Y + moved.Y < top + 0.02f)
             {
-                moved.Y = top - Position.Y;
+                if (Position.Y + moved.Y < top)
+                    moved.Y = top - Position.Y;
+                if (v.Y < -LandingSpeed && !wasOnBody) // a fall ending, not riding along
+                    Landing = Math.Max(Landing, -v.Y);
                 if (v.Y < 0)
                     v.Y = 0;
                 grounded = true;
+                RestingOn = hit["collider"].AsGodotObject();
+                RestPoint = at;
             }
         }
         Position += moved;
