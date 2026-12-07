@@ -250,6 +250,23 @@ public sealed class TreeTests
     }
 
     [Fact]
+    public void A_branch_is_outlined_by_its_beams_not_its_whole_cell()
+    {
+        var reader = new CellReader(Limb());
+
+        // A middle limb cell runs through both ends, half a metre thick.
+        var middle = Branches.BoundsAt(reader, new BlockPos(2, 401, 0));
+        Assert.Equal(new Box(new Vector3(2f, 401.25f, 0.25f), new Vector3(3f, 401.75f, 0.75f)), middle);
+
+        // The tip joins only westward, so it stops at its middle's far face.
+        var tip = Branches.BoundsAt(reader, new BlockPos(4, 401, 0));
+        Assert.Equal(new Box(new Vector3(4f, 401.25f, 0.25f), new Vector3(4.75f, 401.75f, 0.75f)), tip);
+
+        // A whole log is no branch: it keeps the whole-cell outline.
+        Assert.Null(Branches.BoundsAt(reader, new BlockPos(0, 401, 0)));
+    }
+
+    [Fact]
     public void Players_stand_on_a_limb_and_slip_past_beside_it()
     {
         var world = Limb();

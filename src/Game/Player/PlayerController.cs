@@ -674,17 +674,26 @@ public partial class PlayerController : CharacterBody3D
         if (BodyTarget is { } aimed)
         {
             // The brush box on the body, turned and moving with it.
+            // A single branch cell: hug its beams, not the whole cell.
             var (bmin, bmax) = PieceBox(aimed);
-            var extent = (Vector3)(bmax - bmin + Vector3I.One) * Cells.Size;
-            _highlight.GlobalTransform = aimed.Node.GlobalTransform * new Transform3D(Basis.Identity.Scaled(extent), (Vector3)bmin * Cells.Size);
+            var box = bmin == bmax && _net.Bodies.TryBranchBounds(aimed.Body, bmin, out var beams)
+                ? beams
+                : new Aabb((Vector3)bmin * Cells.Size, (Vector3)(bmax - bmin + Vector3I.One) * Cells.Size);
+            _highlight.GlobalTransform = aimed.Node.GlobalTransform * new Transform3D(Basis.Identity.Scaled(box.Size), box.Position);
         }
         else if (Target is { } hit)
         {
             // What breaking would take out (placing goes against the face aimed at, as you'd expect).
             var (min, max) = Brush.BreakBox(hit, BrushSize);
-            _highlight.GlobalTransform = BoxTransform(min, max);
+            _highlight.GlobalTransform = min == max && Branches.BoundsAt(_targetReader ??= new CellReader(_world, generate: false), min) is { } beams
+                ? new Transform3D(Basis.Identity.Scaled(ToGodot(beams.Max - beams.Min)), ToGodot(beams.Min))
+                : BoxTransform(min, max);
         }
     }
+
+    private CellReader? _targetReader;
+
+    private static Vector3 ToGodot(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 
     /// <summary>Places a unit outline over a box of cells.</summary>
     private static Transform3D BoxTransform(BlockPos min, BlockPos max) =>

@@ -924,6 +924,34 @@ public partial class BlockBodies : Node3D
         return found;
     }
 
+    /// <summary>
+    /// The tight box around a branch cell of a body (see <see cref="Branches.Bounds"/>), in metres
+    /// on the body. False if that cell is not a branch.
+    /// </summary>
+    public bool TryBranchBounds(int id, Vector3I local, out Aabb box)
+    {
+        box = default;
+        CellSet? cells = IsServer ? _bodies.GetValueOrDefault(id) : _views.GetValueOrDefault(id);
+        if (cells is null || cells.IndexOf(local) is not (var index and >= 0))
+            return false;
+        var b = cells.Blocks[index];
+        if (!Branches.IsBranch(_content.BranchTable, b.Id, b.Shape))
+            return false;
+        var width = Branches.Width(b.Shape);
+        Span<int> arms = stackalloc int[6];
+        for (var side = 0; side < 6; side++)
+        {
+            var (dx, dy, dz) = BlockRotations.Vector(side);
+            var i = cells.IndexOf(local + new Vector3I(dx, dy, dz));
+            arms[side] = i < 0 ? 0 : Branches.Arm(_content, side, width, cells.Blocks[i].Id, cells.Blocks[i].Shape);
+        }
+        var bounds = Branches.Bounds(width, arms);
+        var min = new Vector3(bounds.Min.X, bounds.Min.Y, bounds.Min.Z);
+        var max = new Vector3(bounds.Max.X, bounds.Max.Y, bounds.Max.Z);
+        box = new Aabb(((Vector3)local + min) * Cells.Size, (max - min) * Cells.Size);
+        return true;
+    }
+
     /// <summary>Gives a body a shove (a punch): <paramref name="impulse"/> in kg·m/s, at a world point.</summary>
     public void Push(int id, Vector3 point, Vector3 impulse)
     {

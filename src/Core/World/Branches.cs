@@ -109,6 +109,39 @@ public static class Branches
         return count;
     }
 
+    /// <summary>
+    /// The smallest box around a branch cell's beams, in metres from the cell's low corner (0 to 1):
+    /// what the aim outline hugs, instead of the whole cell.
+    /// </summary>
+    public static Box Bounds(int width, ReadOnlySpan<int> arms)
+    {
+        Span<Box> boxes = stackalloc Box[MaxBoxes];
+        return Union(boxes[..Boxes(width, arms, boxes)]);
+    }
+
+    /// <summary>
+    /// <see cref="Bounds(int, ReadOnlySpan{int})"/> of the branch at <paramref name="pos"/>, in
+    /// metres in the world. Null if the cell is not a branch.
+    /// </summary>
+    public static Box? BoundsAt(CellReader reader, BlockPos pos)
+    {
+        Span<Box> boxes = stackalloc Box[MaxBoxes];
+        var count = BoxesAt(reader, pos, boxes);
+        return count == 0 ? null : Union(boxes[..count]);
+    }
+
+    private static Box Union(ReadOnlySpan<Box> boxes)
+    {
+        var min = boxes[0].Min;
+        var max = boxes[0].Max;
+        foreach (var box in boxes[1..])
+        {
+            min = Vector3.Min(min, box.Min);
+            max = Vector3.Max(max, box.Max);
+        }
+        return new Box(min, max);
+    }
+
     private static void Set(ref Vector3 v, int axis, float value)
     {
         if (axis == 0)
