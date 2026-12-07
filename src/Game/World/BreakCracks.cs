@@ -4,7 +4,7 @@ using Godot;
 namespace Automs.Game.World;
 
 /// <summary>
-/// The cracks that spread over what someone is breaking (a 1 m box, or one cell with a chisel):
+/// The cracks that spread over what someone is breaking (a 1 m box):
 /// yours and other players'. Drawn with decals over the box, one crack texture across it.
 /// </summary>
 /// <remarks>

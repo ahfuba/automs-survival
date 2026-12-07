@@ -3,8 +3,8 @@ using Automs.Core.World;
 namespace Automs.Core.Saving;
 
 /// <summary>
-/// Packs a box of cells (block, worked flag, rotation, phase) for sending one edit to clients: a 1 m
-/// break is 64 cells, a felled tree thousands, so cells go as runs, not one message each.
+/// Packs a box of cells (block, worked flag, rotation, shape) for sending one edit to clients: a 1 m
+/// break is a block or more, a felled tree hundreds, so cells go as runs, not one message each.
 /// Runtime IDs are used as they are: joining checks both sides have the same content.
 /// </summary>
 public static class RegionCodec
@@ -23,7 +23,7 @@ public static class RegionCodec
         WriteRuns(writer, cells.Select(p => (int)world.GetBlock(p)));
         WriteRuns(writer, cells.Select(p => world.IsWorked(p) ? 1 : 0));
         WriteRuns(writer, cells.Select(p => (int)world.GetRotation(p)));
-        WriteRuns(writer, cells.Select(p => (int)world.GetPhase(p)));
+        WriteRuns(writer, cells.Select(p => (int)world.GetShape(p)));
         writer.Flush();
         return stream.ToArray();
     }
@@ -42,7 +42,7 @@ public static class RegionCodec
         var ids = ReadRuns(reader, (int)volume);
         var worked = ReadRuns(reader, (int)volume);
         var rotations = ReadRuns(reader, (int)volume);
-        var phases = ReadRuns(reader, (int)volume);
+        var shapes = ReadRuns(reader, (int)volume);
         var blocks = world.Content.Blocks.Count;
         var i = 0;
         var touched = new List<BlockPos>();
@@ -50,7 +50,7 @@ public static class RegionCodec
         {
             var id = ids[i] < blocks ? (ushort)ids[i] : (ushort)0;
             var old = world.GetBlock(pos);
-            if (world.Write(pos, id, worked[i] != 0, (byte)rotations[i], (byte)phases[i]) || world.IsWorked(pos) != (worked[i] != 0))
+            if (world.Write(pos, id, worked[i] != 0, (byte)rotations[i], (byte)shapes[i]) || world.IsWorked(pos) != (worked[i] != 0))
             {
                 touched.Add(pos);
                 if (old != id)

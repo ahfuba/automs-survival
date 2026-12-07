@@ -11,7 +11,7 @@ namespace Automs.Game.World;
 /// straight down, a whole column of cells at once, and lands back into the grid as soon as it
 /// touches something: no physics body, so it never rocks or creeps. A landing column comes apart
 /// cell by cell, and a cell that could tip off an edge (<see cref="LooseSoil.Slide"/>) slides
-/// over and falls on, so sand heaps up in quarter-metre steps instead of standing in columns.
+/// over and falls on, so sand heaps up in one-cell steps instead of standing in columns.
 /// </summary>
 /// <remarks>
 /// The server decides: it watches edits, takes falling columns out of the world, moves them and
@@ -62,6 +62,48 @@ public sealed partial class FallingSand : Node3D
     public Func<List<BlockPos>, bool>? TakeOut { get; set; }
 
     public bool IsServer { get; set; }
+
+    /// <summary>Server: the block bodies sand can land on (and join) as it falls.</summary>
+    public BlockBodies? Bodies { get; set; }
+
+    /// <summary>
+    /// Server: a cell of sand comes off a block body at <paramref name="at"/> (see
+    /// <see cref="BlockBodies.Spilled"/>) and falls from there, or from the nearest open cell.
+    /// </summary>
+    public void Drop(BlockPos at, ushort id)
+    {
+        if (_world is null)
+            return;
+        Launch(Open(at), [id], 0, 0);
+    }
+
+    /// <summary>
+    /// The nearest cell to <paramref name="at"/>, beside or above it, that is neither solid ground
+    /// nor inside a block body. Sand must start falling outside a body: a body's collider doesn't
+    /// stop sand that starts inside it, so it would drop straight through and land under it.
+    /// </summary>
+    private BlockPos Open(BlockPos at)
+    {
+        bool Free(BlockPos p) => !_world!.IsSolid(p) && Bodies?.Occupies(p, p) != true;
+        if (Free(at))
+            return at;
+        var seen = new HashSet<BlockPos> { at };
+        var queue = new Queue<BlockPos>();
+        queue.Enqueue(at);
+        while (queue.Count > 0 && seen.Count < 128)
+        {
+            var p = queue.Dequeue();
+            foreach (var next in (ReadOnlySpan<BlockPos>)[p.Offset(1, 0, 0), p.Offset(-1, 0, 0), p.Offset(0, 0, 1), p.Offset(0, 0, -1), p.Offset(0, 1, 0)])
+            {
+                if (!seen.Add(next) || !_world!.Topology.Contains(next))
+                    continue;
+                if (Free(next))
+                    return next;
+                queue.Enqueue(next);
+            }
+        }
+        return at;
+    }
 
     public void Attach(VoxelWorld world)
     {
@@ -189,8 +231,34 @@ public sealed partial class FallingSand : Node3D
         var from = new BlockPos(fall.X, (int)MathF.Floor(fall.Bottom + 1e-3f), fall.Z);
         var rest = LooseSoil.Rest(world, from);
         fall.Speed = MathF.Min(fall.Speed + Gravity * delta, MaxSpeed);
+        var was = fall.Bottom;
         fall.Bottom -= fall.Speed * delta / Cells.Size;
         fall.Slide = MathF.Max(0f, fall.Slide - delta / SlideSeconds);
+
+        // A block body in the way, before the ground: the sand lands on it, or slides off its side.
+        if (fall.Server && Bodies is not null)
+        {
+            var end = rest is { } g ? MathF.Max(fall.Bottom, g.Y) : fall.Bottom;
+            var middle = new Vector2(fall.X + 0.5f, fall.Z + 0.5f) * Cells.Size;
+            if (Bodies.CatchSand(new Vector3(middle.X, was * Cells.Size, middle.Y), new Vector3(middle.X, (end - 0.02f) * Cells.Size, middle.Y), fall.Cells) is { } met)
+            {
+                var aside = new BlockPos(fall.X + met.Dx, (int)MathF.Floor(was), fall.Z + met.Dz);
+                if (met.Caught || !world.IsSolid(aside))
+                {
+                    _falls.Remove(fall.Id);
+                    fall.Node.QueueFree();
+                    Ended?.Invoke(fall.Id);
+                    if (met.Caught)
+                        Sounds.PlayAt(this, new Vector3(middle.X, was * Cells.Size, middle.Y), Sounds.Steps.Sand, 0.5f, 0.95f, 2f);
+                    else
+                    {
+                        var open = Open(aside);
+                        Launch(open, fall.Cells, Math.Sign(open.X - fall.X), Math.Sign(open.Z - fall.Z));
+                    }
+                    return;
+                }
+            }
+        }
 
         if (rest is { } r && fall.Bottom <= r.Y)
         {
@@ -223,6 +291,16 @@ public sealed partial class FallingSand : Node3D
         _falls.Remove(fall.Id);
         fall.Node.QueueFree();
         var bottom = fall.Cells[0];
+        // Landed in under a body (it overhangs here): out from under it, or the body's ground
+        // would be rebuilt with this cell inside it and throw it up.
+        var under = Bodies?.Occupies(rest, rest) == true ? Open(rest) : rest;
+        if (under != rest && !_world!.IsSolid(under.Offset(0, -1, 0)))
+        {
+            Ended?.Invoke(fall.Id);
+            Launch(under, fall.Cells, Math.Sign(under.X - rest.X), Math.Sign(under.Z - rest.Z));
+            return;
+        }
+        rest = under;
         if (LooseSoil.Slide(_world!, rest) is { } side)
         {
             Ended?.Invoke(fall.Id);

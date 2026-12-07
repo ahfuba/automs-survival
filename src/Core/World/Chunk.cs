@@ -14,7 +14,7 @@ public sealed class Chunk
     private ushort _uniform; // every cell's block while _cells is null
     private ulong[]? _worked; // a bit per cell, null while no cell was worked
     private byte[]? _rotations; // null while every cell has rotation 0
-    private byte[]? _phases; // null while every cell's block lines up with the metre grid (see Grid.Phase)
+    private byte[]? _shapes; // null while every cell has shape 0 (a whole block; see Branches)
 
     public Chunk(ChunkPos pos, int size)
     {
@@ -44,8 +44,8 @@ public sealed class Chunk
     /// Rebuilds a chunk read from a save file. It counts as modified (it differs from the
     /// generator) but not unsaved. With <paramref name="cells"/> null, every cell is <paramref name="uniform"/>.
     /// </summary>
-    public static Chunk FromSave(ChunkPos pos, int size, ushort[]? cells, bool[]? worked, byte[]? rotations = null, ushort uniform = 0, byte[]? phases = null) =>
-        new(pos, size) { _cells = cells, _uniform = cells is null ? uniform : (ushort)0, _worked = Pack(worked), _rotations = rotations, _phases = phases, IsModified = true };
+    public static Chunk FromSave(ChunkPos pos, int size, ushort[]? cells, bool[]? worked, byte[]? rotations = null, ushort uniform = 0, byte[]? shapes = null) =>
+        new(pos, size) { _cells = cells, _uniform = cells is null ? uniform : (ushort)0, _worked = Pack(worked), _rotations = rotations, _shapes = shapes, IsModified = true };
 
     private static ulong[]? Pack(bool[]? flags)
     {
@@ -67,11 +67,11 @@ public sealed class Chunk
     /// <summary>How the block in a cell is turned (<see cref="Content.BlockRotations"/>); 0 for most.</summary>
     public byte GetRotation(int x, int y, int z) => _rotations is null ? (byte)0 : _rotations[Index(x, y, z)];
 
-    /// <summary>Direct read access to the phases for saving. Null when every cell has phase 0.</summary>
-    public byte[]? Phases => _phases;
+    /// <summary>Direct read access to the shapes for saving. Null when every cell has shape 0.</summary>
+    public byte[]? Shapes => _shapes;
 
-    /// <summary>Where the block a cell belongs to starts, against the metre grid (<see cref="Grid.Phase"/>); 0 for natural ground.</summary>
-    public byte GetPhase(int x, int y, int z) => _phases is null ? (byte)0 : _phases[Index(x, y, z)];
+    /// <summary>A cell's shape: how thick a branch is (<see cref="Branches"/>); 0 for a whole block.</summary>
+    public byte GetShape(int x, int y, int z) => _shapes is null ? (byte)0 : _shapes[Index(x, y, z)];
 
     /// <summary>The worked flags for saving, one per cell (made on request). Null when no cell was worked.</summary>
     public bool[]? WorkedFlags
@@ -98,11 +98,11 @@ public sealed class Chunk
     /// "worked" (a player's, never felled as a tree). With <paramref name="worked"/> false the
     /// cell counts as natural instead (a tree grown by a tool).
     /// </summary>
-    public void Set(int x, int y, int z, ushort id, bool worked = true, byte rotation = 0, byte phase = 0)
+    public void Set(int x, int y, int z, ushort id, bool worked = true, byte rotation = 0, byte shape = 0)
     {
         if (_cells is null)
         {
-            if (id == _uniform && rotation == 0 && phase == 0 && !worked)
+            if (id == _uniform && rotation == 0 && shape == 0 && !worked)
                 return;
             _cells = new ushort[Volume];
             if (_uniform != 0)
@@ -118,10 +118,10 @@ public sealed class Chunk
             (_rotations ??= new byte[Volume])[index] = rotation;
         else if (_rotations is not null)
             _rotations[index] = 0;
-        if (phase != 0)
-            (_phases ??= new byte[Volume])[index] = phase;
-        else if (_phases is not null)
-            _phases[index] = 0;
+        if (shape != 0)
+            (_shapes ??= new byte[Volume])[index] = shape;
+        else if (_shapes is not null)
+            _shapes[index] = 0;
         IsModified = true;
         NeedsSave = true;
     }
@@ -143,13 +143,16 @@ public sealed class Chunk
     /// <summary>Used by the generator to fill a new chunk.</summary>
     public ushort[] AllocateForGeneration() => _cells ??= new ushort[Volume];
 
-    /// <summary>Used by the generator for turned blocks (a tree design's branches).</summary>
+    /// <summary>Used by the generator for branch shapes (see <see cref="Branches"/>).</summary>
     public byte[] AllocateRotationsForGeneration() => _rotations ??= new byte[Volume];
+
+    /// <summary>Used by the generator: the shape array (branch thickness), made if needed.</summary>
+    public byte[] AllocateShapesForGeneration() => _shapes ??= new byte[Volume];
 
     /// <summary>Used by the generator: a chunk whose cells turned out all the same drops its array.</summary>
     public void CompactAfterGeneration()
     {
-        if (_cells is null || _rotations is not null || _worked is not null || _phases is not null)
+        if (_cells is null || _rotations is not null || _worked is not null || _shapes is not null)
             return;
         var first = _cells[0];
         foreach (var id in _cells)

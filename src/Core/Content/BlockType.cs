@@ -44,6 +44,12 @@ public sealed class BlockType
     /// </summary>
     public bool Cutout { get; init; }
 
+    /// <summary>
+    /// Grows in trees as branches: a cell's shape (1–7) makes it a beam that many eighths of a
+    /// metre thick, joined to its neighbours (see <see cref="World.Branches"/>). Logs.
+    /// </summary>
+    public bool Branches { get; init; }
+
     /// <summary>The item dropped when broken. Null means the item with the block's own ID, if there is one.</summary>
     public Ids.ResourceId? Drops { get; init; }
 

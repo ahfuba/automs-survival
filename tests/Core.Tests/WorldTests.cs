@@ -29,10 +29,11 @@ public class GenerationTests
         var generator = new TerrainGenerator(settings, Content);
         var pos = new ChunkPos(-1, 0, 2);
         var chunk = generator.Generate(pos);
-        for (var z = 0; z < 32; z += 5)
-        for (var y = 0; y < 32; y += 3)
-        for (var x = 0; x < 32; x += 5)
-            Assert.Equal(generator.BlockAt(-32 + x, y, 64 + z), chunk.Get(x, y, z));
+        var size = settings.ChunkSize;
+        for (var z = 0; z < size; z += 3)
+        for (var y = 0; y < size; y += 2)
+        for (var x = 0; x < size; x += 3)
+            Assert.Equal(generator.BlockAt(-size + x, y, 2 * size + z), chunk.Get(x, y, z));
     }
 
     [Fact]
@@ -65,21 +66,9 @@ public class GenerationTests
     }
 
     [Fact]
-    public void Terrain_steps_in_quarter_metres()
-    {
-        // Neighbouring cells' heights differ by a few cells at most on ordinary slopes, not whole metres everywhere.
-        var generator = new TerrainGenerator(new WorldSettings { Seed = 3 }, Content);
-        var offGrid = 0;
-        for (var x = 0; x < 400; x++)
-            if (generator.SurfaceHeight(x, 7) % Grid.CellsPerMeter != 0)
-                offGrid++;
-        Assert.InRange(offGrid, 150, 400);
-    }
-
-    [Fact]
     public void High_chunks_are_empty_without_storage()
     {
-        var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, 79, 0)); // 632 m up
+        var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, 39, 0)); // 624 m up
         Assert.True(chunk.IsAllAir);
         Assert.Null(chunk.Cells);
     }
@@ -87,7 +76,7 @@ public class GenerationTests
     [Fact]
     public void Deep_chunks_are_one_block_without_storage()
     {
-        var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, -25, 0)); // 200 m down
+        var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, -13, 0)); // 208 m down
         Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), chunk.Uniform);
         Assert.Null(chunk.Cells);
         Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), chunk.Get(5, 6, 7));
@@ -110,9 +99,9 @@ public class GenerationTests
         var world = NewWorld(5);
         var events = new List<(BlockPos, BlockPos)>();
         world.RegionChanged += (min, max) => events.Add((min, max));
-        var changed = world.SetCells(VoxelWorld.Box(new BlockPos(0, -400, 0), new BlockPos(3, -397, 3)), GameContent.Air);
+        var changed = world.SetCells(VoxelWorld.Box(new BlockPos(0, -200, 0), new BlockPos(3, -197, 3)), GameContent.Air);
         Assert.Equal(64, changed.Count);
-        Assert.Equal([(new BlockPos(0, -400, 0), new BlockPos(3, -397, 3))], events);
+        Assert.Equal([(new BlockPos(0, -200, 0), new BlockPos(3, -197, 3))], events);
     }
 
     [Fact]
@@ -180,7 +169,7 @@ public class MeshingTests
     }
 
     [Fact]
-    public void A_single_cell_is_a_quarter_metre_cube_with_outward_clockwise_faces()
+    public void A_single_cell_is_a_metre_cube_with_outward_clockwise_faces()
     {
         var mesh = new VoxelMesher(Content).Mesh(SamplesWith(4, (1, 1, 1)), 4);
 
@@ -188,12 +177,12 @@ public class MeshingTests
         Assert.Equal(6 * 2 * 3, mesh.Indices.Length);
         Assert.All(mesh.Positions, p =>
         {
-            Assert.Contains(p.X, new[] { 0.25f, 0.5f });
-            Assert.Contains(p.Y, new[] { 0.25f, 0.5f });
-            Assert.Contains(p.Z, new[] { 0.25f, 0.5f });
+            Assert.Contains(p.X, new[] { 1f, 2f });
+            Assert.Contains(p.Y, new[] { 1f, 2f });
+            Assert.Contains(p.Z, new[] { 1f, 2f });
         });
 
-        var center = new Vector3(0.375f);
+        var center = new Vector3(1.5f);
         for (var i = 0; i < mesh.Indices.Length; i += 3)
         {
             var a = mesh.Positions[mesh.Indices[i]];

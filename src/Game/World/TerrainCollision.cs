@@ -72,11 +72,12 @@ public partial class TerrainCollision : Node3D
         _shapes.Clear();
     }
 
-    /// <summary>True when the ground at and just below a position is solid to physics.</summary>
+    /// <summary>True when the ground at and just below a position (a metre and a half) is solid to physics.</summary>
     public bool IsReadyAt(Vector3 position)
     {
-        var chunk = _world.Topology.ChunkOf(_world.Topology.CellAt(position.X, position.Y, position.Z));
-        return _bodies.ContainsKey(chunk) && _bodies.ContainsKey(chunk with { Y = chunk.Y - 1 });
+        var at = _world.Topology.ChunkOf(_world.Topology.CellAt(position.X, position.Y, position.Z));
+        var below = _world.Topology.ChunkOf(_world.Topology.CellAt(position.X, position.Y - 1.5f, position.Z));
+        return _bodies.ContainsKey(at) && (below == at || _bodies.ContainsKey(below) || !_world.ChunkExists(below));
     }
 
     public override void _Process(double delta)
@@ -181,11 +182,17 @@ public partial class TerrainCollision : Node3D
         return any ? BoxMerger.MergeGrid(filled, size, size, size) : [];
     }
 
-    /// <summary>Puts ground from the background in place, within the shared <see cref="FrameBudget"/>.</summary>
+    /// <summary>
+    /// Puts ground from the background in place, within the shared <see cref="FrameBudget"/>, but
+    /// always at least one chunk a frame: a body waits frozen for it, and chunk loading alone can
+    /// spend the whole budget for seconds.
+    /// </summary>
     private void ApplyResults()
     {
-        while (FrameBudget.HasTime && _results.TryDequeue(out var result))
+        var first = true;
+        while ((first || FrameBudget.HasTime) && _results.TryDequeue(out var result))
         {
+            first = false;
             _inFlight.Remove(result.Pos);
             if (result.Error is not null)
             {

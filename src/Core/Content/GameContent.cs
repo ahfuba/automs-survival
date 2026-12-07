@@ -19,6 +19,7 @@ public sealed class GameContent
     private bool[] _solid = [];
     private bool[] _cutout = [];
     private bool[] _falls = [];
+    private bool[] _branches = [];
     private BlockRotation[] _rotation = [];
     private BlockType[] _blocks = [];
     private ItemType[] _items = [];
@@ -42,13 +43,6 @@ public sealed class GameContent
     public Registry<Recipe> Recipes { get; }
     /// <summary>Physical materials (see <see cref="PhysicsMaterials"/>); blocks point at these.</summary>
     public Registry<PhysicsMaterial> Materials { get; }
-
-    /// <summary>
-    /// Tree shapes built and saved by players, which the world grows instead of the built-in ones.
-    /// Set before creating a world: generation reads them once, and every player in a game needs
-    /// the same ones (clients grow untouched trees themselves).
-    /// </summary>
-    public IReadOnlyList<World.Generation.TreeDesign> TreeDesigns { get; set; } = [];
 
     /// <summary>Air is always runtime ID 0, so a zero-filled chunk is empty.</summary>
     public const ushort Air = 0;
@@ -81,6 +75,7 @@ public sealed class GameContent
         _solid = _blocks.Select(b => b.IsSolid).ToArray();
         _cutout = _blocks.Select(b => b.IsSolid && b.Cutout).ToArray();
         _falls = _blocks.Select(b => b.IsSolid && b.Falls).ToArray();
+        _branches = _blocks.Select(b => b.IsSolid && b.Branches).ToArray();
         _rotation = _blocks.Select(b => b.Rotation).ToArray();
 
         _blockDrops = Blocks.Select(e =>
@@ -146,5 +141,8 @@ public sealed class GameContent
 
     public ReadOnlySpan<bool> CutoutTable => _cutout;
     public ReadOnlySpan<bool> FallsTable => _falls;
+
+    /// <summary>Blocks that grow as branches (see <see cref="World.Branches"/>).</summary>
+    public ReadOnlySpan<bool> BranchTable => _branches;
     public ReadOnlySpan<BlockRotation> RotationTable => _rotation;
 }

@@ -105,25 +105,10 @@ public sealed class RotationTests
         Assert.Equal(1, decoded.GetRotation(1, 2, 3));
         Assert.Equal(0, decoded.GetRotation(4, 5, 6));
 
-        // Chunks of 1 m blocks (formats before 4) can't be read.
+        // Chunks of other grids (formats before 5) can't be read.
         var data = ChunkCodec.Encode(chunk, Content);
-        data[0] = 3;
+        data[0] = 4;
         Assert.Throws<InvalidDataException>(() => ChunkCodec.Decode(data, chunk.Pos, 16, Content, out _));
-    }
-
-    [Fact]
-    public void Tree_designs_keep_their_logs_turned()
-    {
-        var design = new TreeDesign("branch", TreeDesign.Oak,
-        [
-            new(0, 0, 0, BaseBlocks.OakLogId),
-            new(1, 1, 0, BaseBlocks.OakLogId, 1),
-            new(0, 1, 1, BaseBlocks.OakLogId, 2),
-        ]);
-        var loaded = TreeDesign.Parse("branch", design.ToJson());
-        Assert.Contains(new TreeDesignBlock(1, 1, 0, BaseBlocks.OakLogId, 1), loaded.Blocks);
-        Assert.Contains(new TreeDesignBlock(0, 1, 1, BaseBlocks.OakLogId, 2), loaded.Blocks);
-        Assert.NotEqual(TreeDesign.Fingerprint([design]), TreeDesign.Fingerprint([design with { Blocks = [.. design.Blocks.Select(b => b with { Rotation = 0 })] }]));
     }
 
     [Fact]

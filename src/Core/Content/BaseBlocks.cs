@@ -42,11 +42,12 @@ public static class BaseBlocks
         blocks.Register(SandId, new BlockType { Material = PhysicsMaterials.Sand, Falls = true, RandomTextureOrientation = true, Hardness = 0.5f, Color = (0.80f, 0.72f, 0.48f) });
         blocks.Register(StoneId, new BlockType { Material = PhysicsMaterials.Stone, Drops = CobblestoneId, Hardness = 1.5f, Color = (0.46f, 0.46f, 0.48f) });
         blocks.Register(DeepslateId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 3f, Color = (0.24f, 0.24f, 0.28f) });
-        // Trees: crisp trunks and leaf cubes (see-through where the leaf texture is transparent). Leaves
-        // are quick to clear, drop nothing yet, and shatter when a felled tree lands; trunks survive the fall.
-        blocks.Register(OakLogId, new BlockType { Rotation = BlockRotation.Axis, Material = PhysicsMaterials.Wood, RandomTextureOrientation = true, Hardness = 2f, Textures = new(Side: "oak_log_bark"), Color = (0.36f, 0.26f, 0.16f) });
+        // Trees: logs that grow as tapering branches (see Branches) and leaf cubes (see-through where
+        // the leaf texture is transparent). Leaves are quick to clear, drop nothing yet, and shatter
+        // when a felled tree lands; wood survives the fall.
+        blocks.Register(OakLogId, new BlockType { Branches = true, Rotation = BlockRotation.Axis, Material = PhysicsMaterials.Wood, RandomTextureOrientation = true, Hardness = 2f, Textures = new(Side: "oak_log_bark"), Color = (0.36f, 0.26f, 0.16f) });
         blocks.Register(OakLeavesId, new BlockType { Cutout = true, Material = PhysicsMaterials.Leaves, RandomTextureOrientation = true, Hardness = 0.04f, DropsItem = false, Color = (0.22f, 0.42f, 0.14f) });
-        blocks.Register(PineLogId, new BlockType { Rotation = BlockRotation.Axis, Material = PhysicsMaterials.Wood, RandomTextureOrientation = true, Hardness = 2f, Textures = new(Side: "pine_log_bark"), Color = (0.28f, 0.20f, 0.14f) });
+        blocks.Register(PineLogId, new BlockType { Branches = true, Rotation = BlockRotation.Axis, Material = PhysicsMaterials.Wood, RandomTextureOrientation = true, Hardness = 2f, Textures = new(Side: "pine_log_bark"), Color = (0.28f, 0.20f, 0.14f) });
         blocks.Register(PineLeavesId, new BlockType { Cutout = true, Material = PhysicsMaterials.Leaves, RandomTextureOrientation = true, Hardness = 0.04f, DropsItem = false, Color = (0.12f, 0.29f, 0.17f) });
         // Crafted building blocks.
         blocks.Register(OakPlanksId, new BlockType { Material = PhysicsMaterials.Planks, Hardness = 2f, Color = (0.62f, 0.47f, 0.29f) });

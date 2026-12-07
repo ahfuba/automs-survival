@@ -43,19 +43,17 @@ public sealed class InventoryTests
     {
         var sand = Content.ItemId(BaseBlocks.SandId);
         Assert.True(Content.Item(sand).Measured);
-        Assert.Equal(64 * 64, Content.Item(sand).MaxStack); // 64 m³, 64,000 L
+        Assert.Equal(64, Content.Item(sand).MaxStack); // 64 blocks
 
         var inv = new Inventory();
-        inv.SetCursor(S(sand, 100));
-        Act(inv, InventoryActionKind.Click, 3, 1); // right click: put one cubic metre
-        Assert.Equal(64, inv[3].Count);
-        Assert.Equal(36, inv.Cursor.Count);
-        Act(inv, InventoryActionKind.Click, 3, 1); // only what is left
-        Assert.Equal(100, inv[3].Count);
+        inv.SetCursor(S(sand, 10));
+        Act(inv, InventoryActionKind.Click, 3, 1); // right click: put one block
+        Assert.Equal(1, inv[3].Count);
+        Assert.Equal(9, inv.Cursor.Count);
 
         var drops = new List<ItemStack>();
         inv.Apply(new InventoryAction(InventoryActionKind.Drop, 3, 0), Content, false, drops);
-        Assert.Equal(64, drops.Single().Count);
+        Assert.Equal(1, drops.Single().Count);
     }
 
     [Fact]

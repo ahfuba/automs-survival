@@ -64,14 +64,12 @@ public sealed class BrushTests
     {
         var dirt = Content.BlockId(BaseBlocks.DirtId);
         var stone = Content.BlockId(BaseBlocks.StoneId);
-        var full = Enumerable.Repeat(dirt, 64).ToList();
+        var full = new List<ushort> { dirt };
         Assert.Equal(Content.Block(dirt).BreakSeconds, Brush.BreakSeconds(Content, full, null), 3);
-        var half = full.Take(32).Concat(Enumerable.Repeat(GameContent.Air, 32));
-        Assert.Equal(Content.Block(dirt).BreakSeconds / 2, Brush.BreakSeconds(Content, half, null), 3);
-        Assert.True(float.IsPositiveInfinity(Brush.BreakSeconds(Content, Enumerable.Repeat(GameContent.Air, 64), null)));
+        Assert.True(float.IsPositiveInfinity(Brush.BreakSeconds(Content, [GameContent.Air], null)));
 
         var pickaxe = Content.Item(Content.ItemId(BaseItems.StonePickaxeId)).Tool;
-        var rock = Enumerable.Repeat(stone, 64).ToList();
+        var rock = new List<ushort> { stone };
         Assert.Equal(Content.Block(stone).BreakSeconds / 4, Brush.BreakSeconds(Content, rock, pickaxe), 3);
         Assert.Equal(Content.Block(dirt).BreakSeconds, Brush.BreakSeconds(Content, full, pickaxe), 3); // not a pickaxe block
     }

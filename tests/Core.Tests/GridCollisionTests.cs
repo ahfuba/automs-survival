@@ -46,7 +46,7 @@ public sealed class GridCollisionTests
         var world = NewWorld(out var collision);
         var stone = Content.BlockId(BaseBlocks.StoneId);
         // A wall at x = 1 m, 3 m high.
-        world.SetCells(VoxelWorld.Box(new BlockPos(4, FloorCell, -20), new BlockPos(7, FloorCell + 11, 20)), stone);
+        world.SetCells(VoxelWorld.Box(new BlockPos(1, FloorCell, -20), new BlockPos(1, FloorCell + 2, 20)), stone);
         collision = new GridCollision(new CellReader(world));
         var move = collision.Move(Player(0.5f, Floor, 0), new Vector3(1, 0, 0.5f));
         Assert.True(move.HitX);
@@ -55,19 +55,16 @@ public sealed class GridCollisionTests
         Assert.Equal(0.5f, move.Moved.Z, 4);
     }
 
-    [Theory]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    public void Ledges_up_to_the_step_height_are_stepped_onto(int cells)
+    [Fact]
+    public void Ledges_up_to_the_step_height_are_stepped_onto()
     {
         var world = NewWorld(out _);
         var stone = Content.BlockId(BaseBlocks.StoneId);
-        world.SetCells(VoxelWorld.Box(new BlockPos(4, FloorCell, -20), new BlockPos(20, FloorCell + cells - 1, 20)), stone);
+        world.SetCells(VoxelWorld.Box(new BlockPos(1, FloorCell, -20), new BlockPos(20, FloorCell, 20)), stone);
         var collision = new GridCollision(new CellReader(world));
-        var move = collision.Move(Player(0.5f, Floor, 0), new Vector3(0.3f, -0.01f, 0), stepUp: 3 * Grid.CellSize + 0.05f, grounded: true);
+        var move = collision.Move(Player(0.5f, Floor, 0), new Vector3(0.3f, -0.01f, 0), stepUp: 1.05f, grounded: true);
         Assert.Equal(0.3f, move.Moved.X, 4);
-        Assert.Equal(cells * Grid.CellSize, move.Moved.Y, 4);
+        Assert.Equal(1f, move.Moved.Y, 4);
         Assert.True(move.Stepped > 0);
     }
 
@@ -76,9 +73,9 @@ public sealed class GridCollisionTests
     {
         var world = NewWorld(out _);
         var stone = Content.BlockId(BaseBlocks.StoneId);
-        world.SetCells(VoxelWorld.Box(new BlockPos(4, FloorCell, -20), new BlockPos(20, FloorCell + 3, 20)), stone);
+        world.SetCells(VoxelWorld.Box(new BlockPos(1, FloorCell, -20), new BlockPos(20, FloorCell, 20)), stone);
         var collision = new GridCollision(new CellReader(world));
-        var move = collision.Move(Player(0.5f, Floor, 0), new Vector3(0.3f, -0.01f, 0), stepUp: 3 * Grid.CellSize + 0.05f, grounded: true);
+        var move = collision.Move(Player(0.5f, Floor, 0), new Vector3(0.3f, -0.01f, 0), stepUp: 0.55f, grounded: true);
         Assert.Equal(0.2f, move.Moved.X, 4);
         Assert.Equal(0, move.Moved.Y, 4);
         Assert.True(move.HitX);
@@ -90,7 +87,7 @@ public sealed class GridCollisionTests
         var world = NewWorld(out _);
         var leaves = Content.BlockId(BaseBlocks.OakLeavesId);
         // Leaves 2 m up.
-        world.SetCells(VoxelWorld.Box(new BlockPos(-8, FloorCell + 8, -8), new BlockPos(8, FloorCell + 9, 8)), leaves);
+        world.SetCells(VoxelWorld.Box(new BlockPos(-8, FloorCell + 2, -8), new BlockPos(8, FloorCell + 2, 8)), leaves);
         var collision = new GridCollision(new CellReader(world));
         var move = collision.Move(Player(0, Floor, 0), new Vector3(0, 1, 0));
         Assert.Equal(0.2f, move.Moved.Y, 4);

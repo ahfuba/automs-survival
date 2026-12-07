@@ -10,21 +10,21 @@ namespace Automs.Core.Saving;
 /// content (including mods) never scrambles a saved world.
 /// </summary>
 /// <remarks>
-/// Layout (version 4, the quarter-metre grid): version byte; palette count and names; flags; then
+/// Layout (version 5, 1 m blocks with branch shapes): version byte; palette count and names; flags; then
 /// the cells as runs (run count, then per run a length and a palette index), or nothing more for
 /// a chunk that is one block all through; then, if any, the worked flags as runs of alternating
-/// false/true lengths, the rotations as runs of (length, rotation), and the phases (where each
-/// cell's block starts, see <see cref="Grid.Phase"/>) as runs of (length, phase). Terrain is mostly long
-/// runs, so a chunk is usually a few hundred bytes. Older versions (1 m blocks) are not read.
+/// false/true lengths, the rotations as runs of (length, rotation), and the shapes (branch
+/// thickness, see <see cref="Branches"/>) as runs of (length, shape). Terrain is mostly long
+/// runs, so a chunk is usually a few hundred bytes. Older versions (other grids) are not read.
 /// </remarks>
 public static class ChunkCodec
 {
-    public const byte Version = 4;
+    public const byte Version = 5;
 
     private const byte HasCells = 1;
     private const byte HasWorked = 2;
     private const byte HasRotations = 4;
-    private const byte HasPhases = 8;
+    private const byte HasShapes = 8;
 
     public static byte[] Encode(Chunk chunk, GameContent content)
     {
@@ -35,7 +35,7 @@ public static class ChunkCodec
         var cells = chunk.Cells;
         var worked = chunk.WorkedFlags is { } w && Array.Exists(w, b => b) ? w : null;
         var rotations = chunk.Rotations is { } r && Array.Exists(r, b => b != 0) ? r : null;
-        var phases = chunk.Phases is { } ph && Array.Exists(ph, b => b != 0) ? ph : null;
+        var shapes = chunk.Shapes is { } ph && Array.Exists(ph, b => b != 0) ? ph : null;
 
         // Palette: each distinct runtime ID once, written by name.
         var paletteIndex = new Dictionary<ushort, ushort>();
@@ -54,7 +54,7 @@ public static class ChunkCodec
         foreach (var id in palette)
             writer.Write(content.Blocks.Get(id).Id.ToString());
 
-        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0) | (rotations is not null ? HasRotations : 0) | (phases is not null ? HasPhases : 0)));
+        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0) | (rotations is not null ? HasRotations : 0) | (shapes is not null ? HasShapes : 0)));
 
         if (cells is not null)
         {
@@ -85,8 +85,8 @@ public static class ChunkCodec
         }
         if (rotations is not null)
             WriteByteRuns(writer, rotations);
-        if (phases is not null)
-            WriteByteRuns(writer, phases);
+        if (shapes is not null)
+            WriteByteRuns(writer, shapes);
 
         writer.Flush();
         return stream.ToArray();
@@ -144,7 +144,7 @@ public static class ChunkCodec
         using var reader = new BinaryReader(new MemoryStream(data));
         var version = reader.ReadByte();
         if (version != Version)
-            throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads {Version} (the quarter-metre grid).");
+            throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads {Version}.");
 
         var paletteCount = reader.ReadUInt16();
         if (paletteCount == 0)
@@ -213,13 +213,13 @@ public static class ChunkCodec
         }
 
         var rotations = (flags & HasRotations) != 0 ? ReadByteRuns(reader, volume, pos, "rotation") : null;
-        var phases = (flags & HasPhases) != 0 ? ReadByteRuns(reader, volume, pos, "phase") : null;
+        var shapes = (flags & HasShapes) != 0 ? ReadByteRuns(reader, volume, pos, "shape") : null;
 
-        if (cells is null && (worked is not null || rotations is not null || phases is not null))
+        if (cells is null && (worked is not null || rotations is not null || shapes is not null))
         {
             cells = new ushort[volume];
             Array.Fill(cells, uniform);
         }
-        return Chunk.FromSave(pos, size, cells, worked, rotations, uniform, phases);
+        return Chunk.FromSave(pos, size, cells, worked, rotations, uniform, shapes);
     }
 }

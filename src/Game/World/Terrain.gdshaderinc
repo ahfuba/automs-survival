@@ -7,16 +7,16 @@ uniform sampler2DArray block_textures : source_color, filter_nearest_mipmap_anis
 // Row 1: fallback color (sRGB); A = random orientation (0 fixed, 1 any, 2 sides
 // mirror only). Row 2: R = front layer + 1.
 uniform sampler2D block_info : filter_nearest;
-// Textures are laid over the world one per metre (16 pixels per metre), starting at each block's
-// own corner: a block placed a quarter metre off the metre grid carries that offset (its phase),
-// so a 1 m block always shows one whole texture and a quarter-metre cell four pixels of it.
+// Textures are laid over the world one per metre (16 pixels per metre), lined up with the blocks.
+// A branch (thinner than its block, in its middle) shows the middle of its texture: a twig's end
+// shows the heart of the log rings.
 // For terrain pieces that move (a falling tree): texture from the mesh's own vertices plus where
 // it was cut from the world, so textures ride along with the piece instead of sliding over it.
 uniform bool object_space = false;
 uniform vec3 grid_offset = vec3(0.0);
 
 varying vec3 world_pos;
-varying flat vec4 face;    // block ID, phase (where its block starts: x + 4y + 16z quarter metres), shade, facing (0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z)
+varying flat vec4 face;    // block ID, unused, shade, facing (0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z)
 varying flat vec2 tex_info; // which of the block's textures (0 top, 1 side, 2 bottom, 3 front), and its quarter turns
 
 void vertex() {
@@ -56,9 +56,7 @@ void fragment() {
 	vec2 dv;
 	vec3 dx = dFdx(world_pos);
 	vec3 dy = dFdy(world_pos);
-	// Measured from the block's own corner, not the world's metre lines.
-	int phase = max(int(round(face.y)), 0);
-	vec3 p = world_pos - vec3(float(phase % 4), float((phase / 4) % 4), float(phase / 16)) * 0.25;
+	vec3 p = world_pos;
 	if (a.y >= a.x && a.y >= a.z) {
 		projection = n.y > 0.0 ? 0 : 2;
 		uv = p.xz;

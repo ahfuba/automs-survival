@@ -1,4 +1,7 @@
+using System.Numerics;
 using Automs.Core.Content;
+using Automs.Core.Meshing;
+using Automs.Core.Physics;
 using Automs.Core.World;
 using Automs.Core.World.Generation;
 
@@ -8,20 +11,71 @@ public sealed class TreeTests
 {
     private static readonly GameContent Content = GameContent.CreateBase();
 
+    private static VoxelWorld NewWorld() =>
+        new(new WorldTopology(new WorldSettings { Seed = 99 }), Content, new TerrainGenerator(new WorldSettings { Seed = 99 }, Content));
+
+    private static int Flat(int dx, int dz) => -1;
+
+    [Theory]
+    [InlineData(TreeSpecies.Oak)]
+    [InlineData(TreeSpecies.Pine)]
+    public void Grown_trees_are_the_same_every_time_and_taper_from_a_whole_block_foot(TreeSpecies species)
+    {
+        for (ulong seed = 1; seed < 40; seed++)
+        {
+            var cells = TreeGrowth.Grow(Content, species, seed, Flat);
+            Assert.Equal(cells, TreeGrowth.Grow(Content, species, seed, Flat));
+            var wood = cells.Where(c => Content.BranchTable[c.Id]).ToDictionary(c => (c.X, c.Y, c.Z));
+            Assert.Equal(0, wood[(0, 0, 0)].Shape); // the trunk's foot is a whole block
+
+            // Every piece of wood touches wood at least as thick (roots aside): it all hangs
+            // together and tapers outward.
+            foreach (var (pos, cell) in wood)
+            {
+                if (pos.Y == 0)
+                    continue;
+                var thicker = Enumerable.Range(0, 6).Select(BlockRotations.Vector)
+                    .Any(d => wood.TryGetValue((pos.X + d.X, pos.Y + d.Y, pos.Z + d.Z), out var p) && Branches.Width(p.Shape) >= Branches.Width(cell.Shape));
+                Assert.True(thicker, $"{species} {seed}: {pos} is thicker than all wood it touches");
+                Assert.Equal(BlockRotations.Branch, cell.Rotation); // bark all round
+            }
+            Assert.Contains(wood.Values, c => Branches.Width(c.Shape) <= 2); // twigs
+
+            // Leaves stay near wood and above the ground.
+            var leaves = cells.Where(c => !Content.BranchTable[c.Id]).ToList();
+            Assert.True(leaves.Count > wood.Count, $"{species} {seed}: only {leaves.Count} leaves");
+            Assert.All(leaves, l => Assert.True(l.Y >= 1));
+            Assert.All(leaves, l => Assert.Contains(wood.Keys, w => Math.Abs(w.X - l.X) <= 3 && Math.Abs(w.Y - l.Y) <= 3 && Math.Abs(w.Z - l.Z) <= 3));
+            Assert.All(cells, c => Assert.True(Math.Abs(c.X) <= TreeGrowth.MaxRadius && Math.Abs(c.Z) <= TreeGrowth.MaxRadius && c.Y < TreeGrowth.MaxHeight));
+        }
+    }
+
+    [Fact]
+    public void Oaks_are_wide_and_pines_are_tall()
+    {
+        float Ratio(TreeSpecies species) => Enumerable.Range(1, 20).Average(seed =>
+        {
+            var cells = TreeGrowth.Grow(Content, species, (ulong)seed, Flat);
+            var width = cells.Max(c => c.X) - cells.Min(c => c.X) + 1;
+            var height = cells.Max(c => c.Y) + 1;
+            return width / (float)height;
+        });
+        Assert.True(Ratio(TreeSpecies.Oak) > 1f, $"oaks {Ratio(TreeSpecies.Oak):0.00} wide for their height");
+        Assert.True(Ratio(TreeSpecies.Pine) < 0.7f, $"pines {Ratio(TreeSpecies.Pine):0.00} wide for their height");
+    }
+
     [Fact]
     public void Trees_grow_and_chunks_agree_with_block_queries_across_borders()
     {
         var settings = new WorldSettings { Seed = 99 };
         var generator = new TerrainGenerator(settings, Content);
         var topology = new WorldTopology(settings);
-        var logs = new[] { Content.BlockId(BaseBlocks.OakLogId), Content.BlockId(BaseBlocks.PineLogId) };
-        var leaves = new[] { Content.BlockId(BaseBlocks.OakLeavesId), Content.BlockId(BaseBlocks.PineLeavesId) };
-        const int size = 32;
-
+        var size = settings.ChunkSize;
         var logCount = 0;
         var leafCount = 0;
-        for (var cx = -2; cx <= 1; cx++)
-        for (var cz = -2; cz <= 1; cz++)
+        var branches = 0;
+        for (var cx = -4; cx <= 3; cx++)
+        for (var cz = -4; cz <= 3; cz++)
         {
             var surface = generator.SurfaceHeight(cx * size + size / 2, cz * size + size / 2);
             var cy = topology.ChunkOf(new BlockPos(0, surface, 0)).Y;
@@ -33,196 +87,118 @@ public sealed class TreeTests
                 for (var z = 0; z < size; z++)
                 {
                     var id = chunk.Get(x, y, z);
-                    if (logs.Contains(id)) logCount++;
-                    if (leaves.Contains(id)) leafCount++;
-                    if ((x + y + z) % 7 == 0) // a sample: single-cell queries are slow
+                    if (Content.BranchTable[id])
+                    {
+                        logCount++;
+                        if (chunk.GetShape(x, y, z) != 0)
+                            branches++;
+                    }
+                    else if (Content.CutoutTable[id])
+                        leafCount++;
+                    if ((x + y + z) % 5 == 0) // a sample: single-cell queries are slow
                         Assert.Equal(generator.BlockAt(cx * size + x, (cy + dy) * size + y, cz * size + z), id);
                 }
             }
         }
-        Assert.True(logCount > 10 * Grid.CellsPerBlock, $"only {logCount} log cells");
+        Assert.True(logCount > 50, $"only {logCount} log cells");
+        Assert.True(branches > logCount / 2, $"only {branches} of {logCount} logs are branches");
         Assert.True(leafCount > logCount, $"only {leafCount} leaf cells");
     }
 
     [Fact]
-    public void Tree_blocks_are_whole_metres_of_cells()
+    public void Leaves_drop_nothing_logs_drop_themselves_and_twigs_drop_sticks()
     {
-        // Every generated log or leaf comes in 4 × 4 × 4 cells, lined up on its tree's root.
-        var world = NewWorld();
-        var (bottom, trunk) = FindTree(world);
-        Assert.Equal(0, trunk % Grid.BlockCells);
-        var felling = new TreeFelling(Content);
-        var x0 = bottom.X;
-        while (felling.IsLog(world.GetBlock(bottom with { X = x0 - 1 })))
-            x0--;
-        var z0 = bottom.Z;
-        while (felling.IsLog(world.GetBlock(bottom with { Z = z0 - 1 })))
-            z0--;
-        for (var dz = 0; dz < Grid.BlockCells; dz++)
-        for (var dx = 0; dx < Grid.BlockCells; dx++)
-            Assert.True(felling.IsLog(world.GetBlock(new BlockPos(x0 + dx, bottom.Y + Grid.BlockCells, z0 + dz))));
-        Assert.False(felling.IsLog(world.GetBlock(new BlockPos(x0 + Grid.BlockCells, bottom.Y + Grid.BlockCells, z0))));
-    }
-
-    [Fact]
-    public void Leaves_drop_nothing_and_logs_drop_themselves()
-    {
+        var log = Content.BlockId(BaseBlocks.OakLogId);
         Assert.Equal(GameContent.NoItem, Content.DropOf(Content.BlockId(BaseBlocks.OakLeavesId)));
-        Assert.Equal(Content.ItemId(BaseBlocks.OakLogId), Content.DropOf(Content.BlockId(BaseBlocks.OakLogId)));
-        Assert.Equal(3f, Content.Block(Content.BlockId(BaseBlocks.OakLogId)).BreakSeconds);
+        Assert.Equal(Content.ItemId(BaseBlocks.OakLogId), Content.DropOf(log));
+        Assert.Equal(3f, Content.Block(log).BreakSeconds);
+        var stick = Content.ItemId(BaseItems.StickId);
+        Assert.Equal(1, Brush.Drops(Content, [(log, (byte)2)])[stick]);
+        Assert.Equal(1, Brush.Drops(Content, [(log, (byte)6)])[Content.ItemId(BaseBlocks.OakLogId)]);
+        // Twigs snap at once; thick wood takes most of a log's time.
+        Assert.True(Brush.BreakSeconds(Content, [(log, (byte)1)], null) < 0.3f);
+        Assert.True(Brush.BreakSeconds(Content, [(log, (byte)7)], null) > 2f);
     }
 
-    private static VoxelWorld NewWorld() =>
-        new(new WorldTopology(new WorldSettings { Seed = 99 }), Content, new TerrainGenerator(new WorldSettings { Seed = 99 }, Content));
-
-    /// <summary>A bottom log cell of some generated tree, and how many log cells its column has.</summary>
-    private static (BlockPos Base, int Trunk) FindTree(VoxelWorld world)
+    /// <summary>The root cell (trunk foot) of some generated tree.</summary>
+    private static BlockPos FindTree(VoxelWorld world)
     {
-        var felling = new TreeFelling(Content);
-        for (var z = -160; z <= 160; z++)
-        for (var x = -160; x <= 160; x++)
+        for (var z = -100; z <= 100; z++)
+        for (var x = -100; x <= 100; x++)
         {
-            var ground = world.Generator.SurfaceHeight(x, z);
-            var pos = new BlockPos(x, ground + 1, z);
-            if (!felling.IsLog(world.GetBlock(pos)))
-                continue;
-            var trunk = 0;
-            while (felling.IsLog(world.GetBlock(pos with { Y = pos.Y + trunk })))
-                trunk++;
-            return (pos, trunk);
+            var pos = new BlockPos(x, world.Generator.SurfaceHeight(x, z) + 1, z);
+            if (Content.BranchTable[world.GetBlock(pos)] && world.GetShape(pos) == 0 &&
+                Content.BranchTable[world.GetBlock(pos.Offset(0, 1, 0))])
+                return pos;
         }
         throw new InvalidOperationException("no tree near the origin");
     }
 
-    /// <summary>Breaks the log cells of the 1 m around a trunk at height <paramref name="y"/> (what a tool does), returning them.</summary>
-    private static List<(BlockPos Pos, ushort Id)> CutTrunk(VoxelWorld world, BlockPos trunk, int y)
+    private static List<(BlockPos Pos, ushort Id)> Cut(VoxelWorld world, BlockPos pos)
     {
-        var felling = new TreeFelling(Content);
-        var removed = new List<(BlockPos, ushort)>();
-        foreach (var p in VoxelWorld.Box(new BlockPos(trunk.X - 3, y, trunk.Z - 3), new BlockPos(trunk.X + 3, y + 3, trunk.Z + 3)))
-        {
-            var id = world.GetBlock(p);
-            if (!felling.IsLog(id))
-                continue;
-            removed.Add((p, id));
-            world.SetBlock(p, GameContent.Air);
-        }
-        return removed;
-    }
-
-    /// <summary>The natural log cells of a trunk from height <paramref name="fromY"/> up.</summary>
-    private static int LogsAbove(VoxelWorld world, BlockPos trunk, int fromY)
-    {
-        var felling = new TreeFelling(Content);
-        return VoxelWorld.Box(new BlockPos(trunk.X - 3, fromY, trunk.Z - 3), new BlockPos(trunk.X + 3, fromY + 80, trunk.Z + 3))
-            .Count(p => felling.IsLog(world.GetBlock(p)));
+        var id = world.GetBlock(pos);
+        world.SetBlock(pos, GameContent.Air);
+        return [(pos, id)];
     }
 
     [Fact]
-    public void Cutting_the_bottom_log_fells_the_whole_tree_with_its_leaves()
+    public void Cutting_the_trunk_fells_the_whole_tree_with_its_leaves()
     {
         var world = NewWorld();
         var felling = new TreeFelling(Content);
-        var (bottom, _) = FindTree(world);
-        var logsAbove = LogsAbove(world, bottom, bottom.Y + 4);
-        var removed = CutTrunk(world, bottom, bottom.Y);
-        Assert.NotEmpty(removed); // up to 64 cells (the ground may cover part of the base)
-
-        var falling = felling.Detached(world, removed);
+        var foot = FindTree(world);
+        var falling = felling.Detached(world, Cut(world, foot));
         var logs = falling.Where(f => felling.IsLog(f.Id)).ToList();
-        Assert.Equal(logsAbove, logs.Count);
-        Assert.All(logs, l => Assert.InRange(l.Pos.X, bottom.X - 3, bottom.X + 3));
-        Assert.True(falling.Count > logs.Count + 10 * Grid.CellsPerBlock, $"only {falling.Count - logs.Count} leaf cells came along");
-        Assert.All(falling, f => Assert.Contains(Content.Blocks.Get(f.Id).Id.Path, new[] { "oak_log", "oak_leaves", "pine_log", "pine_leaves" }));
+        Assert.True(logs.Count > 10, $"only {logs.Count} logs fell");
+        Assert.True(falling.Count - logs.Count > logs.Count, $"only {falling.Count - logs.Count} leaves came along");
+        Assert.DoesNotContain(falling, f => f.Pos.Y < foot.Y);
     }
 
     [Fact]
-    public void Grown_trees_stand_apart_and_one_chop_through_the_trunk_fells_each()
-    {
-        // With the real designs, branches of neighbouring trees must never grow into each other,
-        // or a cut tree stays hanging from its neighbour.
-        var content = GameContent.CreateBase();
-        content.TreeDesigns = TreeGrowth.All().Select(d => d.Design with { Name = d.Name }).ToList();
-        var settings = new WorldSettings { Seed = 99 };
-        var world = new VoxelWorld(new WorldTopology(settings), content, new TerrainGenerator(settings, content));
-        var felling = new TreeFelling(content);
-
-        var bases = new List<BlockPos>();
-        for (var z = -200; z <= 200 && bases.Count < 6; z += 3)
-        for (var x = -200; x <= 200 && bases.Count < 6; x += 3)
-        {
-            var at = new BlockPos(x, world.Generator.SurfaceHeight(x, z) + 8, z);
-            if (!felling.IsLog(world.GetBlock(at)) || bases.Any(b => Math.Abs(b.X - x) < 24 && Math.Abs(b.Z - z) < 24))
-                continue;
-            // The middle of the trunk at this height.
-            var trunk = VoxelWorld.Box(at.Offset(-6, 0, -6), at.Offset(6, 0, 6)).Where(p => felling.IsLog(world.GetBlock(p))).ToList();
-            bases.Add(new BlockPos((int)trunk.Average(p => p.X), at.Y, (int)trunk.Average(p => p.Z)));
-        }
-        Assert.True(bases.Count >= 3, $"only {bases.Count} trees found");
-
-        foreach (var trunk in bases)
-        {
-            // One 1 m chop into the middle of the trunk: the rest of it snaps (it's thicker than that).
-            var removed = VoxelWorld.Box(trunk.Offset(-2, -2, -2), trunk.Offset(1, 1, 1))
-                .Select(p => (Pos: p, Id: world.GetBlock(p))).Where(c => felling.IsLog(c.Id)).ToList();
-            world.SetCells(removed.Select(c => c.Pos), GameContent.Air);
-            var hinge = felling.Hinge(world, removed);
-            var snapped = hinge.Select(p => (Pos: p, Id: world.GetBlock(p))).ToList();
-            world.SetCells(hinge, GameContent.Air);
-            var falling = felling.Detached(world, [.. removed, .. snapped]);
-            Assert.True(falling.Count(f => felling.IsLog(f.Id)) > 100, $"the tree at {trunk} stayed up");
-        }
-    }
-
-    [Fact]
-    public void A_cut_through_less_than_half_a_trunk_holds()
+    public void Cutting_a_limb_drops_only_what_is_beyond_it()
     {
         var world = NewWorld();
         var felling = new TreeFelling(Content);
         var log = Content.BlockId(BaseBlocks.OakLogId);
         var ground = world.Generator.SurfaceHeight(0, 0);
-        // A natural trunk 8 cells across.
-        foreach (var p in VoxelWorld.Box(new BlockPos(0, ground + 1, 0), new BlockPos(7, ground + 40, 7)))
-            world.Write(p, log, worked: false);
-        var nick = VoxelWorld.Box(new BlockPos(0, ground + 10, 0), new BlockPos(2, ground + 13, 7)).Select(p => (Pos: p, Id: log)).ToList();
-        world.SetCells(nick.Select(n => n.Pos), GameContent.Air);
-        Assert.Empty(felling.Hinge(world, nick)); // 3 of 8 across: it holds
-        var deeper = VoxelWorld.Box(new BlockPos(3, ground + 10, 0), new BlockPos(4, ground + 13, 7)).Select(p => (Pos: p, Id: log)).ToList();
-        world.SetCells(deeper.Select(n => n.Pos), GameContent.Air);
-        Assert.Equal(3 * 8 * 4, felling.Hinge(world, deeper).Count); // 5 of 8 cut in all, so the last 3 snap
+        var foot = new BlockPos(0, ground + 1, 0);
+        // A trunk 6 high with a limb out east at the top.
+        for (var y = 0; y < 6; y++)
+            world.Write(foot.Offset(0, y, 0), log, worked: false, shape: (byte)(y == 0 ? 0 : 6));
+        for (var x = 1; x <= 4; x++)
+            world.Write(foot.Offset(x, 5, 0), log, worked: false, shape: 3);
+        var falling = felling.Detached(world, Cut(world, foot.Offset(2, 5, 0)));
+        Assert.Equal([foot.Offset(3, 5, 0), foot.Offset(4, 5, 0)], falling.Select(f => f.Pos).Order(Comparer<BlockPos>.Create((a, b) => a.X.CompareTo(b.X))));
     }
 
     [Fact]
-    public void Cutting_higher_up_leaves_the_stump_standing()
-    {
-        var world = NewWorld();
-        var felling = new TreeFelling(Content);
-        var (bottom, _) = FindTree(world);
-        var cutY = bottom.Y + 2 * Grid.BlockCells;
-        var logsAbove = LogsAbove(world, bottom, cutY + 4);
-        var removed = CutTrunk(world, bottom, cutY);
-
-        var logs = felling.Detached(world, removed).Where(f => felling.IsLog(f.Id)).ToList();
-        Assert.Equal(logsAbove, logs.Count);
-        Assert.All(logs, l => Assert.True(l.Pos.Y > cutY + 3));
-        Assert.True(felling.IsLog(world.GetBlock(bottom)));
-    }
-
-    [Fact]
-    public void Placed_logs_and_cut_leaves_never_fell_anything()
+    public void Placed_logs_never_fell_anything()
     {
         var world = NewWorld();
         var felling = new TreeFelling(Content);
         var log = Content.BlockId(BaseBlocks.OakLogId);
         var ground = world.Generator.SurfaceHeight(0, 0);
-        world.SetCells(VoxelWorld.Box(new BlockPos(0, ground + 1, 0), new BlockPos(3, ground + 16, 3)), log);
-        var cut = VoxelWorld.Box(new BlockPos(0, ground + 1, 0), new BlockPos(3, ground + 4, 3)).Select(p => (p, log)).ToList();
-        world.SetCells(cut.Select(c => c.p), GameContent.Air);
-        Assert.Empty(felling.Detached(world, cut));
+        world.SetCells(VoxelWorld.Box(new BlockPos(0, ground + 1, 0), new BlockPos(0, ground + 6, 0)), log);
+        Assert.Empty(felling.Detached(world, Cut(world, new BlockPos(0, ground + 1, 0))));
+    }
 
-        var (treeBottom, trunk) = FindTree(world);
-        var leaf = treeBottom with { Y = treeBottom.Y + trunk + 1 };
-        Assert.Empty(felling.Detached(world, leaf, world.GetBlock(leaf)));
+    [Fact]
+    public void Grown_trees_stand_apart_so_one_cut_fells_each()
+    {
+        // Neighbouring trees' crowns never grow into each other, or a cut tree would hang in its neighbour.
+        var world = NewWorld();
+        var felling = new TreeFelling(Content);
+        var feet = new List<BlockPos>();
+        for (var z = -120; z <= 120 && feet.Count < 6; z++)
+        for (var x = -120; x <= 120 && feet.Count < 6; x++)
+        {
+            var pos = new BlockPos(x, world.Generator.SurfaceHeight(x, z) + 1, z);
+            if (Content.BranchTable[world.GetBlock(pos)] && world.GetShape(pos) == 0 && Content.BranchTable[world.GetBlock(pos.Offset(0, 1, 0))])
+                feet.Add(pos);
+        }
+        Assert.True(feet.Count >= 3, $"only {feet.Count} trees found");
+        foreach (var foot in feet)
+            Assert.True(felling.Detached(world, Cut(world, foot)).Count(f => felling.IsLog(f.Id)) > 5, $"the tree at {foot} stayed up");
     }
 
     [Fact]
@@ -242,5 +218,84 @@ public sealed class TreeTests
         var leaves = Content.Block(Content.BlockId(BaseBlocks.OakLeavesId)).Material.ImpactThreshold;
         var log = Content.Block(Content.BlockId(BaseBlocks.OakLogId)).Material.ImpactThreshold;
         Assert.True(leaves < 3f && log > 3 * leaves);
+    }
+
+    // ---- Branch shapes ----
+
+    /// <summary>A world with a horizontal limb (width 4) running east at y = 401, from a whole log at x = 0.</summary>
+    private static VoxelWorld Limb()
+    {
+        var world = NewWorld();
+        var log = Content.BlockId(BaseBlocks.OakLogId);
+        world.Write(new BlockPos(0, 401, 0), log, worked: false);
+        for (var x = 1; x <= 4; x++)
+            world.Write(new BlockPos(x, 401, 0), log, worked: false, rotation: 1, shape: 4);
+        return world;
+    }
+
+    [Fact]
+    public void A_branch_is_its_middle_and_arms_to_what_it_joins()
+    {
+        var world = Limb();
+        Span<Box> boxes = stackalloc Box[Branches.MaxBoxes];
+        var count = Branches.BoxesAt(new CellReader(world), new BlockPos(4, 401, 0), boxes);
+        Assert.Equal(2, count); // middle, and the arm west to the limb (nothing east)
+        Assert.Equal(new Vector3(4.25f, 401.25f, 0.25f), boxes[0].Min);
+        Assert.Equal(new Vector3(4.75f, 401.75f, 0.75f), boxes[0].Max);
+        Assert.Equal(4f, boxes[1].Min.X);
+
+        // Only branches take shapes: a placed stone keeps none.
+        world.Write(new BlockPos(9, 401, 0), Content.BlockId(BaseBlocks.StoneId), shape: 3);
+        Assert.Equal(0, world.GetShape(new BlockPos(9, 401, 0)));
+    }
+
+    [Fact]
+    public void Players_stand_on_a_limb_and_slip_past_beside_it()
+    {
+        var world = Limb();
+        var grid = new GridCollision(new CellReader(world));
+        // Falling onto the limb lands on its top (401.75), not the cell's.
+        var onTop = grid.Move(Box.Standing(new Vector3(2.5f, 403f, 0.5f), 0.3f, 1.8f), new Vector3(0, -3, 0));
+        Assert.True(onTop.Landed);
+        Assert.Equal(-1.25f, onTop.Moved.Y, 3);
+        // Falling beside it (in the same cells) misses it.
+        var beside = grid.Move(Box.Standing(new Vector3(2.5f, 403f, 0.95f), 0.04f, 0.2f), new Vector3(0, -2, 0));
+        Assert.False(beside.HitY);
+    }
+
+    [Fact]
+    public void Aiming_beside_a_twig_goes_past_it_and_at_it_hits_it()
+    {
+        var world = Limb();
+        var parts = VoxelRaycast.BranchesOf(world);
+        bool Solid(BlockPos p) => world.IsSolid(p);
+        // Straight down through the limb's cell, beside the limb: no hit there.
+        var past = VoxelRaycast.CastMeters(new Vector3(2.5f, 403f, 0.9f), -Vector3.UnitY, 1.9f, Solid, parts);
+        Assert.Null(past);
+        var hit = VoxelRaycast.CastMeters(new Vector3(2.5f, 403f, 0.5f), -Vector3.UnitY, 3f, Solid, parts);
+        Assert.NotNull(hit);
+        Assert.Equal(new BlockPos(2, 401, 0), hit.Value.Block);
+        Assert.Equal(new BlockPos(0, 1, 0), hit.Value.Face);
+        Assert.Equal(1.25f, hit.Value.Distance, 3);
+    }
+
+    [Fact]
+    public void Branches_are_drawn_thin_and_hide_nothing()
+    {
+        const int size = 8;
+        var n = size + 2;
+        int Index(int x, int y, int z) => (x + 1) + (y + 1) * n + (z + 1) * n * n;
+        var samples = new ushort[n * n * n];
+        var shapes = new byte[n * n * n];
+        var log = Content.BlockId(BaseBlocks.OakLogId);
+        var stone = Content.BlockId(BaseBlocks.StoneId);
+        samples[Index(3, 3, 3)] = log;
+        shapes[Index(3, 3, 3)] = 2;
+        samples[Index(3, 2, 3)] = stone; // ground under it: a root arm, and the stone's top still shows
+        var mesh = new VoxelMesher(Content).Mesh(samples, size, shapes: shapes);
+        var wood = Enumerable.Range(0, mesh.Positions.Length).Where(i => mesh.Faces[i].X == log).Select(i => mesh.Positions[i]).ToList();
+        Assert.NotEmpty(wood);
+        Assert.All(wood, p => Assert.InRange(p.X, 3.375f, 3.625f));
+        Assert.Contains(Enumerable.Range(0, mesh.Positions.Length), i => mesh.Faces[i].X == stone && mesh.Normals[i].Y > 0.9f);
     }
 }

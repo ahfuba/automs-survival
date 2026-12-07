@@ -22,8 +22,7 @@ public sealed class MeshData
     public Vector3[] Normals { get; }
 
     /// <summary>
-    /// Per face (same on its four vertices): X = block ID, Y = where its block starts against the
-    /// metre grid (<see cref="Grid.Phase"/>, 0–63), Z = shade multiplier,
+    /// Per face (same on its four vertices): X = block ID, Y = unused (0), Z = shade multiplier,
     /// W = the face's facing (see <see cref="VoxelMesher.FacingCode"/>), plus
     /// <see cref="VoxelMesher.CutoutFacing"/> for see-through faces.
     /// </summary>
@@ -47,6 +46,8 @@ public sealed class MeshData
 /// so a flat 1 m of ground is one quad, not sixteen.
 /// </summary>
 /// <remarks>
+/// <para>Branches (<see cref="Branches"/>) are drawn as their boxes instead, bark along each arm,
+/// and never hide a neighbour's face.</para>
 /// See-through blocks (<see cref="BlockType.Cutout"/>, leaves) show every face that no opaque
 /// block covers, even between two leaves, so you see into a crown through the holes; their faces
 /// are marked for the see-through material. Textures are projected from world position by the
@@ -89,8 +90,8 @@ public sealed class VoxelMesher
         var size = world.ChunkSize;
         var n = size + 2;
         var samples = new ushort[n * n * n];
-        Gather(world, pos, samples, out var rotations, out var phases);
-        return Mesh(samples, size, rotations, phases: phases);
+        Gather(world, pos, samples, out var rotations, out var shapes);
+        return Mesh(samples, size, rotations, shapes: shapes);
     }
 
     /// <summary>
@@ -100,20 +101,21 @@ public sealed class VoxelMesher
     /// </summary>
     /// <param name="rotations">Same layout as <paramref name="samples"/>: how each cell's block is turned. Null if none is.</param>
     /// <param name="cellSize">Edge length of a cell in the output, in metres.</param>
-    /// <param name="phases">Same layout: where each cell's block starts (<see cref="Grid.Phase"/>). Null if every block lines up with the metre grid.</param>
-    public MeshData Mesh(ushort[] samples, int size, byte[]? rotations = null, float cellSize = Grid.CellSize, byte[]? phases = null) =>
-        Mesh(samples, size, size, size, rotations, cellSize, phases);
+    /// <param name="shapes">Same layout: each cell's shape (branch thickness, <see cref="Branches"/>). Null if every cell is a whole block.</param>
+    public MeshData Mesh(ushort[] samples, int size, byte[]? rotations = null, float cellSize = Grid.CellSize, byte[]? shapes = null) =>
+        Mesh(samples, size, size, size, rotations, cellSize, shapes);
 
     /// <summary>
     /// Meshes a box of cells that need not be a cube (a tall felled tree): samples cover cells −1
     /// to size on each axis, indexed <c>(x + 1) + (y + 1)·nx + (z + 1)·nx·ny</c> with nx = sizeX + 2,
     /// ny = sizeY + 2. Otherwise as the cubic version.
     /// </summary>
-    public MeshData Mesh(ushort[] samples, int sizeX, int sizeY, int sizeZ, byte[]? rotations = null, float cellSize = Grid.CellSize, byte[]? phases = null)
+    public MeshData Mesh(ushort[] samples, int sizeX, int sizeY, int sizeZ, byte[]? rotations = null, float cellSize = Grid.CellSize, byte[]? shapes = null)
     {
         var solid = _content.SolidTable;
         var cutout = _content.CutoutTable;
         var rotationTable = _content.RotationTable;
+        var branchTable = _content.BranchTable;
         int nx = sizeX + 2, ny = sizeY + 2;
         Span<int> dims = [sizeX, sizeY, sizeZ];
 
@@ -126,7 +128,7 @@ public sealed class VoxelMesher
             if (anySolid && anyOpen)
                 break;
         }
-        if (!anySolid || !anyOpen)
+        if (!anySolid || (!anyOpen && shapes is null))
             return MeshData.Empty;
 
         // Working lists reused per thread: meshing runs constantly, and fresh ones each time were
@@ -158,22 +160,21 @@ public sealed class VoxelMesher
                     var index = Index(p[0], p[1], p[2], nx, ny);
                     var id = samples[index];
                     var key = 0;
-                    if (solid[id])
+                    if (solid[id] && !(shapes is not null && Branches.IsBranch(branchTable, id, shapes[index])))
                     {
                         p[axis] += sign;
-                        var neighbor = samples[Index(p[0], p[1], p[2], nx, ny)];
+                        var neighborIndex = Index(p[0], p[1], p[2], nx, ny);
+                        var neighbor = samples[neighborIndex];
                         var see = cutout[id];
-                        var covered = solid[neighbor] && !cutout[neighbor];
+                        var covered = solid[neighbor] && !cutout[neighbor] &&
+                            !(shapes is not null && Branches.IsBranch(branchTable, neighbor, shapes[neighborIndex]));
                         if (!covered)
                         {
                             var kind = rotationTable[id];
                             var (slot, turns) = kind == BlockRotation.None
                                 ? (side == 2 ? BlockRotations.Top : side == 3 ? BlockRotations.Bottom : BlockRotations.Side, 0)
                                 : BlockRotations.FaceTexture(kind, rotations?[index] ?? 0, side);
-                            // Faces of blocks that start at different places never merge: each
-                            // shows its texture from its own block's corner.
-                            var phase = phases?[index] ?? 0;
-                            key = 1 + (id | (slot << 16) | (turns << 19) | (see ? 1 << 22 : 0) | (phase << 23));
+                            key = 1 + (id | (slot << 16) | (turns << 19) | (see ? 1 << 22 : 0));
                             any = true;
                         }
                     }
@@ -213,8 +214,7 @@ public sealed class VoxelMesher
                     var slot = (bits >> 16) & 7;
                     var turns = (bits >> 19) & 7;
                     var see = (bits >> 22 & 1) != 0;
-                    var phaseOf = (bits >> 23) & 63;
-                    var faceInfo = new Vector4(id, phaseOf, 1f, side + (see ? CutoutFacing : 0));
+                    var faceInfo = new Vector4(id, 0, 1f, side + (see ? CutoutFacing : 0));
                     var texture = new Vector2(slot, turns);
 
                     // Corners (0,0), (w,0), (w,h), (0,h) in (u, v): counter-clockwise seen from +axis.
@@ -230,37 +230,123 @@ public sealed class VoxelMesher
                         faces.Add(faceInfo);
                         textures.Add(texture);
                     }
-                    // Godot draws clockwise faces.
-                    if (sign > 0)
-                    {
-                        indices.Add(start); indices.Add(start + 3); indices.Add(start + 2);
-                        indices.Add(start); indices.Add(start + 2); indices.Add(start + 1);
-                    }
-                    else
-                    {
-                        indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
-                        indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
-                    }
+                    AddIndices(indices, start, sign);
                     i += w;
                 }
             }
         }
 
+        if (shapes is not null)
+            MeshBranches(samples, shapes, sizeX, sizeY, sizeZ, rotations, cellSize, buffers);
+
         return new MeshData(positions.ToArray(), normals.ToArray(), faces.ToArray(), textures.ToArray(), indices.ToArray());
     }
+
+    /// <summary>Godot draws clockwise faces: the two triangles of a quad whose corners go counter-clockwise seen from +axis.</summary>
+    private static void AddIndices(List<int> indices, int start, int sign)
+    {
+        if (sign > 0)
+        {
+            indices.Add(start); indices.Add(start + 3); indices.Add(start + 2);
+            indices.Add(start); indices.Add(start + 2); indices.Add(start + 1);
+        }
+        else
+        {
+            indices.Add(start); indices.Add(start + 1); indices.Add(start + 2);
+            indices.Add(start); indices.Add(start + 2); indices.Add(start + 3);
+        }
+    }
+
+    /// <summary>
+    /// The branch cells as their boxes (<see cref="Branches.Boxes"/>): every face but where an arm
+    /// joins the middle at its full width, and an arm's end (it meets the next branch or the ground).
+    /// Bark runs along each arm; the middle follows the cell's own rotation (toward its parent).
+    /// </summary>
+    private void MeshBranches(ushort[] samples, byte[] shapes, int sizeX, int sizeY, int sizeZ, byte[]? rotations, float cellSize, Buffers buffers)
+    {
+        var branchTable = _content.BranchTable;
+        var rotationTable = _content.RotationTable;
+        int nx = sizeX + 2, ny = sizeY + 2;
+        Span<int> arms = stackalloc int[6];
+        Span<Physics.Box> boxes = stackalloc Physics.Box[Branches.MaxBoxes];
+        Span<int> boxSide = stackalloc int[Branches.MaxBoxes]; // -1 for the middle, else the arm's side
+        for (var z = 0; z < sizeZ; z++)
+        for (var y = 0; y < sizeY; y++)
+        for (var x = 0; x < sizeX; x++)
+        {
+            var index = Index(x, y, z, nx, ny);
+            var id = samples[index];
+            if (!Branches.IsBranch(branchTable, id, shapes[index]))
+                continue;
+            var width = Branches.Width(shapes[index]);
+            var count = 1;
+            boxSide[0] = -1;
+            for (var side = 0; side < 6; side++)
+            {
+                var (dx, dy, dz) = BlockRotations.Vector(side);
+                var next = Index(x + dx, y + dy, z + dz, nx, ny);
+                arms[side] = Branches.Arm(_content, side, width, samples[next], shapes[next]);
+                if (arms[side] > 0)
+                    boxSide[count++] = side;
+            }
+            Branches.Boxes(width, arms, boxes);
+            var kind = rotationTable[id];
+            var corner = new Vector3(x, y, z);
+            for (var b = 0; b < count; b++)
+            {
+                var box = boxes[b];
+                var armSide = boxSide[b];
+                // Bark along the arm; the middle as the cell is turned.
+                var rotation = armSide < 0 ? (byte)(rotations?[index] ?? 0) : BlockRotations.Pointing(kind, armSide);
+                for (var side = 0; side < 6; side++)
+                {
+                    if (armSide < 0 && arms[side] >= width)
+                        continue; // a full-width arm carries on from here
+                    if (armSide >= 0 && (side == armSide || side == BlockRotations.Opposite(armSide)))
+                        continue; // the arm's ends: inside the middle, and against the next branch or ground
+                    var (slot, turns) = BlockRotations.FaceTexture(kind, rotation, side);
+                    AddBox(buffers, box, side, (corner, cellSize), new Vector4(id, 0, 1f, side), new Vector2(slot, turns));
+                }
+            }
+        }
+    }
+
+    /// <summary>One face of a box (in cells from <paramref name="at"/>'s corner) as a quad.</summary>
+    private static void AddBox(Buffers buffers, Physics.Box box, int side, (Vector3 Corner, float CellSize) at, Vector4 faceInfo, Vector2 texture)
+    {
+        var axis = side / 2;
+        var sign = side % 2 == 0 ? 1 : -1;
+        int u = (axis + 1) % 3, v = (axis + 2) % 3;
+        var normal = Axis(axis) * sign;
+        var start = buffers.Positions.Count;
+        Span<float> q = stackalloc float[3];
+        for (var corner = 0; corner < 4; corner++)
+        {
+            q[axis] = Get(sign > 0 ? box.Max : box.Min, axis);
+            q[u] = Get(corner is 1 or 2 ? box.Max : box.Min, u);
+            q[v] = Get(corner is 2 or 3 ? box.Max : box.Min, v);
+            buffers.Positions.Add((new Vector3(q[0], q[1], q[2]) + at.Corner) * at.CellSize);
+            buffers.Normals.Add(normal);
+            buffers.Faces.Add(faceInfo);
+            buffers.Textures.Add(texture);
+        }
+        AddIndices(buffers.Indices, start, sign);
+    }
+
+    private static float Get(Vector3 v, int axis) => axis == 0 ? v.X : axis == 1 ? v.Y : v.Z;
 
     /// <summary>
     /// Copies the chunk and a one-cell border from its 26 neighbours into a sample array, with each
     /// cell's rotation (null when none is turned). Below the world reads as bedrock, missing chunks as air.
     /// </summary>
-    public static void Gather(VoxelWorld world, ChunkPos pos, ushort[] samples, out byte[]? rotations, out byte[]? phases)
+    public static void Gather(VoxelWorld world, ChunkPos pos, ushort[] samples, out byte[]? rotations, out byte[]? shapes)
     {
         var size = world.ChunkSize;
         var n = size + 2;
         var chunks = new Chunk?[27];
         var bedrock = world.GetBlock(new BlockPos(0, world.Topology.Settings.MinY - 1, 0));
         var anyTurned = false;
-        var anyShifted = false;
+        var anyShaped = false;
 
         for (var dz = -1; dz <= 1; dz++)
         for (var dy = -1; dy <= 1; dy++)
@@ -270,11 +356,11 @@ public sealed class VoxelMesher
             var chunk = world.ChunkExists(neighbor) ? world.GetOrGenerate(neighbor) : null;
             chunks[(dx + 1) + (dy + 1) * 3 + (dz + 1) * 9] = chunk;
             anyTurned |= chunk is { Rotations: not null };
-            anyShifted |= chunk is { Phases: not null };
+            anyShaped |= chunk is { Shapes: not null };
         }
 
         rotations = anyTurned ? new byte[samples.Length] : null;
-        phases = anyShifted ? new byte[samples.Length] : null;
+        shapes = anyShaped ? new byte[samples.Length] : null;
         var belowWorld = world.Topology.Settings.MinY;
         for (var z = -1; z <= size; z++)
         for (var y = -1; y <= size; y++)
@@ -295,8 +381,8 @@ public sealed class VoxelMesher
                 samples[index] = chunk.Get(lx, ly, lz);
                 if (rotations is not null)
                     rotations[index] = chunk.GetRotation(lx, ly, lz);
-                if (phases is not null)
-                    phases[index] = chunk.GetPhase(lx, ly, lz);
+                if (shapes is not null)
+                    shapes[index] = chunk.GetShape(lx, ly, lz);
             }
         }
     }

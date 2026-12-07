@@ -29,7 +29,7 @@ public enum BlockRotation
 }
 
 /// <summary>
-/// The rules for block rotations: which rotation a placement gives, how designs turn them, and
+/// The rules for block rotations: which rotation a placement gives, how mirroring and turning change them, and
 /// which texture (and how turned) each face of a rotated block shows.
 /// </summary>
 /// <remarks>
@@ -101,7 +101,7 @@ public static class BlockRotations
 
     /// <summary>
     /// A rotation after the block's design is mirrored (x → −x, first) and then turned a quarter
-    /// turn <paramref name="turns"/> times ((x, z) → (−z, x) each), as tree designs are.
+    /// turn <paramref name="turns"/> times ((x, z) → (−z, x) each).
     /// </summary>
     public static byte Turned(BlockRotation kind, byte rotation, int turns, bool mirror)
     {

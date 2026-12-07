@@ -12,7 +12,7 @@ namespace Automs.Game.Player;
 
 /// <summary>
 /// First-person player: walking (up steps of up to half a metre), sneaking, jumping, sprinting,
-/// a debug fly mode, and breaking and placing terrain a box at a time (1 m, or one cell with a chisel). Controls are fixed for now; rebindable input comes later.
+/// a debug fly mode, and breaking and placing terrain a box at a time (1 m). Controls are fixed for now; rebindable input comes later.
 /// Ctrl starts a sprint that lasts while you keep moving forward; Shift sneaks (slower, eyes
 /// lower, and you won't walk off edges), or descends while flying.
 /// </summary>
@@ -34,9 +34,12 @@ public partial class PlayerController : CharacterBody3D
     private const float WalkSpeed = 4.3f;
     private const float SprintSpeed = 5.6f;
     private const float FlySpeed = 11f;
+    private const float FlyPickUp = 3.5f;  // how quickly flying gets up to speed (per second)
+    private const float FlyGlide = 2.5f;   // how quickly it slows with no key held: a short glide
+    private const float FlyVertical = 7f;  // up and down settle faster, as in creative flight
     private const float Gravity = 28f;
     private const float JumpVelocity = 8.4f; // about 1.25 m high
-    private const float StepHeight = 3 * Grid.CellSize + 0.05f; // ledges up to three cells high are walked up without jumping
+    private const float StepHeight = 0.55f; // ledges up to half a block (thin branches, roots) are walked up; whole blocks need a jump
 
     /// <summary>About how long the view takes to catch up after the feet hop a step, in seconds.</summary>
     private const float StepSmoothTime = 0.09f;
@@ -58,7 +61,6 @@ public partial class PlayerController : CharacterBody3D
     private float _eye = EyeHeight;   // eye height above the feet, eased when sneaking
     private float _stepLag, _stepLagSpeed; // how far the view trails the feet on steps, and how fast it is catching up
     private MeshInstance3D _highlight = null!;
-    private MeshInstance3D _placeHighlight = null!;
     private PlayerAvatar _avatar = null!;
     private double _actionCooldown;
     private (BlockPos Min, BlockPos Max)? _breakingBox;
@@ -147,8 +149,6 @@ public partial class PlayerController : CharacterBody3D
 
         _highlight = new MeshInstance3D { Mesh = CreateOutlineMesh(new Color(0, 0, 0, 0.8f)), TopLevel = true, Visible = false };
         AddChild(_highlight);
-        _placeHighlight = new MeshInstance3D { Mesh = CreateOutlineMesh(new Color(1, 1, 1, 0.45f)), TopLevel = true, Visible = false };
-        AddChild(_placeHighlight);
 
         _avatar = new PlayerAvatar("", _color) { TopLevel = true, Visible = false, ShowName = false, Footsteps = new Footsteps(_net.Underfoot) };
         AddChild(_avatar);
@@ -214,63 +214,23 @@ public partial class PlayerController : CharacterBody3D
                     _net.ToggleCreative();
                 else if (key.Keycode == Key.F5)
                     SetThirdPerson(!ThirdPerson);
-                else if (key.Keycode == Key.F7)
-                    SaveTreeDesign();
                 else if (key.Keycode == Key.F8)
-                    GrowTreeDesign();
+                    GrowTree(key.ShiftPressed ? TreeSpecies.Pine : TreeSpecies.Oak);
                 else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + Inventory.HotbarSize)
                     SelectedSlot = (int)(key.Keycode - Key.Key1);
                 break;
         }
     }
 
-    /// <summary>A short message for the HUD (a design saved, and the like).</summary>
+    /// <summary>A short message for the HUD (a tree grown, and the like).</summary>
     public event Action<string>? Notice;
 
-    /// <summary>The designs F8 cycles through: those loaded at start, plus any saved since.</summary>
-    private List<TreeDesign>? _designs;
-    private int _nextDesign;
-
-    /// <summary>F7: saves the tree you're aiming at (built from logs and leaves) as a design.</summary>
-    private void SaveTreeDesign()
+    /// <summary>F8 (Shift+F8 for a pine): grows a new oak where you're aiming, as a natural tree you can fell. Host only.</summary>
+    private void GrowTree(TreeSpecies species)
     {
-        if (Target is not { } hit)
-        {
-            Notice?.Invoke("Aim at a tree to save it as a design.");
-            return;
-        }
-        var design = TreeDesign.Capture(_world, hit.Block, out var problem);
-        if (design is null)
-        {
-            Notice?.Invoke(problem!);
-            return;
-        }
-        try
-        {
-            var name = TreeDesignFiles.Save(design);
-            (_designs ??= [.. _world.Content.TreeDesigns]).Add(design with { Name = name });
-            _nextDesign = _designs.Count - 1;
-            Notice?.Invoke($"Saved tree design \"{name}\" ({design.Blocks.Count} cells, grows as {design.Grows})."
-                + "\nThe world grows it in new areas from the next start. F8 grows it here now.");
-        }
-        catch (IOException e)
-        {
-            Notice?.Invoke($"Couldn't save the design: {e.Message}");
-        }
-    }
-
-    /// <summary>F8: grows the next saved design where you're aiming, as a natural tree you can fell.</summary>
-    private void GrowTreeDesign()
-    {
-        _designs ??= [.. _world.Content.TreeDesigns];
-        if (_designs.Count == 0)
-        {
-            Notice?.Invoke("No tree designs yet. Build a tree from logs and leaves, aim at it and press F7.");
-            return;
-        }
         if (!_net.IsAuthority)
         {
-            Notice?.Invoke("Only the host can grow tree designs.");
+            Notice?.Invoke("Only the host can grow trees.");
             return;
         }
         if (Target is not { } hit)
@@ -278,10 +238,9 @@ public partial class PlayerController : CharacterBody3D
             Notice?.Invoke("Aim at the ground where the tree should grow.");
             return;
         }
-        var design = _designs[_nextDesign % _designs.Count];
-        _nextDesign = (_nextDesign + 1) % _designs.Count;
-        var count = _net.GrowDesign(design, hit.Adjacent);
-        Notice?.Invoke($"Grew \"{design.Name}\" ({count / (float)Grid.CellsPerBlock:0.#} m³). F8 again for the next design.");
+        var seed = (ulong)Random.Shared.NextInt64();
+        var count = _net.GrowTree(species, seed, hit.Adjacent);
+        Notice?.Invoke($"Grew a {species.ToString().ToLowerInvariant()} ({count} blocks). F8 again for another; Shift+F8 for a pine.");
     }
 
     /// <summary>The player's velocity (the engine's <see cref="CharacterBody3D.Velocity"/> is only used for moving among bodies).</summary>
@@ -341,9 +300,14 @@ public partial class PlayerController : CharacterBody3D
         var jumped = false;
         if (Flying)
         {
+            // Like creative flight: speed builds up and glides off rather than snapping.
             var speed = Sprinting ? FlySpeed * 4 : FlySpeed;
             var vertical = InputBlocked ? 0 : (Input.IsKeyPressed(Key.Space) ? 1 : 0) - (shift ? 1 : 0);
-            velocity = wish * speed + Vector3.Up * vertical * FlySpeed;
+            var target = wish * speed;
+            var across = Mathf.Min(1, (wish == Vector3.Zero ? FlyGlide : FlyPickUp) * dt);
+            velocity.X = Mathf.Lerp(velocity.X, target.X, across);
+            velocity.Z = Mathf.Lerp(velocity.Z, target.Z, across);
+            velocity.Y = Mathf.Lerp(velocity.Y, vertical * FlySpeed, Mathf.Min(1, FlyVertical * dt));
         }
         else
         {
@@ -486,6 +450,12 @@ public partial class PlayerController : CharacterBody3D
             return;
         }
         StopBreaking();
+        if (aiming && Target is null && BodyTarget is { } onBody && _actionCooldown <= 0 && Input.IsMouseButtonPressed(MouseButton.Right))
+        {
+            PlaceAgainstBody(onBody);
+            _actionCooldown = ActionRepeat;
+            return;
+        }
         if (!active || _actionCooldown > 0 || !Input.IsMouseButtonPressed(MouseButton.Right))
             return;
 
@@ -512,11 +482,33 @@ public partial class PlayerController : CharacterBody3D
         _actionCooldown = ActionRepeat;
     }
 
+    /// <summary>
+    /// Places the held block onto a block body, against the face aimed at: it joins the body and
+    /// moves with it, turned the way it would be on the ground, but in the body's own frame.
+    /// </summary>
+    private void PlaceAgainstBody(BodyHit hit)
+    {
+        var stack = _net.LocalInventory[SelectedSlot];
+        var block = stack.IsEmpty ? -1 : _world.Content.BlockOf(stack.Item);
+        if (block < 0)
+            return;
+        var cell = hit.Local + hit.Face;
+        if (_net.Bodies.CellsIn(hit.Body, cell, cell).Count > 0 || _net.Bodies.CellCenter(hit.Body, cell) is not { } center)
+            return;
+        var at = Cells.At(center);
+        if (Overlaps(GlobalPosition, at, at))
+            return;
+        var look = hit.Node.GlobalBasis.Inverse() * -Camera.GlobalBasis.Z;
+        var rotation = BlockRotations.ForPlacement(_world.Content.Block((ushort)block).Rotation,
+            BlockRotations.Direction(hit.Face.X, hit.Face.Y, hit.Face.Z), new System.Numerics.Vector3(look.X, look.Y, look.Z));
+        _net.RequestPlaceOnPiece(hit.Body, hit.Local, hit.Face, SelectedSlot, rotation);
+    }
+
     /// <summary>The held tool, if any.</summary>
     private ToolInfo? HeldTool =>
         _net.LocalInventory[SelectedSlot] is { IsEmpty: false } stack ? _world.Content.Item(stack.Item).Tool : null;
 
-    /// <summary>How many cells across the held item breaks and places: 4 (1 m), or 1 with a chisel.</summary>
+    /// <summary>How many cells across the held item breaks and places: one metre for now.</summary>
     private int BrushSize => HeldTool?.Cells ?? Grid.BlockCells;
 
     /// <summary>
@@ -541,7 +533,7 @@ public partial class PlayerController : CharacterBody3D
             if (_actionCooldown > 0)
                 return;
             StopBreaking();
-            var seconds = Brush.BreakSeconds(_world.Content, VoxelWorld.Box(box.Min, box.Max).Select(_world.GetBlock), HeldTool);
+            var seconds = Brush.BreakSeconds(_world.Content, Brush.CellsIn(_world, box.Min, box.Max), HeldTool);
             if (float.IsInfinity(seconds))
                 return;
             _breakingBox = box;
@@ -660,7 +652,7 @@ public partial class PlayerController : CharacterBody3D
         Target = VoxelRaycast.CastMeters(
             new System.Numerics.Vector3(origin.X, origin.Y, origin.Z),
             new System.Numerics.Vector3(forward.X, forward.Y, forward.Z),
-            Reach, _world.IsSolid);
+            Reach, _world.IsSolid, VoxelRaycast.BranchesOf(_world));
 
         // Block bodies are not in the grid: a physics ray finds them.
         BodyTarget = null;
@@ -679,7 +671,6 @@ public partial class PlayerController : CharacterBody3D
         }
 
         _highlight.Visible = Target.HasValue || BodyTarget.HasValue;
-        _placeHighlight.Visible = false;
         if (BodyTarget is { } aimed)
         {
             // The brush box on the body, turned and moving with it.
@@ -689,16 +680,9 @@ public partial class PlayerController : CharacterBody3D
         }
         else if (Target is { } hit)
         {
-            // What breaking would take out; and, holding a material, where placing would put it.
+            // What breaking would take out (placing goes against the face aimed at, as you'd expect).
             var (min, max) = Brush.BreakBox(hit, BrushSize);
             _highlight.GlobalTransform = BoxTransform(min, max);
-            var stack = _net.LocalInventory[SelectedSlot];
-            if (!stack.IsEmpty && _world.Content.BlockOf(stack.Item) >= 0)
-            {
-                var (pmin, pmax) = Brush.PlaceBox(hit, BrushSize);
-                _placeHighlight.GlobalTransform = BoxTransform(pmin, pmax);
-                _placeHighlight.Visible = true;
-            }
         }
     }
 

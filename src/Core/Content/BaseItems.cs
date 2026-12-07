@@ -11,7 +11,6 @@ namespace Automs.Core.Content;
 public static class BaseItems
 {
     public static readonly ResourceId StickId = ResourceId.Base("stick");
-    public static readonly ResourceId ChiselId = ResourceId.Base("chisel");
     public static readonly ResourceId WoodenPickaxeId = ResourceId.Base("wooden_pickaxe");
     public static readonly ResourceId StonePickaxeId = ResourceId.Base("stone_pickaxe");
 
@@ -29,8 +28,6 @@ public static class BaseItems
         }
 
         content.Items.Register(StickId, new ItemType { Color = (0.45f, 0.32f, 0.18f) });
-        // The fine tool: breaks and places one quarter-metre cell at a time.
-        content.Items.Register(ChiselId, new ItemType { Tool = new ToolInfo(1, null, 1f), MaxStack = 1, Color = (0.62f, 0.64f, 0.70f) });
         content.Items.Register(WoodenPickaxeId, new ItemType { Tool = new ToolInfo(Grid.BlockCells, BaseBlocks.MineablePickaxe, 2f), MaxStack = 1, Color = (0.55f, 0.40f, 0.24f) });
         content.Items.Register(StonePickaxeId, new ItemType { Tool = new ToolInfo(Grid.BlockCells, BaseBlocks.MineablePickaxe, 4f), MaxStack = 1, Color = (0.48f, 0.48f, 0.50f) });
 

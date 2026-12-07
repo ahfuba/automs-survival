@@ -9,8 +9,8 @@ namespace Automs.Core.World.Generation;
 /// a chunk. Thread-safe.
 /// </summary>
 /// <remarks>
-/// <para>Works in cells (a quarter metre); shapes and depths are defined in metres, so the
-/// landscape keeps its size whatever the grid, and slopes come out as quarter-metre steps.</para>
+/// <para>Works in cells (see <see cref="Grid"/>); shapes and depths are defined in metres, so the
+/// landscape keeps its size whatever the grid, and slopes come out as one-cell steps.</para>
 /// <para>Layers (top to bottom): surface (a cell of grass, or sand, over a few metres of dirt),
 /// stone (the bulk), deepslate (blending in around −160 m), bedrock (the bottom few metres).
 /// Trees on top come from <see cref="TreeGenerator"/>. Caves, ores, biomes and water come later.</para>
@@ -134,7 +134,7 @@ public sealed class TerrainGenerator
     private void PlaceTrees(Chunk chunk, int baseX, int baseZ, int minY, int maxY)
     {
         var size = _settings.ChunkSize;
-        Trees.ForEachBlock(baseX, minY, baseZ, baseX + size - 1, maxY, baseZ + size - 1, (x, y, z, id, rotation) =>
+        Trees.ForEachBlock(baseX, minY, baseZ, baseX + size - 1, maxY, baseZ + size - 1, (x, y, z, id, rotation, shape) =>
         {
             var cells = chunk.AllocateForGeneration();
             var index = chunk.Index(x - baseX, y - minY, z - baseZ);
@@ -147,6 +147,8 @@ public sealed class TerrainGenerator
             cells[index] = result;
             if (rotation != 0 || chunk.Rotations is not null)
                 chunk.AllocateRotationsForGeneration()[index] = rotation;
+            if (shape != 0 || chunk.Shapes is not null)
+                chunk.AllocateShapesForGeneration()[index] = shape;
         });
     }
 

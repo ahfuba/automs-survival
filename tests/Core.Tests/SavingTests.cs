@@ -73,12 +73,14 @@ public sealed class SavingTests : IDisposable
     }
 
     [Fact]
-    public void Worlds_from_before_the_quarter_metre_grid_are_refused()
+    public void Worlds_from_older_grids_are_refused()
     {
         Directory.CreateDirectory(_directory);
         File.WriteAllText(Path.Combine(_directory, "world.json"), "{\"formatVersion\": 1, \"settings\": {\"seed\": 5}}");
         var error = Assert.Throws<InvalidDataException>(() => WorldSave.OpenOrCreate(_directory, new WorldSettings(), Content));
-        Assert.Contains("1 m blocks", error.Message);
+        Assert.Contains("older version", error.Message);
+        File.WriteAllText(Path.Combine(_directory, "world.json"), "{\"formatVersion\": 2, \"settings\": {\"seed\": 5}}");
+        Assert.Throws<InvalidDataException>(() => WorldSave.OpenOrCreate(_directory, new WorldSettings(), Content));
     }
 
     [Fact]

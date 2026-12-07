@@ -29,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 16; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand
+    public const int ProtocolVersion = 17; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -192,7 +192,7 @@ public partial class NetSession : Node
         Multiplayer.ConnectedToServer += () =>
         {
             StatusChanged?.Invoke("Connected, joining…");
-            RpcId(1, MethodName.Hello, _localName, ProtocolVersion, TreeDesign.Fingerprint(_content.TreeDesigns));
+            RpcId(1, MethodName.Hello, _localName, ProtocolVersion);
         };
         Multiplayer.ConnectionFailed += () => StatusChanged?.Invoke($"Could not connect to {address}:{port}.");
         Multiplayer.ServerDisconnected += () =>
@@ -231,6 +231,9 @@ public partial class NetSession : Node
                 Rpc(MethodName.SandFalling, id, ToVector(bottom), cells, fromX, fromZ);
         };
         Sand.Landed += LandSand;
+        // Sand lands on block bodies and pours off them when they tip.
+        Sand.Bodies = Bodies;
+        Bodies.Spilled += Sand.Drop;
         Sand.Ended += id =>
         {
             if (Mode is Role.Host or Role.DedicatedServer)
@@ -408,6 +411,18 @@ public partial class NetSession : Node
             HandlePieceBreak(LocalId, piece, local, face, point, slot);
         else if (IsConnectedToServer)
             RpcId(1, MethodName.SubmitPieceBreak, piece, local, face, point, slot);
+    }
+
+    /// <summary>
+    /// Asks to place the material in a hotbar slot onto a block body, against the face
+    /// <paramref name="face"/> of its cell <paramref name="local"/>: the block joins the body.
+    /// </summary>
+    public void RequestPlaceOnPiece(int piece, Vector3I local, Vector3I face, int slot, byte rotation)
+    {
+        if (IsAuthority)
+            HandlePlaceOnPiece(LocalId, piece, local, face, slot, rotation);
+        else if (IsConnectedToServer)
+            RpcId(1, MethodName.SubmitPlaceOnPiece, piece, local, face, slot, (int)rotation);
     }
 
     /// <summary>
@@ -592,7 +607,7 @@ public partial class NetSession : Node
     }
 
     [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
-    private void Hello(string name, int protocol, string trees)
+    private void Hello(string name, int protocol)
     {
         if (!IsAuthority || World is null)
             return;
@@ -602,13 +617,6 @@ public partial class NetSession : Node
         {
             GD.Print($"Peer {peer} uses protocol {protocol}, expected {ProtocolVersion}; disconnecting.");
             enet.DisconnectPeer(peer);
-            return;
-        }
-        if (trees != TreeDesign.Fingerprint(_content.TreeDesigns))
-        {
-            // Everyone grows untouched trees themselves, so different designs mean different worlds.
-            GD.Print($"Peer {peer} has different tree designs; refusing.");
-            RpcId(peer, MethodName.Refused, "Your tree designs (assets/trees) differ from the host's. Copy the host's assets/trees folder and try again.");
             return;
         }
 
@@ -728,7 +736,7 @@ public partial class NetSession : Node
     private ToolInfo? ToolIn(ServerPlayer player, int slot) =>
         (uint)slot < Inventory.HotbarSize && player.Inventory[slot] is { IsEmpty: false } stack ? _content.Item(stack.Item).Tool : null;
 
-    /// <summary>How many cells across a player works with the hotbar slot (4 = 1 m by hand, 1 with a chisel).</summary>
+    /// <summary>How many cells across a player works with the hotbar slot (1 m for every tool for now).</summary>
     private int BrushSize(ServerPlayer player, int slot) => ToolIn(player, slot)?.Cells ?? Grid.BlockCells;
 
     private void HandleBreak(long sender, VoxelHit aim, int slot)
@@ -743,14 +751,15 @@ public partial class NetSession : Node
         {
             // Breaking takes time: the player must have started on this box long enough ago.
             var elapsed = Now - player.BreakingSince;
-            var seconds = Brush.BreakSeconds(_content, cells.Select(c => c.Id), ToolIn(player, slot));
+            var seconds = Brush.BreakSeconds(_content, Brush.CellsIn(World, box.Min, box.Max), ToolIn(player, slot));
             if (player.BreakingBox != box || elapsed < seconds * BreakTimeSlack)
                 return;
         }
         HandleBreakStop(sender);
+        var shaped = cells.Select(c => (c.Id, World.GetShape(c.Pos))).ToList();
         SetCellsEverywhere(cells.Select(c => c.Pos).ToList(), GameContent.Air);
         if (!player.Creative)
-            foreach (var (item, count) in Brush.Drops(_content, cells.Select(c => c.Id)))
+            foreach (var (item, count) in Brush.Drops(_content, shaped))
                 Items.DropFromBox(box.Min, box.Max, new ItemStack(item, count));
         AfterRemoved(cells, player.HasState ? player.Feet : null, drops: !player.Creative);
     }
@@ -764,18 +773,6 @@ public partial class NetSession : Node
     {
         if (!FallingBlocks || removed.Count == 0)
             return;
-        // A trunk cut halfway through snaps: the rest of it at the cut breaks too.
-        var hinge = _felling.Hinge(World!, removed);
-        if (hinge.Count > 0)
-        {
-            var snapped = hinge.Select(p => (Pos: p, Id: World!.GetBlock(p))).ToList();
-            SetCellsEverywhere(hinge, GameContent.Air);
-            if (drops)
-                foreach (var (item, count) in Brush.Drops(_content, snapped.Select(s => s.Id)))
-                    Items.DropFromBox(new BlockPos(hinge.Min(p => p.X), hinge.Min(p => p.Y), hinge.Min(p => p.Z)),
-                        new BlockPos(hinge.Max(p => p.X), hinge.Max(p => p.Y), hinge.Max(p => p.Z)), new ItemStack(item, count));
-            removed = [.. removed, .. snapped];
-        }
         // What falls with it (a felled tree) is worked out, read and meshed in the background:
         // a big oak is tens of thousands of cells, which froze the game for a moment. It comes
         // down a frame or two later.
@@ -786,7 +783,7 @@ public partial class NetSession : Node
             var tree = _felling.Detached(world, removed);
             if (tree.Count == 0)
                 return null;
-            var cells = tree.Select(b => (b.Pos, b.Id, world.IsWorked(b.Pos), world.GetRotation(b.Pos), world.GetPhase(b.Pos))).ToList();
+            var cells = tree.Select(b => (b.Pos, b.Id, world.IsWorked(b.Pos), world.GetRotation(b.Pos), world.GetShape(b.Pos))).ToList();
             return new Felled(cells, Bodies.Prepare(cells));
         }).ContinueWith(t =>
         {
@@ -800,7 +797,7 @@ public partial class NetSession : Node
     }
 
     /// <summary>A felled tree worked out in the background (see <see cref="AfterRemoved"/>).</summary>
-    private sealed record Felled(List<(BlockPos Pos, ushort Id, bool Worked, byte Rotation, byte Phase)> Cells, BlockBodies.PreparedBody Prepared);
+    private sealed record Felled(List<(BlockPos Pos, ushort Id, bool Worked, byte Rotation, byte Shape)> Cells, BlockBodies.PreparedBody Prepared);
 
     /// <summary>
     /// Takes a felled tree out of the world and starts it falling away from the cutter, once it
@@ -856,7 +853,7 @@ public partial class NetSession : Node
     /// <summary>Removes cells from the world (for everyone), noting which were player-placed.</summary>
     private List<(BlockPos, ushort, bool, byte, byte)> TakeOut(List<(BlockPos Pos, ushort Id)> cells)
     {
-        var taken = cells.Select(b => (b.Pos, b.Id, World!.IsWorked(b.Pos), World.GetRotation(b.Pos), World.GetPhase(b.Pos))).ToList();
+        var taken = cells.Select(b => (b.Pos, b.Id, World!.IsWorked(b.Pos), World.GetRotation(b.Pos), World.GetShape(b.Pos))).ToList();
         SetCellsEverywhere(cells.Select(b => b.Pos).ToList(), GameContent.Air);
         return taken;
     }
@@ -885,7 +882,7 @@ public partial class NetSession : Node
         player.BreakingBox = box;
         player.BreakingPiece = null;
         player.BreakingSince = Now;
-        var seconds = Brush.BreakSeconds(_content, VoxelWorld.Box(box.Min, box.Max).Select(World.GetBlock), ToolIn(player, slot));
+        var seconds = Brush.BreakSeconds(_content, Brush.CellsIn(World, box.Min, box.Max), ToolIn(player, slot));
         if (float.IsInfinity(seconds))
             return;
         if (Mode is Role.Host or Role.DedicatedServer)
@@ -981,6 +978,40 @@ public partial class NetSession : Node
             Cracks?.Hide(id);
     }
 
+    [Rpc(MultiplayerApi.RpcMode.AnyPeer, TransferMode = MultiplayerPeer.TransferModeEnum.Reliable)]
+    private void SubmitPlaceOnPiece(int piece, Vector3I local, Vector3I face, int slot, int rotation)
+    {
+        if (IsAuthority)
+            HandlePlaceOnPiece(Multiplayer.GetRemoteSenderId(), piece, local, face, slot, (byte)Math.Clamp(rotation, 0, 255));
+    }
+
+    private void HandlePlaceOnPiece(long sender, int piece, Vector3I local, Vector3I face, int slot, byte rotation)
+    {
+        if (!_players.TryGetValue(sender, out var player) || (uint)slot >= Inventory.HotbarSize ||
+            Math.Abs(face.X) + Math.Abs(face.Y) + Math.Abs(face.Z) != 1 || !CanReachPiece(player, piece, local))
+            return;
+        var stack = player.Inventory[slot];
+        var block = stack.IsEmpty ? -1 : _content.BlockOf(stack.Item);
+        if (block < 0)
+        {
+            SendInventory(sender); // the client thought it had something; correct it
+            return;
+        }
+        if (!_content.IsSolid((ushort)block))
+            return;
+        var cell = local + face;
+        if (Bodies.CellCenter(piece, cell) is not { } center)
+            return;
+        var at = Cells.At(center);
+        if (OverlapsAnyPlayer(at, at) || !Bodies.AddBlock(piece, cell, (ushort)block, rotation))
+            return;
+        if (!player.Creative)
+        {
+            player.Inventory.Take(slot, 1);
+            SendInventory(sender);
+        }
+    }
+
     private void HandlePlace(long sender, VoxelHit aim, int slot, byte rotation)
     {
         if (World is null || !_players.TryGetValue(sender, out var player) || !CanReach(player, aim.Adjacent) ||
@@ -995,7 +1026,7 @@ public partial class NetSession : Node
         }
         var newId = (ushort)block;
         var box = Brush.PlaceBox(aim, BrushSize(player, slot));
-        if (!_content.IsSolid(newId) || OverlapsAnyPlayer(box.Min, box.Max))
+        if (!_content.IsSolid(newId) || OverlapsAnyPlayer(box.Min, box.Max) || Bodies.Occupies(box.Min, box.Max))
             return;
         // Fills the empty cells, lowest first, as far as the material lasts.
         var open = Brush.Open(World, box.Min, box.Max);
@@ -1003,7 +1034,7 @@ public partial class NetSession : Node
             open = open.Take(stack.Count).ToList();
         if (open.Count == 0)
             return;
-        var placed = SetCellsEverywhere(open, newId, rotation, phase: PlacedPhase(aim, box.Min, BrushSize(player, slot), newId));
+        var placed = SetCellsEverywhere(open, newId, rotation);
         if (!player.Creative && placed > 0)
         {
             player.Inventory.Take(slot, placed);
@@ -1011,20 +1042,8 @@ public partial class NetSession : Node
         }
     }
 
-    /// <summary>
-    /// Where a placed block's texture starts (<see cref="Grid.Phase"/>): at its own corner for a
-    /// whole block; a single chiselled cell carries on the block it was put against when that is
-    /// the same material, and otherwise lines up with the metre grid like natural ground.
-    /// </summary>
-    private byte PlacedPhase(VoxelHit aim, BlockPos corner, int size, ushort id)
-    {
-        if (size >= Grid.BlockCells)
-            return Grid.Phase(corner);
-        return World!.GetBlock(aim.Block) == id ? World.GetPhase(aim.Block) : (byte)0;
-    }
-
     /// <summary>Sets cells (for everyone), with one message to clients. Returns how many changed.</summary>
-    public int SetCellsEverywhere(List<BlockPos> cells, ushort id, byte rotation = 0, bool worked = true, byte phase = 0)
+    public int SetCellsEverywhere(List<BlockPos> cells, ushort id, byte rotation = 0, bool worked = true, byte shape = 0)
     {
         if (World is null || cells.Count == 0)
             return 0;
@@ -1032,7 +1051,7 @@ public partial class NetSession : Node
         var before = new List<(BlockPos Pos, ushort Old)>(cells.Count);
         foreach (var p in cells)
             before.Add((p, reader.Get(p)));
-        var written = World.SetCells(cells, id, worked, rotation, phase);
+        var written = World.SetCells(cells, id, worked, rotation, shape);
         if (written.Count == 0)
             return 0;
         CellsSound(before.Where(c => c.Old != id).Select(c => (c.Pos, c.Old, id)));
@@ -1093,30 +1112,26 @@ public partial class NetSession : Node
     }
 
     /// <summary>
-    /// Grows a saved tree design with its trunk base at the cell <paramref name="at"/>, as a
-    /// natural tree (it can be felled); in an older design each 1 m block is 4 × 4 × 4 cells.
-    /// Fills only air, and logs replace leaves. Server only; returns how many cells it placed.
+    /// Grows a tree (<see cref="TreeGrowth"/>) with its trunk's foot at the cell <paramref name="at"/>,
+    /// as a natural tree (it can be felled). Fills only air, and wood replaces leaves. Server only;
+    /// returns how many cells it placed.
     /// </summary>
-    public int GrowDesign(TreeDesign design, BlockPos at)
+    public int GrowTree(TreeSpecies species, ulong seed, BlockPos at)
     {
         if (!IsAuthority || World is null)
             return 0;
-        var b = design.Scale;
+        var world = World;
+        // Roots only run along solid, level ground.
+        int GroundAt(int dx, int dz) => world.IsSolid(at.Offset(dx, -1, dz)) && !world.IsSolid(at.Offset(dx, 0, dz)) ? -1 : -2;
         var placed = new List<BlockPos>();
-        foreach (var block in design.Blocks.Where(d => d.Y >= 0).OrderBy(d => _felling.IsLog(_content.BlockId(d.Block)) ? 1 : 0))
+        foreach (var cell in TreeGrowth.Grow(_content, species, seed, GroundAt).OrderBy(c => _felling.IsLog(c.Id) ? 1 : 0))
         {
-            if (!_content.Blocks.TryGet(block.Block, out var entry))
-                continue;
-            var id = (ushort)entry.RuntimeId;
-            var corner = new BlockPos(at.X + block.X * b, at.Y + block.Y * b, at.Z + block.Z * b);
-            foreach (var pos in VoxelWorld.Box(corner, corner.Offset(b - 1, b - 1, b - 1)))
-            {
-                var existing = World.GetBlock(pos);
-                if (existing != GameContent.Air && !(_felling.IsLog(id) && _felling.IsLeaves(existing)))
-                    continue; // only into air; a log may take a leaf's place
-                if (World.Write(pos, id, worked: false, rotation: block.Rotation))
-                    placed.Add(pos);
-            }
+            var pos = at.Offset(cell.X, cell.Y, cell.Z);
+            var existing = World.GetBlock(pos);
+            if (existing != GameContent.Air && !(_felling.IsLog(cell.Id) && _felling.IsLeaves(existing)))
+                continue; // only into air; wood may take a leaf's place
+            if (World.Write(pos, cell.Id, worked: false, rotation: cell.Rotation, shape: cell.Shape))
+                placed.Add(pos);
         }
         World.RaiseFor(placed);
         BroadcastRegion(placed);

@@ -5,14 +5,14 @@ namespace Automs.Core.World;
 /// <summary>
 /// Works out which part of a tree comes down when a log is cut: the natural logs that no longer
 /// stand on anything, plus the leaves that belong to them. The caller removes those cells from
-/// the world and lets them fall as one body. Works on cells (a 1 m log is 4 × 4 × 4 of them).
+/// the world and lets them fall as one body.
 /// </summary>
 /// <remarks>
 /// <list type="bullet">
 /// <item>Only natural (generated) logs and leaves fall. Logs and leaves a player placed are
 /// building material, and builds will get their own ground rule.</item>
-/// <item>A group of connected logs stands if any of them rests on a solid block that isn't part
-/// of a tree. Touching a hillside from the side doesn't hold a tree up.</item>
+/// <item>A group of logs joined face to face (as branches grow) stands if any of them rests on a
+/// solid block that isn't part of a tree. Touching a hillside from the side doesn't hold a tree up.</item>
 /// <item>Leaves go with the logs they are closest to (through other leaves), within a few
 /// metres, so a felled tree doesn't strip the crown off a neighbor.</item>
 /// <item>Bounded: a log group bigger than <see cref="MaxLogs"/> counts as standing.</item>
@@ -20,8 +20,8 @@ namespace Automs.Core.World;
 /// </remarks>
 public sealed class TreeFelling
 {
-    /// <summary>The most log cells that can fall at once (256 m³ of trunk); a bigger group counts as standing.</summary>
-    public const int MaxLogs = 256 * Grid.CellsPerBlock;
+    /// <summary>The most log cells that can fall at once; a bigger group counts as standing.</summary>
+    public const int MaxLogs = 2048;
 
     /// <summary>How far (in cell steps through leaves, 6 m) leaves can be from their log and still come along.</summary>
     public const int LeafReach = 6 * Grid.CellsPerMeter;
@@ -55,72 +55,8 @@ public sealed class TreeFelling
     /// <summary>
     /// After the cells in <paramref name="removed"/> have been cleared (one break): the natural
     /// tree cells that lost their footing, logs first. Empty when nothing falls (or no log was cut).
+    /// Cutting any branch drops everything beyond it; cutting the trunk fells the tree.
     /// </summary>
-    /// <summary>
-    /// The natural logs left holding a trunk up after a cut that took at least half of it: what's
-    /// left of the trunk in the layers the cut went through, next to it. Trunks are thicker than
-    /// a 1 m cut, so cutting halfway through is enough to fell a tree; the rest snaps (the caller
-    /// breaks these, then works out what falls). Empty if the cut took less than half.
-    /// </summary>
-    public List<BlockPos> Hinge(VoxelWorld world, IReadOnlyCollection<(BlockPos Pos, ushort Id)> removed)
-    {
-        var cut = removed.Where(r => _log[r.Id]).Select(r => r.Pos).ToList();
-        if (cut.Count == 0)
-            return [];
-        int minY = cut.Min(p => p.Y), maxY = cut.Max(p => p.Y);
-        int minX = cut.Min(p => p.X) - HingeReach, maxX = cut.Max(p => p.X) + HingeReach;
-        int minZ = cut.Min(p => p.Z) - HingeReach, maxZ = cut.Max(p => p.Z) + HingeReach;
-        // What's left of the trunk in those layers: natural logs joined to the cut sideways.
-        var cutSet = cut.ToHashSet();
-        var left = new HashSet<BlockPos>();
-        var queue = new Queue<BlockPos>(cut);
-        while (queue.Count > 0)
-        {
-            var pos = queue.Dequeue();
-            for (var dz = -1; dz <= 1; dz++)
-            for (var dx = -1; dx <= 1; dx++)
-            {
-                var next = new BlockPos(pos.X + dx, pos.Y, pos.Z + dz);
-                if (next.X < minX || next.X > maxX || next.Z < minZ || next.Z > maxZ || cutSet.Contains(next) || left.Contains(next))
-                    continue;
-                if (!IsNaturalLog(world, next))
-                    continue;
-                left.Add(next);
-                queue.Enqueue(next);
-            }
-        }
-        if (left.Count == 0)
-            return [];
-        // The whole trunk just above the cut, for how much of it is gone (earlier cuts count too).
-        var above = new HashSet<BlockPos>();
-        var layer = new Queue<BlockPos>();
-        foreach (var p in cut.Concat(left))
-        {
-            var up = p with { Y = maxY + 1 };
-            if (IsNaturalLog(world, up) && above.Add(up))
-                layer.Enqueue(up);
-        }
-        while (layer.Count > 0)
-        {
-            var pos = layer.Dequeue();
-            for (var dz = -1; dz <= 1; dz++)
-            for (var dx = -1; dx <= 1; dx++)
-            {
-                var next = new BlockPos(pos.X + dx, pos.Y, pos.Z + dz);
-                if (next.X >= minX && next.X <= maxX && next.Z >= minZ && next.Z <= maxZ && !above.Contains(next) && IsNaturalLog(world, next))
-                {
-                    above.Add(next);
-                    layer.Enqueue(next);
-                }
-            }
-        }
-        var leftPerLayer = left.Count / (float)(maxY - minY + 1);
-        return leftPerLayer * 2 <= above.Count ? left.ToList() : [];
-    }
-
-    /// <summary>How far past a cut (in cells, sideways) the rest of a trunk is looked for (see <see cref="Hinge"/>).</summary>
-    private const int HingeReach = 2 * Grid.BlockCells;
-
     public List<(BlockPos Pos, ushort Id)> Detached(VoxelWorld world, IReadOnlyCollection<(BlockPos Pos, ushort Id)> removed)
     {
         var result = new List<(BlockPos, ushort)>();
@@ -130,7 +66,7 @@ public sealed class TreeFelling
         // Logs: each group of connected natural logs next to the cut, checked on its own.
         var seen = new HashSet<BlockPos>();
         var falling = new List<BlockPos>();
-        foreach (var start in removed.Where(r => _log[r.Id]).SelectMany(r => Neighbors26(r.Pos)))
+        foreach (var start in removed.Where(r => _log[r.Id]).SelectMany(r => Neighbors6(r.Pos)))
         {
             if (seen.Contains(start) || !IsNaturalLog(world, start))
                 continue;
@@ -152,7 +88,7 @@ public sealed class TreeFelling
                 var belowId = world.GetBlock(below);
                 if (_content.IsSolid(belowId) && !IsNaturalTree(world, below, belowId))
                     grounded = true;
-                foreach (var next in Neighbors26(pos))
+                foreach (var next in Neighbors6(pos))
                     if (seen.Add(next) && IsNaturalLog(world, next))
                         queue.Enqueue(next);
             }

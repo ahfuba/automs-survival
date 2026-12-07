@@ -94,14 +94,14 @@ public sealed class VoxelWorld
         return GetOrGenerate(Topology.ChunkOf(pos)).GetRotation(x, y, z);
     }
 
-    /// <summary>Where the block at a position starts against the metre grid (<see cref="Grid.Phase"/>); 0 for natural ground.</summary>
-    public byte GetPhase(BlockPos pos)
+    /// <summary>A cell's shape: how thick a branch is (<see cref="Branches"/>); 0 for a whole block.</summary>
+    public byte GetShape(BlockPos pos)
     {
         if (!Topology.Contains(pos))
             return 0;
         pos = Topology.Canonicalize(pos);
         var (x, y, z) = Topology.LocalInChunk(pos);
-        return GetOrGenerate(Topology.ChunkOf(pos)).GetPhase(x, y, z);
+        return GetOrGenerate(Topology.ChunkOf(pos)).GetShape(x, y, z);
     }
 
     /// <summary>Whether a player has dug or placed this cell (it is no longer as generated).</summary>
@@ -117,12 +117,12 @@ public sealed class VoxelWorld
     /// Sets one cell. Returns false if the position is outside the world or nothing changed.
     /// <paramref name="worked"/>: a player's edit (never felled as a tree); false for natural
     /// blocks, such as a tree grown by a tool. <paramref name="rotation"/>: how it's turned
-    /// (<see cref="Content.BlockRotations"/>). <paramref name="phase"/>: where its block starts
-    /// (<see cref="Grid.Phase"/>). Changing only the rotation or phase counts as a change.
+    /// (<see cref="Content.BlockRotations"/>). <paramref name="shape"/>: branch thickness
+    /// (<see cref="Branches"/>). Changing only the rotation or shape counts as a change.
     /// </summary>
-    public bool SetBlock(BlockPos pos, ushort id, bool worked = true, byte rotation = 0, byte phase = 0)
+    public bool SetBlock(BlockPos pos, ushort id, bool worked = true, byte rotation = 0, byte shape = 0)
     {
-        if (!Write(pos, id, worked, rotation, phase))
+        if (!Write(pos, id, worked, rotation, shape))
             return false;
         RegionChanged?.Invoke(pos, pos);
         return true;
@@ -132,7 +132,7 @@ public sealed class VoxelWorld
     /// Sets many cells to one block as a single edit (one <see cref="RegionChanged"/>). Returns
     /// the cells that changed.
     /// </summary>
-    public List<BlockPos> SetCells(IEnumerable<BlockPos> cells, ushort id, bool worked = true, byte rotation = 0, byte phase = 0)
+    public List<BlockPos> SetCells(IEnumerable<BlockPos> cells, ushort id, bool worked = true, byte rotation = 0, byte shape = 0)
     {
         var changed = new List<BlockPos>();
         Chunk? chunk = null;
@@ -149,7 +149,7 @@ public sealed class VoxelWorld
                 chunk = GetOrGenerate(at);
                 chunkPos = at;
             }
-            if (WriteIn(chunk, pos, id, worked, rotation, phase))
+            if (WriteIn(chunk, pos, id, worked, rotation, shape))
                 changed.Add(pos);
         }
         RaiseFor(changed);
@@ -180,28 +180,28 @@ public sealed class VoxelWorld
     }
 
     /// <summary>Sets one cell without raising <see cref="RegionChanged"/> (batch edits raise it once with <see cref="RaiseFor"/>).</summary>
-    public bool Write(BlockPos pos, ushort id, bool worked = true, byte rotation = 0, byte phase = 0)
+    public bool Write(BlockPos pos, ushort id, bool worked = true, byte rotation = 0, byte shape = 0)
     {
         if (!Topology.Contains(pos))
             return false;
         pos = Topology.Canonicalize(pos);
-        return WriteIn(GetOrGenerate(Topology.ChunkOf(pos)), pos, id, worked, rotation, phase);
+        return WriteIn(GetOrGenerate(Topology.ChunkOf(pos)), pos, id, worked, rotation, shape);
     }
 
     /// <summary><see cref="Write"/> into the chunk <paramref name="pos"/> (inside the world, canonical) lies in.</summary>
-    private bool WriteIn(Chunk chunk, BlockPos pos, ushort id, bool worked, byte rotation, byte phase)
+    private bool WriteIn(Chunk chunk, BlockPos pos, ushort id, bool worked, byte rotation, byte shape)
     {
-        if (id == GameContent.Air)
-            phase = 0;
+        if (!Content.BranchTable[id] || shape >= Branches.FullWidth)
+            shape = 0; // only branches take shapes
         var (x, y, z) = Topology.LocalInChunk(pos);
         var old = chunk.Get(x, y, z);
         if (Content.RotationTable[id] == BlockRotation.None)
             rotation = 0;
         else
             rotation = (byte)(rotation % BlockRotations.Count(Content.RotationTable[id]));
-        if (old == id && chunk.GetRotation(x, y, z) == rotation && chunk.GetPhase(x, y, z) == phase)
+        if (old == id && chunk.GetRotation(x, y, z) == rotation && chunk.GetShape(x, y, z) == shape)
             return false;
-        chunk.Set(x, y, z, id, worked, rotation, phase);
+        chunk.Set(x, y, z, id, worked, rotation, shape);
         return true;
     }
 

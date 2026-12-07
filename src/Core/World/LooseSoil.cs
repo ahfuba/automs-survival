@@ -5,7 +5,7 @@ namespace Automs.Core.World;
 /// <summary>
 /// How falling material behaves (<see cref="Content.BlockType.Falls"/>): a cell of sand with
 /// nothing solid directly under it falls, and a cell resting on the edge of a drop slides off,
-/// so sand heaps up at about 45° (in quarter-metre steps) instead of standing in columns.
+/// so sand heaps up at about 45° (in one-cell steps) instead of standing in columns.
 /// </summary>
 public static class LooseSoil
 {

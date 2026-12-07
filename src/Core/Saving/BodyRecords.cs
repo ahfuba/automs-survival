@@ -34,6 +34,6 @@ public sealed record BodyBlockRecord
     /// <summary>How the block is turned (<see cref="Content.BlockRotations"/>); 0 for most.</summary>
     public int Rotation { get; init; }
 
-    /// <summary>Where its block started against the metre grid (<see cref="World.Grid.Phase"/>); 0 for most.</summary>
-    public int Phase { get; init; }
+    /// <summary>Its shape: branch thickness (<see cref="World.Branches"/>); 0 for a whole block.</summary>
+    public int Shape { get; init; }
 }

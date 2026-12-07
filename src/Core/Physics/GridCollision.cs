@@ -27,6 +27,8 @@ public readonly record struct GridMove(Vector3 Moved, bool HitX, bool HitY, bool
 /// <summary>
 /// Collision of boxes (players, items) with the terrain grid, without a physics engine: a move is
 /// clipped one axis at a time against the solid cells in its way, the way Minecraft does it.
+/// Branches collide as their beams (<see cref="Branches"/>), so you can walk along a thick limb
+/// and slip past twigs.
 /// Nothing is built or kept, so it costs microseconds and edits are free.
 /// </summary>
 /// <remarks>
@@ -36,11 +38,12 @@ public readonly record struct GridMove(Vector3 Moved, bool HitX, bool HitY, bool
 /// </remarks>
 public sealed class GridCollision
 {
-    /// <summary>How close (in cells) counts as touching: keeps float error from sinking boxes into cells.</summary>
+    /// <summary>How close (in metres) counts as touching: keeps float error from sinking boxes into cells.</summary>
     private const float Eps = 1e-3f;
 
     private readonly CellReader _reader;
     private readonly Content.GameContent _content;
+    private readonly Box[] _parts = new Box[Branches.MaxBoxes];
 
     public GridCollision(CellReader reader)
     {
@@ -50,24 +53,46 @@ public sealed class GridCollision
 
     public GridCollision(VoxelWorld world) : this(new CellReader(world, generate: false)) { }
 
-    /// <summary>Whether a cell blocks movement.</summary>
-    public bool Solid(int x, int y, int z)
+    /// <summary>
+    /// The boxes a cell blocks movement with, in metres, into <see cref="_parts"/>: the whole cell
+    /// for a solid block, a branch's beams (<see cref="Branches"/>), or none.
+    /// </summary>
+    private int Parts(int x, int y, int z)
     {
         var id = _reader.Get(x, y, z);
-        return id == CellReader.Missing || _content.IsSolid(id);
+        if (id != CellReader.Missing && !_content.IsSolid(id))
+            return 0;
+        var pos = new BlockPos(x, y, z);
+        if (id != CellReader.Missing && _content.BranchTable[id])
+        {
+            var count = Branches.BoxesAt(_reader, pos, _parts);
+            if (count > 0)
+                return count;
+        }
+        var corner = new Vector3(x, y, z) * Grid.CellSize;
+        _parts[0] = new Box(corner, corner + new Vector3(Grid.CellSize));
+        return 1;
     }
 
-    /// <summary>Whether the box overlaps any solid cell (touching doesn't count).</summary>
+    /// <summary>Whether the box overlaps anything solid (touching doesn't count).</summary>
     public bool Overlaps(Box box)
     {
         var (lo, hi) = Cells(box);
         for (var y = lo.Y; y <= hi.Y; y++)
         for (var z = lo.Z; z <= hi.Z; z++)
         for (var x = lo.X; x <= hi.X; x++)
-            if (Solid(x, y, z))
-                return true;
+        {
+            var count = Parts(x, y, z);
+            for (var i = 0; i < count; i++)
+                if (Across(box, _parts[i], 0) && Across(box, _parts[i], 1) && Across(box, _parts[i], 2))
+                    return true;
+        }
         return false;
     }
+
+    /// <summary>Whether two boxes overlap along one axis by more than touching.</summary>
+    private static bool Across(Box a, Box b, int axis) =>
+        Get(b.Max, axis) > Get(a.Min, axis) + Eps && Get(b.Min, axis) < Get(a.Max, axis) - Eps;
 
     /// <summary>The cells a box overlaps, corners inclusive (touching doesn't count).</summary>
     private static (BlockPos Lo, BlockPos Hi) Cells(Box box)
@@ -83,58 +108,45 @@ public sealed class GridCollision
 
     /// <summary>
     /// How far the box can move along one axis (0 = x, 1 = y, 2 = z) towards <paramref name="distance"/>
-    /// (metres, either sign) before touching a solid cell. Cells it already overlaps are ignored, so
-    /// a box stuck inside the ground can still get out.
+    /// (metres, either sign) before touching something solid. What it already overlaps is ignored,
+    /// so a box stuck inside the ground can still get out.
     /// </summary>
     public float Clip(Box box, int axis, float distance)
     {
         if (distance == 0)
             return 0;
-        var (lo, hi) = Cells(box);
-        var d = distance * Grid.CellsPerMeter;
-        if (d > 0)
+        // Every cell the box sweeps through.
+        var swept = distance > 0
+            ? new Box(box.Min, box.Max + Along(axis, distance))
+            : new Box(box.Min + Along(axis, distance), box.Max);
+        var (lo, hi) = Cells(swept);
+        int a1 = (axis + 1) % 3, a2 = (axis + 2) % 3;
+        var limit = distance;
+        for (var y = lo.Y; y <= hi.Y; y++)
+        for (var z = lo.Z; z <= hi.Z; z++)
+        for (var x = lo.X; x <= hi.X; x++)
         {
-            var face = Get(box.Max, axis) * Grid.CellsPerMeter;
-            var last = Ceil(face + d - Eps) - 1;
-            for (var layer = Ceil(face - Eps); layer <= last; layer++)
-                if (LayerSolid(axis, layer, lo, hi))
-                    return Math.Max(0, layer - face) / Grid.CellsPerMeter;
+            var count = Parts(x, y, z);
+            for (var i = 0; i < count; i++)
+            {
+                var part = _parts[i];
+                if (!Across(box, part, a1) || !Across(box, part, a2))
+                    continue;
+                if (distance > 0)
+                {
+                    var gap = Get(part.Min, axis) - Get(box.Max, axis);
+                    if (gap >= -Eps && gap < limit)
+                        limit = Math.Max(0, gap);
+                }
+                else
+                {
+                    var gap = Get(part.Max, axis) - Get(box.Min, axis);
+                    if (gap <= Eps && gap > limit)
+                        limit = Math.Min(0, gap);
+                }
+            }
         }
-        else
-        {
-            var face = Get(box.Min, axis) * Grid.CellsPerMeter;
-            var last = Floor(face + d + Eps);
-            for (var layer = Floor(face + Eps) - 1; layer >= last; layer--)
-                if (LayerSolid(axis, layer, lo, hi))
-                    return Math.Min(0, layer + 1 - face) / Grid.CellsPerMeter;
-        }
-        return distance;
-    }
-
-    /// <summary>Whether any cell of one layer across the box (at <paramref name="layer"/> on <paramref name="axis"/>) is solid.</summary>
-    private bool LayerSolid(int axis, int layer, BlockPos lo, BlockPos hi)
-    {
-        switch (axis)
-        {
-            case 0:
-                for (var y = lo.Y; y <= hi.Y; y++)
-                for (var z = lo.Z; z <= hi.Z; z++)
-                    if (Solid(layer, y, z))
-                        return true;
-                return false;
-            case 1:
-                for (var z = lo.Z; z <= hi.Z; z++)
-                for (var x = lo.X; x <= hi.X; x++)
-                    if (Solid(x, layer, z))
-                        return true;
-                return false;
-            default:
-                for (var y = lo.Y; y <= hi.Y; y++)
-                for (var x = lo.X; x <= hi.X; x++)
-                    if (Solid(x, y, layer))
-                        return true;
-                return false;
-        }
+        return limit;
     }
 
     private static float Get(Vector3 v, int axis) => axis == 0 ? v.X : axis == 1 ? v.Y : v.Z;
@@ -155,7 +167,7 @@ public sealed class GridCollision
 
         // Try again from a step higher: up, across, and back down onto whatever is there.
         var up = Clip(box, 1, stepUp);
-        if (up < Grid.CellSize * 0.5f)
+        if (up < 0.05f)
             return plain;
         var raised = box.Offset(new Vector3(0, up, 0));
         var across = Slide(raised, motion with { Y = 0 });

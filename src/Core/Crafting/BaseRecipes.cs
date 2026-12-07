@@ -28,10 +28,6 @@ public static class BaseRecipes
             "base:workbench", M3));
 
         // Tools.
-        recipes.Register(ResourceId.Base("chisel"), Recipe.ShapedFrom(
-            ["C", "S"],
-            new Dictionary<char, string> { ['C'] = $"base:cobblestone*{M3}", ['S'] = "base:stick" },
-            "base:chisel"));
         recipes.Register(ResourceId.Base("wooden_pickaxe"), Recipe.ShapedFrom(
             ["PPP", " S ", " S "],
             new Dictionary<char, string> { ['P'] = $"#base:planks*{M3}", ['S'] = "base:stick" },

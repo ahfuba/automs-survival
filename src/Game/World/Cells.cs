@@ -4,7 +4,7 @@ using Godot;
 namespace Automs.Game.World;
 
 /// <summary>
-/// The one place game code turns grid cells (<see cref="BlockPos"/>, quarter-metre) into metres
+/// The one place game code turns grid cells (<see cref="BlockPos"/>) into metres
 /// and back. Everything in the scene (positions, sizes, physics) is in metres.
 /// </summary>
 public static class Cells

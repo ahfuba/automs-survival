@@ -1,4 +1,5 @@
 using System.Numerics;
+using Automs.Core.Physics;
 
 namespace Automs.Core.World;
 
@@ -12,21 +13,36 @@ public readonly record struct VoxelHit(BlockPos Block, BlockPos Face, float Dist
     public BlockPos Adjacent => Block.Offset(Face.X, Face.Y, Face.Z);
 }
 
+/// <summary>
+/// The parts of a cell smaller than the whole cell (a branch's beams, <see cref="Branches"/>), in
+/// metres, into <paramref name="into"/>; returns how many, or 0 when the whole cell counts.
+/// </summary>
+public delegate int CellParts(BlockPos pos, Span<Box> into);
+
 /// <summary>Walks the cell grid along a ray (Amanatides–Woo), cell by cell, without physics.</summary>
 public static class VoxelRaycast
 {
+    /// <summary>A <see cref="CellParts"/> for a world: its branches.</summary>
+    public static CellParts BranchesOf(VoxelWorld world)
+    {
+        var reader = new CellReader(world, generate: false);
+        return (pos, into) => Branches.BoxesAt(reader, pos, into);
+    }
+
     /// <summary>
     /// Casts a ray given in metres through the cell grid. The hit's distance is in metres; its
     /// point is in cells (a cell is 1 × 1 × 1 there), ready for <see cref="Brush"/>.
     /// </summary>
-    public static VoxelHit? CastMeters(Vector3 originMeters, Vector3 direction, float maxMeters, Func<BlockPos, bool> isSolid)
+    /// <param name="parts">Cells hit only where these parts are (branches); null for whole cells only.</param>
+    public static VoxelHit? CastMeters(Vector3 originMeters, Vector3 direction, float maxMeters, Func<BlockPos, bool> isSolid, CellParts? parts = null)
     {
-        var hit = Cast(originMeters * Grid.CellsPerMeter, direction, maxMeters * Grid.CellsPerMeter, isSolid);
+        var hit = Cast(originMeters * Grid.CellsPerMeter, direction, maxMeters * Grid.CellsPerMeter, isSolid, parts);
         return hit is { } h ? h with { Distance = h.Distance * Grid.CellSize } : null;
     }
 
-    public static VoxelHit? Cast(Vector3 origin, Vector3 direction, float maxDistance, Func<BlockPos, bool> isSolid)
+    public static VoxelHit? Cast(Vector3 origin, Vector3 direction, float maxDistance, Func<BlockPos, bool> isSolid, CellParts? parts = null)
     {
+        Span<Box> boxes = stackalloc Box[Branches.MaxBoxes];
         if (direction.LengthSquared() < 1e-12f)
             return null;
         direction = Vector3.Normalize(direction);
@@ -48,7 +64,20 @@ public static class VoxelRaycast
         {
             var pos = new BlockPos(x, y, z);
             if (isSolid(pos))
-                return new VoxelHit(pos, face, t, origin + direction * t);
+            {
+                var count = parts?.Invoke(pos, boxes) ?? 0;
+                if (count == 0)
+                    return new VoxelHit(pos, face, t, origin + direction * t);
+                // Only where the branch is: the ray may pass beside it.
+                for (var i = 0; i < count; i++)
+                    boxes[i] = new Box(boxes[i].Min * Grid.CellsPerMeter, boxes[i].Max * Grid.CellsPerMeter);
+                var next = MathF.Min(tMaxX, MathF.Min(tMaxY, tMaxZ));
+                if (Branches.Raycast(boxes[..count], origin, direction, t, MathF.Min(next, maxDistance)) is { } inside)
+                {
+                    var side = inside.Side < 0 ? face : FaceOf(inside.Side);
+                    return new VoxelHit(pos, side, inside.Distance, origin + direction * inside.Distance);
+                }
+            }
 
             if (tMaxX < tMaxY && tMaxX < tMaxZ)
             {
@@ -64,6 +93,12 @@ public static class VoxelRaycast
             }
         }
         return null;
+    }
+
+    private static BlockPos FaceOf(int side)
+    {
+        var (x, y, z) = Content.BlockRotations.Vector(side);
+        return new BlockPos(x, y, z);
     }
 
     private static float Boundary(float origin, int cell, int step, float tDelta) => step switch

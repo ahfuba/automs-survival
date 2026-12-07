@@ -4,10 +4,9 @@ using Automs.Core.Content;
 namespace Automs.Core.World;
 
 /// <summary>
-/// What a break or place touches: a box of cells, as many across as the tool works (4 = 1 m for
-/// the hand and every ordinary tool, 1 for the chisel). It goes where you aim, in quarter-metre
-/// steps: flush with the face you aim at, centred on the aimed point, so blocks no longer sit on
-/// a 1 m grid.
+/// What a break or place touches: a box of cells, as many across as the tool works (one 1 m block
+/// for every tool for now), flush with the face you aim at. Also how long breaking takes and what
+/// it drops, by how much of each cell is there (a thin branch is quick and gives a stick).
 /// </summary>
 public static class Brush
 {
@@ -75,20 +74,44 @@ public static class Brush
     /// dirt's time, half a metre half as long), divided by the tool's speed on the blocks it is for.
     /// Infinite if nothing in it can be broken.
     /// </summary>
-    public static float BreakSeconds(GameContent content, IEnumerable<ushort> cells, ToolInfo? tool)
+    public static float BreakSeconds(GameContent content, IEnumerable<ushort> cells, ToolInfo? tool) =>
+        BreakSeconds(content, cells.Select(id => (id, (byte)0)), tool);
+
+    /// <summary>
+    /// <see cref="BreakSeconds(GameContent, IEnumerable{ushort}, ToolInfo)"/> for cells with their
+    /// shapes: a branch takes its share of a log's time by thickness (see <see cref="Share"/>), so
+    /// twigs snap at once and a trunk takes a while.
+    /// </summary>
+    public static float BreakSeconds(GameContent content, IEnumerable<(ushort Id, byte Shape)> cells, ToolInfo? tool)
     {
         var seconds = 0f;
         var any = false;
-        foreach (var id in cells)
+        foreach (var (id, shape) in cells)
         {
             var block = content.Block(id);
             if (!block.IsSolid || !block.IsBreakable)
                 continue;
             any = true;
-            seconds += block.BreakSeconds / Grid.CellsPerBlock / SpeedOn(content, tool, id);
+            seconds += block.BreakSeconds * Share(content, id, shape) / Grid.CellsPerBlock / SpeedOn(content, tool, id);
         }
         return any ? seconds : float.PositiveInfinity;
     }
+
+    /// <summary>The cells in a box of the world with their shapes, for <see cref="BreakSeconds(GameContent, IEnumerable{ValueTuple{ushort, byte}}, ToolInfo)"/>.</summary>
+    public static IEnumerable<(ushort Id, byte Shape)> CellsIn(VoxelWorld world, BlockPos min, BlockPos max) =>
+        VoxelWorld.Box(min, max).Select(p => (world.GetBlock(p), world.GetShape(p)));
+
+    /// <summary>How much of a whole block a cell is: a branch by its cross-section (at least a little), anything else 1.</summary>
+    public static float Share(GameContent content, ushort id, byte shape)
+    {
+        if (!Branches.IsBranch(content.BranchTable, id, shape))
+            return 1f;
+        var across = Branches.Width(shape) / (float)Branches.FullWidth;
+        return MathF.Max(0.06f, across * across);
+    }
+
+    /// <summary>Branches thinner than this (eighths of a metre) give a stick instead of a log.</summary>
+    public const int StickWidth = 4;
 
     /// <summary>How many times faster than the hand a tool breaks a block (1 if it isn't for it).</summary>
     public static float SpeedOn(GameContent content, ToolInfo? tool, ushort block)
@@ -101,12 +124,23 @@ public static class Brush
     }
 
     /// <summary>The material each removed cell gives, added up per item, in cells.</summary>
-    public static Dictionary<int, int> Drops(GameContent content, IEnumerable<ushort> removed)
+    public static Dictionary<int, int> Drops(GameContent content, IEnumerable<ushort> removed) =>
+        Drops(content, removed.Select(id => (id, (byte)0)));
+
+    /// <summary>
+    /// <see cref="Drops(GameContent, IEnumerable{ushort})"/> for cells with their shapes: a thin
+    /// branch (under <see cref="StickWidth"/>) gives a stick, not a whole log.
+    /// </summary>
+    public static Dictionary<int, int> Drops(GameContent content, IEnumerable<(ushort Id, byte Shape)> removed)
     {
         var drops = new Dictionary<int, int>();
-        foreach (var id in removed)
+        var stick = content.Items.TryGet(BaseItems.StickId, out var entry) ? entry.RuntimeId : GameContent.NoItem;
+        foreach (var (id, shape) in removed)
         {
             var item = content.DropOf(id);
+            if (item != GameContent.NoItem && stick != GameContent.NoItem &&
+                Branches.IsBranch(content.BranchTable, id, shape) && Branches.Width(shape) < StickWidth)
+                item = stick;
             if (item != GameContent.NoItem)
                 drops[item] = drops.GetValueOrDefault(item) + 1;
         }

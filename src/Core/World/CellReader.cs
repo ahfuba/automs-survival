@@ -52,6 +52,14 @@ public sealed class CellReader
 
     public ushort Get(BlockPos pos) => Get(pos.X, pos.Y, pos.Z);
 
+    /// <summary>A cell's shape (branch thickness, see <see cref="Branches"/>), like <see cref="VoxelWorld.GetShape"/>.</summary>
+    public byte GetShape(BlockPos pos)
+    {
+        if (pos.Y < _minY || pos.Y >= _maxY)
+            return 0;
+        return ChunkAt(pos.X, pos.Y, pos.Z, out _) is { } chunk ? chunk.GetShape(pos.X & _mask, pos.Y & _mask, pos.Z & _mask) : (byte)0;
+    }
+
     /// <summary>Whether a player has dug or placed this cell, like <see cref="VoxelWorld.IsWorked"/>.</summary>
     public bool IsWorked(BlockPos pos)
     {

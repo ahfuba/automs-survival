@@ -1,17 +1,17 @@
 # Automs Survival (working title)
 
-A procedurally generated survival builder, made for multiplayer. Gather, build, fight monsters, and engineer working machines and vehicles. The world is a fine voxel grid (¼ m cells under 1 m blocks), so digging and building stay clean while the ground gets soft steps and bumps instead of a staircase of whole blocks.
+A procedurally generated survival builder, made for multiplayer. Gather, build, fight monsters, and engineer working machines and vehicles. The world is 1 m blocks, and trees grow branch by branch with limbs and twigs thinner than a block.
 
 > **Early development.** What's here is the world foundation and the start of the survival loop. Expect things to change and break.
 
 ## What works so far
 
-- Seeded terrain on a ¼ m grid: 1 m blocks that can sit at any ¼ m offset, and natural ground with small steps you walk up without jumping
-- Mining with break times, placing blocks, item drops and pickup. Pickaxes break a whole block; the chisel works on single cells.
+- Seeded terrain of 1 m blocks
+- Mining with break times, placing blocks, item drops and pickup
 - Inventory, hotbar, and crafting (2 × 2 in the inventory, 3 × 3 at a workbench)
 - Block physics: anything that loses its connection to the ground falls as one body, and cut trees topple from the cut. Every block has a physical material (weight, friction, how hard a hit it takes, and more).
 - Footstep sounds for each ground type, and leaves rustle when broken
-- Trees shaped after real oaks and pines that topple when cut. You can also build a tree in game and save it as a design the world grows.
+- Grown trees shaped after real oaks and pines: trunks taper into limbs and twigs, and you can stand on a thick limb. Cut the trunk and the tree topples; cut a limb and just the limb falls. Twigs give sticks, thick wood gives logs.
 - Block rotation: logs lie along the face you place them against; blocks with a front face toward you
 - Multiplayer: host a game, join one, or run a dedicated server
 - Built for steady frame rates: players and items collide with the voxel grid directly, chunks go straight to the renderer, and heavy work runs on background threads within a per-frame budget (see "Performance architecture" in the plan)
@@ -56,8 +56,7 @@ Add `-Name Alex` to set your player name, or `-Seed 12345` to pick a world seed.
 | F3 | Debug overlay |
 | F4 | Toggle creative mode |
 | F5 | Toggle third-person camera |
-| F7 | Save the tree you're aiming at as a tree design (see [assets/trees](assets/trees/README.md)) |
-| F8 | Grow your saved tree designs where you're aiming |
+| F8 | Grow an oak where you're aiming (Shift+F8: a pine). Host only. |
 | Esc | Release the mouse |
 
 ## Project layout
