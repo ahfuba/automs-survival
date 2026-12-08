@@ -5,21 +5,57 @@ namespace Automs.Game.World;
 
 /// <summary>
 /// The cracks that spread over what someone is breaking (a 1 m box):
-/// yours and other players'. Drawn with decals over the box, one crack texture across it.
+/// yours and other players'. Drawn on a box a hair over the one being broken, one crack texture
+/// across each face.
 /// </summary>
 /// <remarks>
 /// The stages are <c>assets/textures/util/breaking_1.png</c>, <c>breaking_2.png</c>, … (as many as
-/// exist); if there are none, generated random cracks stand in.
+/// exist); if there are none, generated random cracks stand in. Only where a stage is (mostly)
+/// opaque counts: it is a 1-bit mask. The cracks take no colour from it; each pixel contrasts with
+/// what is under it on screen, dark on a light block and light on a dark one, so they show on
+/// anything (and on the compatibility renderer, which draws no decals).
 /// </remarks>
 public partial class BreakCracks : Node3D
 {
     private const string Folder = "res://assets/textures/util/";
     private const int GeneratedStages = 10;
     private const int TextureSize = 16;
-    // The decal box is a hair bigger than the box being broken, to catch its faces.
+    // The crack box is a hair bigger than the box being broken, to sit just over its faces.
     private const float Margin = 0.02f;
 
+    private const string ShaderCode = """
+        shader_type spatial;
+        render_mode unshaded, cull_back, depth_draw_never, shadows_disabled, fog_disabled;
+
+        uniform sampler2D mask : filter_nearest, repeat_disable;
+        uniform sampler2D under : hint_screen_texture, filter_nearest;
+        uniform vec3 box_size = vec3(1.0);
+
+        varying vec3 at;      // 0-1 across the box
+        varying vec3 facing;  // the face's normal, in the box's frame
+
+        void vertex() {
+            at = VERTEX / box_size + 0.5;
+            facing = NORMAL;
+        }
+
+        void fragment() {
+            // One crack texture across each face.
+            vec3 n = abs(facing);
+            vec2 uv = n.y > 0.5 ? at.xz : (n.x > 0.5 ? vec2(at.z, 1.0 - at.y) : vec2(at.x, 1.0 - at.y));
+            if (texture(mask, uv).a < 0.5)
+                discard;
+            // What is under it on screen, turned the other way: a light block gets dark cracks,
+            // a dark one light cracks.
+            vec3 colour = texture(under, SCREEN_UV).rgb;
+            float light = dot(colour, vec3(0.2126, 0.7152, 0.0722));
+            ALBEDO = light > 0.12 ? colour * 0.25 : mix(colour, vec3(0.8), 0.6);
+            ALPHA = 1.0;
+        }
+        """;
+
     private static ImageTexture[]? _textures;
+    private static Shader? _shader;
 
     private readonly VoxelWorld _world;
     private readonly Dictionary<long, Entry> _entries = [];
@@ -75,8 +111,7 @@ public partial class BreakCracks : Node3D
             if (stage == entry.Stage)
                 continue;
             entry.Stage = stage;
-            foreach (var decal in entry.Decals)
-                decal.TextureAlbedo = Textures()[stage];
+            entry.Material.SetShaderParameter("mask", Textures()[stage]);
         }
     }
 
@@ -86,43 +121,19 @@ public partial class BreakCracks : Node3D
             return entry;
         Hide(key);
         var root = new Node3D { Position = center };
-        var decals = new List<Decal>();
-        // One decal per face direction: each projects onto surfaces facing its way.
-        foreach (var normal in new[] { Vector3.Up, Vector3.Down, Vector3.Right, Vector3.Left, Vector3.Back, Vector3.Forward })
+        var material = new ShaderMaterial { Shader = _shader ??= new Shader { Code = ShaderCode } };
+        material.SetShaderParameter("box_size", size + Vector3.One * Margin);
+        material.SetShaderParameter("mask", Textures()[0]);
+        root.AddChild(new MeshInstance3D
         {
-            var decal = new Decal
-            {
-                Size = DecalSize(size, normal),
-                TextureAlbedo = Textures()[0],
-                NormalFade = 0.4f,
-                UpperFade = 0f,
-                LowerFade = 0f,
-                Basis = FaceBasis(normal),
-            };
-            root.AddChild(decal);
-            decals.Add(decal);
-        }
+            Mesh = new BoxMesh { Size = size + Vector3.One * Margin },
+            MaterialOverride = material,
+            CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+        });
         parent.AddChild(root);
-        entry = new Entry(target, root, decals);
+        entry = new Entry(target, root, material);
         _entries[key] = entry;
         return entry;
-    }
-
-    /// <summary>The decal's size in its own frame (its Y is the face normal), a hair over the box.</summary>
-    private static Vector3 DecalSize(Vector3 box, Vector3 normal)
-    {
-        var size = normal.Y != 0 ? box : normal.X != 0 ? new Vector3(box.Y, box.X, box.Z) : new Vector3(box.X, box.Z, box.Y);
-        return size + Vector3.One * Margin;
-    }
-
-    /// <summary>A rotation whose up axis (the decal's projection side) is the given face normal.</summary>
-    private static Basis FaceBasis(Vector3 normal)
-    {
-        if (normal == Vector3.Up)
-            return Basis.Identity;
-        if (normal == Vector3.Down)
-            return new Basis(Vector3.Right, Mathf.Pi);
-        return new Basis(new Quaternion(Vector3.Up, normal));
     }
 
     /// <summary>Cracks go away when what they were on changes (broken, or built over).</summary>
@@ -149,15 +160,18 @@ public partial class BreakCracks : Node3D
         else
             GD.Print($"Breaking stages: {images.Count} loaded from {Folder}");
 
-        _textures = [.. images.Select(image => ImageTexture.CreateFromImage(WithMipmaps(image)))];
+        _textures = [.. images.Select(image => ImageTexture.CreateFromImage(Mask(image)))];
         return _textures;
     }
 
-    private static Image WithMipmaps(Image image)
+    /// <summary>The stage as a 1-bit mask: white where it is mostly opaque, clear elsewhere.</summary>
+    private static Image Mask(Image image)
     {
         var copy = (Image)image.Duplicate();
         copy.Convert(Image.Format.Rgba8);
-        copy.GenerateMipmaps();
+        for (var y = 0; y < copy.GetHeight(); y++)
+        for (var x = 0; x < copy.GetWidth(); x++)
+            copy.SetPixel(x, y, copy.GetPixel(x, y).A >= 0.5f ? Colors.White : Colors.Transparent);
         return copy;
     }
 
@@ -199,12 +213,12 @@ public partial class BreakCracks : Node3D
         return images;
     }
 
-    private sealed class Entry(object target, Node3D root, List<Decal> decals)
+    private sealed class Entry(object target, Node3D root, ShaderMaterial material)
     {
         /// <summary>What is cracking: a box of world cells (min, max), or a (node, cell) pair.</summary>
         public object Target { get; } = target;
         public Node3D Root { get; } = root;
-        public List<Decal> Decals { get; } = decals;
+        public ShaderMaterial Material { get; } = material;
         public float Progress { get; set; }
         public double Duration { get; set; }
         public int Stage { get; set; } = -1;
