@@ -29,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 20; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies; 19: impact damage shown as cracks; 20: new terrain, kinds of rock, ores and cave minerals
+    public const int ProtocolVersion = 21; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies; 19: impact damage shown as cracks; 20: new terrain, kinds of rock, ores and cave minerals; 21: water and lava
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -244,6 +244,7 @@ public partial class NetSession : Node
                 Rpc(MethodName.SandLanded, id);
         };
         Sand.Attach(World);
+        StartFluids();
 
         // Ground colliders only go around moving block bodies: players and items collide with the
         // ground on the cell grid (GridCollision), without the physics engine.
@@ -294,7 +295,7 @@ public partial class NetSession : Node
             if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != r)
                 continue;
             var surface = World!.Generator.SurfaceHeight(dx, dz);
-            var clear = true;
+            var clear = surface >= World.Topology.Settings.SeaLevel; // not at the bottom of the sea
             for (var y = 1; y <= headroom && clear; y++)
                 clear = !World.IsSolid(new BlockPos(dx, surface + y, dz));
             if (clear)
@@ -649,6 +650,7 @@ public partial class NetSession : Node
         {
             PressPlayers();
             CheckStrained();
+            StepFluids(delta);
         }
     }
 
@@ -775,7 +777,8 @@ public partial class NetSession : Node
 
     /// <summary>Every block and item name in registry order. Both sides must match exactly.</summary>
     private string[] ContentNames() =>
-        _content.Blocks.Select(e => "block " + e.Id).Concat(_content.Items.Select(e => "item " + e.Id)).ToArray();
+        _content.Blocks.Select(e => "block " + e.Id).Concat(_content.Items.Select(e => "item " + e.Id))
+            .Concat(_content.Fluids.Select(e => "fluid " + e.Id)).ToArray();
 
     private void SendChunk(long peer, Chunk chunk) =>
         RpcId(peer, MethodName.ChunkData, chunk.Pos.X, chunk.Pos.Y, chunk.Pos.Z, ChunkCodec.Encode(chunk, _content));

@@ -56,6 +56,12 @@ public partial class ChunkStreamer : Node3D
 
     public VoxelMesher Mesher => _mesher;
 
+    /// <summary>A chunk's terrain was drawn (first shown, or redrawn after an edit).</summary>
+    public event Action<ChunkPos>? ChunkShown;
+
+    /// <summary>A chunk went out of view.</summary>
+    public event Action<ChunkPos>? ChunkHidden;
+
     /// <summary>
     /// Rebuilds every shown chunk in the background (after a meshing setting changes). Old
     /// meshes and colliders stay until their replacements arrive, so nothing flickers or drops.
@@ -147,6 +153,7 @@ public partial class ChunkStreamer : Node3D
         {
             _views[pos].Free();
             _views.Remove(pos);
+            ChunkHidden?.Invoke(pos);
         }
     }
 
@@ -304,6 +311,7 @@ public partial class ChunkStreamer : Node3D
 
         var view = new ChunkView();
         _views[pos] = view;
+        ChunkShown?.Invoke(pos);
         if (mesh.IsEmpty)
             return;
         view.Mesh = CreateMesh(mesh, _materialRid, _cutoutRid);

@@ -23,7 +23,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
 /// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-trees[=oak|pine] --debug-bodies --debug-hitches --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
@@ -107,6 +107,33 @@ public partial class Main : Node3D
 
     private static string Address(string value) => string.IsNullOrEmpty(value) ? "127.0.0.1" : value;
 
+    /// <summary>
+    /// Debug: pours water from 5 m up, 8 m in front of the player, for a few seconds (a flood
+    /// running down the land), and lava 8 m to the right of it; they meet if the ground lets them.
+    /// </summary>
+    private void DemoFluids(VoxelWorld world, double seconds)
+    {
+        var feet = _player!.GlobalPosition;
+        var x = Mathf.FloorToInt(feet.X);
+        var z = Mathf.FloorToInt(feet.Z) - 8;
+        var water = new BlockPos(x, world.Generator.SurfaceHeight(x, z) + 5, z);
+        var lava = new BlockPos(x + 8, world.Generator.SurfaceHeight(x + 8, z) + 3, z);
+        var waterId = world.Content.FluidId(Core.Fluids.BaseFluids.WaterId);
+        var lavaId = world.Content.FluidId(Core.Fluids.BaseFluids.LavaId);
+        var timer = new Godot.Timer { WaitTime = 0.1, Autostart = true };
+        var left = (int)(seconds * 10);
+        timer.Timeout += () =>
+        {
+            _net.Fluids?.Pour(water, waterId, Core.Fluids.Fluid.Full);
+            if (left % 3 == 0)
+                _net.Fluids?.Pour(lava, lavaId, Core.Fluids.Fluid.Full);
+            if (--left <= 0)
+                timer.QueueFree();
+        };
+        AddChild(timer);
+        GD.Print($"Demo fluids: water at {water.X},{water.Y},{water.Z}, lava at {lava.X},{lava.Y},{lava.Z}");
+    }
+
     private void OnWorldReady(VoxelWorld world)
     {
         if (_args.ContainsKey("demo-edits") && _net.IsAuthority)
@@ -127,6 +154,7 @@ public partial class Main : Node3D
 
         var streamer = new ChunkStreamer(world, _net.Mesher) { Name = "Terrain" };
         AddChild(streamer);
+        AddChild(new FluidView(world, streamer) { Name = "Fluids" });
         var cracks = new BreakCracks(world) { Name = "Cracks" };
         AddChild(cracks);
         _net.Cracks = cracks;
@@ -184,6 +212,8 @@ public partial class Main : Node3D
             DemoCrush(world);
         if (_args.ContainsKey("demo-impact") && _net.IsAuthority)
             DemoImpact(world);
+        if (_args.TryGetValue("demo-fluids", out var fluidSeconds) && _net.IsAuthority)
+            DemoFluids(world, double.TryParse(fluidSeconds, CultureInfo.InvariantCulture, out var s) ? s : 3);
         if (_args.TryGetValue("physics-checks", out var checks) && _net.IsAuthority)
             AddChild(new PhysicsChecks(_net, world, _player, checks) { Name = "PhysicsChecks" });
         _walkPending = _args.ContainsKey("demo-walk");

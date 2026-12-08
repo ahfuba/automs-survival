@@ -13,6 +13,9 @@ public static class BaseItems
     public static readonly ResourceId StickId = ResourceId.Base("stick");
     public static readonly ResourceId WoodenPickaxeId = ResourceId.Base("wooden_pickaxe");
     public static readonly ResourceId StonePickaxeId = ResourceId.Base("stone_pickaxe");
+    public static readonly ResourceId BucketId = ResourceId.Base("bucket");
+    public static readonly ResourceId WaterBucketId = ResourceId.Base("water_bucket");
+    public static readonly ResourceId LavaBucketId = ResourceId.Base("lava_bucket");
 
     /// <summary>A slot holds 64 m³ (64,000 L) of a material.</summary>
     public const int MaterialStack = 64 * Grid.CellsPerBlock;
@@ -27,9 +30,13 @@ public static class BaseItems
             content.Items.Register(entry.Id, new ItemType { PlacesBlock = entry.Id, Measured = true, MaxStack = MaterialStack, Color = block.Color });
         }
 
-        content.Items.Register(StickId, new ItemType { Color = (0.45f, 0.32f, 0.18f) });
-        content.Items.Register(WoodenPickaxeId, new ItemType { Tool = new ToolInfo(Grid.BlockCells, BaseBlocks.MineablePickaxe, 2f), MaxStack = 1, Color = (0.55f, 0.40f, 0.24f) });
+        content.Items.Register(StickId, new ItemType { Buoyancy = 1.6f, Color = (0.45f, 0.32f, 0.18f) });
+        content.Items.Register(WoodenPickaxeId, new ItemType { Buoyancy = 1.3f, Tool = new ToolInfo(Grid.BlockCells, BaseBlocks.MineablePickaxe, 2f), MaxStack = 1, Color = (0.55f, 0.40f, 0.24f) });
         content.Items.Register(StonePickaxeId, new ItemType { Tool = new ToolInfo(Grid.BlockCells, BaseBlocks.MineablePickaxe, 4f), MaxStack = 1, Color = (0.48f, 0.48f, 0.50f) });
+
+        content.Items.Register(BucketId, new ItemType { Bucket = new BucketInfo(null), Buoyancy = 1.3f, MaxStack = 16, Color = (0.62f, 0.64f, 0.68f) });
+        content.Items.Register(WaterBucketId, new ItemType { Bucket = new BucketInfo(Fluids.BaseFluids.WaterId), MaxStack = 1, Color = (0.25f, 0.45f, 0.75f) });
+        content.Items.Register(LavaBucketId, new ItemType { Bucket = new BucketInfo(Fluids.BaseFluids.LavaId), MaxStack = 1, Color = (0.95f, 0.45f, 0.10f) });
 
         // Item tags mirror the block tags, so recipes can ask for "any logs" or "any planks".
         content.ItemTags.Define(BaseBlocks.Logs, [TagEntry.Parse("base:oak_log"), TagEntry.Parse("base:pine_log")]);

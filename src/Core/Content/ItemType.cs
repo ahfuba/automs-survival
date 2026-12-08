@@ -26,6 +26,15 @@ public sealed class ItemType
     /// <summary>What it does as a tool, if it is one. Held, it changes the size and speed of breaking.</summary>
     public ToolInfo? Tool { get; init; }
 
+    /// <summary>
+    /// A bucket: carries a cubic metre of a fluid. Empty (<see cref="BucketInfo.Fluid"/> null) it
+    /// scoops up the fluid aimed at; full, it pours it out.
+    /// </summary>
+    public BucketInfo? Bucket { get; init; }
+
+    /// <summary>How well it floats, dropped in water (above 1 floats). Null: its block's material, or it sinks.</summary>
+    public float? Buoyancy { get; init; }
+
     /// <summary>Placeholder color (same space as <see cref="BlockType.Color"/>) until item textures exist.</summary>
     public (float R, float G, float B) Color { get; init; } = (1f, 0f, 1f);
 }
@@ -38,3 +47,6 @@ public sealed class ItemType
 /// <param name="Mineable">The blocks it is for (<c>#base:mineable/pickaxe</c>); null for all.</param>
 /// <param name="Speed">How many times faster than the hand it breaks those blocks.</param>
 public sealed record ToolInfo(int Cells, Tags.TagKey? Mineable, float Speed);
+
+/// <param name="Fluid">The fluid it holds, or null for an empty bucket.</param>
+public sealed record BucketInfo(Ids.ResourceId? Fluid);

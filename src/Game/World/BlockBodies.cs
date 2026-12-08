@@ -122,12 +122,16 @@ public partial class BlockBodies : Node3D
     {
         _world = world;
         world.RegionChanged += OnRegionChanged;
+        world.FluidsChanged += OnFluidsChanged;
     }
 
     public override void _ExitTree()
     {
         if (_world is not null)
+        {
             _world.RegionChanged -= OnRegionChanged;
+            _world.FluidsChanged -= OnFluidsChanged;
+        }
     }
 
     /// <summary>
@@ -395,7 +399,10 @@ public partial class BlockBodies : Node3D
             if (rigid.Freeze == ready)
                 rigid.Freeze = !ready;
             if (!rigid.Freeze)
+            {
                 KeepTipping(body);
+                Float(body);
+            }
             if (rigid.Sleeping && !body.CrushedBuried)
             {
                 body.CrushedBuried = true;

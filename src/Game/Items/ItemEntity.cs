@@ -110,7 +110,7 @@ public partial class ItemEntity : Node3D
     private static Vector3 G(System.Numerics.Vector3 v) => new(v.X, v.Y, v.Z);
 
     /// <summary>One physics tick (called by <see cref="ItemSync"/> on the server).</summary>
-    public void Step(GridCollision grid, PhysicsDirectSpaceState3D space, float dt)
+    public void Step(GridCollision grid, PhysicsDirectSpaceState3D space, float dt, Core.World.VoxelWorld? world = null)
     {
         if (Resting)
             return;
@@ -118,6 +118,7 @@ public partial class ItemEntity : Node3D
         var v = LinearVelocity;
         v.Y -= Gravity * dt;
         v *= 1 - AirDrag * dt;
+        var floating = world is not null && Float(world, half, ref v, dt);
 
         var box = Box.Around(N(Position), N(half));
         var move = grid.Move(box, N(v * dt));
@@ -177,13 +178,37 @@ public partial class ItemEntity : Node3D
         LinearVelocity = v;
 
         // Asleep once it has lain still for a moment.
-        _restFor = grounded && v.LengthSquared() < RestSpeed * RestSpeed ? _restFor + dt : 0;
+        _restFor = grounded && !floating && v.LengthSquared() < RestSpeed * RestSpeed ? _restFor + dt : 0;
         if (_restFor > 0.4f)
         {
             Quaternion = FlatTo(Quaternion);
             LinearVelocity = AngularVelocity = Vector3.Zero;
             Sleeping = true;
         }
+    }
+
+    /// <summary>
+    /// In a liquid: lifted by what it pushes aside (it floats if its material does), slowed, and
+    /// carried a little downhill by a stream. Returns whether it is in one.
+    /// </summary>
+    private bool Float(Core.World.VoxelWorld world, Vector3 half, ref Vector3 v, float dt)
+    {
+        var cell = Cells.At(Position);
+        var fluid = world.PeekFluid(cell);
+        if (fluid.IsEmpty)
+            return false;
+        var covered = !world.PeekFluid(cell with { Y = cell.Y + 1 }).IsEmpty;
+        var surface = cell.Y + (covered ? 1f : Core.Meshing.FluidMesher.Height(fluid));
+        var under = Mathf.Clamp((surface - (Position.Y - half.Y)) / (2 * half.Y), 0f, 1f);
+        if (under <= 0)
+            return false;
+        var kind = _content.FluidType(fluid.Type);
+        var item = _content.Item(Stack.Item);
+        var buoyancy = item.Buoyancy
+            ?? (item.PlacesBlock is { } block ? _content.Block(_content.BlockId(block)).Material.Buoyancy : 0.5f);
+        v.Y += Gravity * buoyancy * kind.Density * under * dt;
+        v *= Mathf.Exp(-kind.Drag * 4f * under * dt);
+        return true;
     }
 
     /// <summary>

@@ -1,3 +1,5 @@
+using Automs.Core.Fluids;
+
 namespace Automs.Core.World;
 
 /// <summary>
@@ -15,6 +17,7 @@ public sealed class Chunk
     private ulong[]? _worked; // a bit per cell, null while no cell was worked
     private byte[]? _rotations; // null while every cell has rotation 0
     private byte[]? _shapes; // null while every cell has shape 0 (a whole block; see Branches)
+    private ushort[]? _fluids; // packed Fluid per cell; null while the chunk holds none
 
     public Chunk(ChunkPos pos, int size)
     {
@@ -44,8 +47,8 @@ public sealed class Chunk
     /// Rebuilds a chunk read from a save file. It counts as modified (it differs from the
     /// generator) but not unsaved. With <paramref name="cells"/> null, every cell is <paramref name="uniform"/>.
     /// </summary>
-    public static Chunk FromSave(ChunkPos pos, int size, ushort[]? cells, bool[]? worked, byte[]? rotations = null, ushort uniform = 0, byte[]? shapes = null) =>
-        new(pos, size) { _cells = cells, _uniform = cells is null ? uniform : (ushort)0, _worked = Pack(worked), _rotations = rotations, _shapes = shapes, IsModified = true };
+    public static Chunk FromSave(ChunkPos pos, int size, ushort[]? cells, bool[]? worked, byte[]? rotations = null, ushort uniform = 0, byte[]? shapes = null, ushort[]? fluids = null) =>
+        new(pos, size) { _cells = cells, _uniform = cells is null ? uniform : (ushort)0, _worked = Pack(worked), _rotations = rotations, _shapes = shapes, _fluids = fluids, IsModified = true };
 
     private static ulong[]? Pack(bool[]? flags)
     {
@@ -72,6 +75,27 @@ public sealed class Chunk
 
     /// <summary>A cell's shape: how thick a branch is (<see cref="Branches"/>); 0 for a whole block.</summary>
     public byte GetShape(int x, int y, int z) => _shapes is null ? (byte)0 : _shapes[Index(x, y, z)];
+
+    /// <summary>The fluid in every cell (packed <see cref="Fluid"/>s), for saving and drawing. Null when there is none.</summary>
+    public ushort[]? Fluids => _fluids;
+
+    public Fluid GetFluid(int index) => _fluids is null ? Fluid.None : new Fluid(_fluids[index]);
+
+    public Fluid GetFluid(int x, int y, int z) => GetFluid(Index(x, y, z));
+
+    /// <summary>Changes the fluid in a cell (a flow, a bucket). Marks the chunk changed; returns false if nothing changed.</summary>
+    public bool SetFluid(int index, Fluid fluid)
+    {
+        if (GetFluid(index) == fluid)
+            return false;
+        (_fluids ??= new ushort[Volume])[index] = fluid.Packed;
+        IsModified = true;
+        NeedsSave = true;
+        return true;
+    }
+
+    /// <summary>Used by the generator: the fluid array (seas, lava), made if needed.</summary>
+    public ushort[] AllocateFluidsForGeneration() => _fluids ??= new ushort[Volume];
 
     /// <summary>The worked flags for saving, one per cell (made on request). Null when no cell was worked.</summary>
     public bool[]? WorkedFlags

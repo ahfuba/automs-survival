@@ -1,4 +1,5 @@
 using Automs.Core.Content;
+using Automs.Core.Fluids;
 using Automs.Core.Ids;
 using Automs.Core.World;
 
@@ -14,17 +15,21 @@ namespace Automs.Core.Saving;
 /// the cells as runs (run count, then per run a length and a palette index), or nothing more for
 /// a chunk that is one block all through; then, if any, the worked flags as runs of alternating
 /// false/true lengths, the rotations as runs of (length, rotation), and the shapes (branch
-/// thickness, see <see cref="Branches"/>) as runs of (length, shape). Terrain is mostly long
-/// runs, so a chunk is usually a few hundred bytes. Older versions (other grids) are not read.
+/// thickness, see <see cref="Branches"/>) as runs of (length, shape). Version 6 adds the fluids:
+/// a palette of fluid names, then runs of (length, fluid, amount). Terrain is mostly long runs,
+/// so a chunk is usually a few hundred bytes. Version 5 (no fluids) is still read; older
+/// versions (other grids) are not.
 /// </remarks>
 public static class ChunkCodec
 {
-    public const byte Version = 5;
+    public const byte Version = 6;
+    private const byte NoFluidsVersion = 5;
 
     private const byte HasCells = 1;
     private const byte HasWorked = 2;
     private const byte HasRotations = 4;
     private const byte HasShapes = 8;
+    private const byte HasFluids = 16;
 
     public static byte[] Encode(Chunk chunk, GameContent content)
     {
@@ -36,6 +41,7 @@ public static class ChunkCodec
         var worked = chunk.WorkedFlags is { } w && Array.Exists(w, b => b) ? w : null;
         var rotations = chunk.Rotations is { } r && Array.Exists(r, b => b != 0) ? r : null;
         var shapes = chunk.Shapes is { } ph && Array.Exists(ph, b => b != 0) ? ph : null;
+        var fluids = chunk.Fluids is { } fl && Array.Exists(fl, f => f != 0) ? fl : null;
 
         // Palette: each distinct runtime ID once, written by name.
         var paletteIndex = new Dictionary<ushort, ushort>();
@@ -54,7 +60,7 @@ public static class ChunkCodec
         foreach (var id in palette)
             writer.Write(content.Blocks.Get(id).Id.ToString());
 
-        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0) | (rotations is not null ? HasRotations : 0) | (shapes is not null ? HasShapes : 0)));
+        writer.Write((byte)((cells is not null ? HasCells : 0) | (worked is not null ? HasWorked : 0) | (rotations is not null ? HasRotations : 0) | (shapes is not null ? HasShapes : 0) | (fluids is not null ? HasFluids : 0)));
 
         if (cells is not null)
         {
@@ -87,6 +93,23 @@ public static class ChunkCodec
             WriteByteRuns(writer, rotations);
         if (shapes is not null)
             WriteByteRuns(writer, shapes);
+        if (fluids is not null)
+        {
+            // Fluids by name too: type numbers follow registration order.
+            var types = fluids.Select(f => new Fluid(f).Type).Where(t => t != 0).Distinct().ToList();
+            writer.Write((byte)types.Count);
+            foreach (var type in types)
+                writer.Write(content.Fluids.Get(type - 1).Id.ToString());
+            var runs = Runs(fluids.Length, i => fluids[i]);
+            writer.Write7BitEncodedInt(runs.Count);
+            foreach (var (length, value) in runs)
+            {
+                var fluid = new Fluid((ushort)value);
+                writer.Write7BitEncodedInt(length);
+                writer.Write((byte)(fluid.IsEmpty ? 0 : types.IndexOf(fluid.Type) + 1));
+                writer.Write((ushort)fluid.Amount);
+            }
+        }
 
         writer.Flush();
         return stream.ToArray();
@@ -143,7 +166,7 @@ public static class ChunkCodec
     {
         using var reader = new BinaryReader(new MemoryStream(data));
         var version = reader.ReadByte();
-        if (version != Version)
+        if (version != Version && version != NoFluidsVersion)
             throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads {Version}.");
 
         var paletteCount = reader.ReadUInt16();
@@ -215,11 +238,34 @@ public static class ChunkCodec
         var rotations = (flags & HasRotations) != 0 ? ReadByteRuns(reader, volume, pos, "rotation") : null;
         var shapes = (flags & HasShapes) != 0 ? ReadByteRuns(reader, volume, pos, "shape") : null;
 
+        ushort[]? fluids = null;
+        if ((flags & HasFluids) != 0)
+        {
+            // Fluids whose names are no longer registered dry up.
+            var count = reader.ReadByte();
+            var types = new byte[count + 1];
+            for (var i = 1; i <= count; i++)
+                types[i] = ResourceId.TryParse(reader.ReadString(), out var id) && content.Fluids.TryGet(id, out var entry) ? (byte)(entry.RuntimeId + 1) : (byte)0;
+            fluids = new ushort[volume];
+            var runs = reader.Read7BitEncodedInt();
+            var at = 0;
+            for (var r = 0; r < runs; r++)
+            {
+                var length = reader.Read7BitEncodedInt();
+                var type = reader.ReadByte();
+                var amount = reader.ReadUInt16();
+                if (length < 0 || at + length > volume || type > count)
+                    throw new InvalidDataException($"Chunk {pos} has bad fluid runs.");
+                Array.Fill(fluids, Fluid.Of(types[type], amount).Packed, at, length);
+                at += length;
+            }
+        }
+
         if (cells is null && (worked is not null || rotations is not null || shapes is not null))
         {
             cells = new ushort[volume];
             Array.Fill(cells, uniform);
         }
-        return Chunk.FromSave(pos, size, cells, worked, rotations, uniform, shapes);
+        return Chunk.FromSave(pos, size, cells, worked, rotations, uniform, shapes, fluids);
     }
 }

@@ -68,6 +68,7 @@ public partial class ItemSync : Node3D
     {
         _world = world;
         world.RegionChanged += OnRegionChanged;
+        world.FluidsChanged += OnFluidsChanged;
         if (Draw)
             ItemModel.Prewarm(_content);
     }
@@ -75,7 +76,10 @@ public partial class ItemSync : Node3D
     public override void _ExitTree()
     {
         if (_world is not null)
+        {
             _world.RegionChanged -= OnRegionChanged;
+            _world.FluidsChanged -= OnFluidsChanged;
+        }
     }
 
     // â”€â”€ Server: creating items â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
@@ -160,7 +164,7 @@ public partial class ItemSync : Node3D
             if (e.Freeze == ready)
                 e.Freeze = !ready;
             if (grid is not null)
-                e.Step(grid, space, (float)delta);
+                e.Step(grid, space, (float)delta, _world);
             PressOnBody(e);
             if (e.Model is not null)
                 e.Model.Visible = !Blinking(e.Age);
@@ -348,6 +352,17 @@ public partial class ItemSync : Node3D
     private static Vector4[] Rotations(List<ItemEntity> list) => list.Select(e => Pack(e.Quaternion)).ToArray();
 
     /// <summary>When the ground changes, items nearby wake up and fall or settle again.</summary>
+    /// <summary>Liquid reaching an item at rest wakes it, so it floats off or sinks.</summary>
+    private void OnFluidsChanged(IReadOnlyCollection<BlockPos> changed)
+    {
+        if (!IsServer || _entities.Count == 0)
+            return;
+        var cells = changed as ISet<BlockPos> ?? changed.ToHashSet();
+        foreach (var e in _entities.Values)
+            if (e.Resting && !e.Freeze && cells.Contains(Cells.At(e.Position)))
+                e.Wake();
+    }
+
     private void OnRegionChanged(BlockPos min, BlockPos max)
     {
         if (!IsServer || _world is null)

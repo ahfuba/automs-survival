@@ -296,6 +296,7 @@ public partial class PlayerController : CharacterBody3D
         else if (input.Y >= 0 || Sneaking)
             Sprinting = false;
 
+        SenseFluids();
         var velocity = _velocity;
         var jumped = false;
         if (Flying)
@@ -311,7 +312,7 @@ public partial class PlayerController : CharacterBody3D
         }
         else
         {
-            var speed = (Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed) * (InsideBody ? StuckSpeedScale : 1f);
+            var speed = (Sneaking ? SneakSpeed : Sprinting ? SprintSpeed : WalkSpeed) * (InsideBody ? StuckSpeedScale : 1f) * WadeScale();
             var control = _grounded ? 1f : 0.3f;
             var target = wish * speed;
             velocity.X = Mathf.Lerp(velocity.X, target.X, Mathf.Min(1, 12 * control * dt));
@@ -322,8 +323,11 @@ public partial class PlayerController : CharacterBody3D
                 velocity.Y = JumpVelocity;
                 jumped = true;
             }
-            else if (Sneaking && _grounded)
+            else if (Sneaking && _grounded && InFluid is null)
                 StopAtEdges(grid, ref velocity, dt);
+            var space = !InputBlocked && Input.IsKeyPressed(Key.Space);
+            if (!jumped)
+                Swim(ref velocity, dt, up: space, down: shift);
         }
 
         var wasGrounded = _grounded;
@@ -339,6 +343,10 @@ public partial class PlayerController : CharacterBody3D
             velocity.Z = 0;
         if (move.HitY)
             velocity.Y = 0;
+        // Swimming into a bank with Space held: climb out over it.
+        if (!Flying && InFluid is { Swim: > 0 } && Submerged > 0.15f && (move.HitX || move.HitZ)
+            && !InputBlocked && Input.IsKeyPressed(Key.Space))
+            velocity.Y = Mathf.Max(velocity.Y, JumpVelocity * 0.75f);
         var landed = move.Landed;
 
         // Walking off a step down: stay on the ground rather than drop off it.
@@ -476,6 +484,13 @@ public partial class PlayerController : CharacterBody3D
             return;
         }
         StopBreaking();
+        if (aiming && _actionCooldown <= 0 && Input.IsMouseButtonPressed(MouseButton.Right) &&
+            _net.LocalInventory[SelectedSlot] is { IsEmpty: false } held && _world.Content.Item(held.Item).Bucket is { } bucket)
+        {
+            UseBucket(bucket);
+            _actionCooldown = ActionRepeat;
+            return;
+        }
         if (aiming && Target is null && BodyTarget is { } onBody && _actionCooldown <= 0 && Input.IsMouseButtonPressed(MouseButton.Right))
         {
             PlaceAgainstBody(onBody);

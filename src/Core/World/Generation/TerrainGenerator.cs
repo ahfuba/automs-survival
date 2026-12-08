@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Automs.Core.Content;
+using Automs.Core.Fluids;
 
 namespace Automs.Core.World.Generation;
 
@@ -25,6 +26,9 @@ namespace Automs.Core.World.Generation;
 /// quartz geodes in a calcite shell, and in the caves dripstone hanging and standing, and
 /// flowstone over limestone floors. <b>On top</b>: boulders, rock spires in rocky country, and
 /// trees (<see cref="TreeGenerator"/>).</para>
+/// <para><b>Fluids</b>: seas fill every open cell at or below sea level over the ground; lava pools
+/// in the caves just above the bedrock. The fluid simulation treats generated sea as a reservoir
+/// (<see cref="IsSea"/>).</para>
 /// <para>One set of rules (<see cref="TerrainAt"/>) serves a whole chunk and a single cell: a
 /// chunk reads its noise and shapes from precomputed patches, a cell computes them, and both
 /// give the same answer.</para>
@@ -42,6 +46,7 @@ public sealed partial class TerrainGenerator
     private const int BedrockThickness = 4 * Grid.CellsPerMeter;
     private const int BeachHeight = 1 * Grid.CellsPerMeter; // sand up to this far above sea level
     private const int SandstoneDepth = 3 * Grid.CellsPerMeter; // under beach sand
+    private const int LavaDepth = 20 * Grid.CellsPerMeter; // caves this close to the bottom hold lava
 
     private readonly WorldSettings _settings;
     private readonly ulong _seed;
@@ -51,6 +56,7 @@ public sealed partial class TerrainGenerator
     private readonly ushort _grass, _dirt, _sand, _stone, _deepslate, _bedrock;
     private readonly ushort _granite, _limestone, _basalt, _marble, _sandstone;
     private readonly ushort _calcite, _flowstone, _dripstone, _quartz;
+    private readonly Fluid _water, _lava;
     private readonly bool[] _rock;      // kinds of rock: hosts for ores and geodes
     private readonly bool[] _treeBlock; // logs and leaves: what trees may grow over
 
@@ -102,6 +108,8 @@ public sealed partial class TerrainGenerator
         _flowstone = content.BlockId(BaseBlocks.FlowstoneId);
         _dripstone = content.BlockId(BaseBlocks.DripstoneId);
         _quartz = content.BlockId(BaseBlocks.QuartzCrystalId);
+        _water = Fluid.Of(content.FluidId(BaseFluids.WaterId), Fluid.Full);
+        _lava = Fluid.Of(content.FluidId(BaseFluids.LavaId), Fluid.Full);
 
         _rock = new bool[content.Blocks.Count];
         foreach (var id in new[] { _stone, _deepslate, _granite, _limestone, _basalt, _marble, _sandstone })
@@ -155,6 +163,25 @@ public sealed partial class TerrainGenerator
         return (Trees.BlockAt(x, y, z), 0);
     }
 
+    /// <summary>The generated fluid in a cell (ignores player edits and flows).</summary>
+    public Fluid FluidAt(int x, int y, int z) =>
+        CellAt(x, y, z).Id != GameContent.Air ? Fluid.None : FluidRule(new PointSource(this), x, y, z);
+
+    /// <summary>
+    /// Whether a cell is part of the generated sea: at or below sea level, over the ground. The
+    /// sea is a reservoir: taking water out of it barely lowers it, so it is topped up.
+    /// </summary>
+    public bool IsSea(int x, int y, int z) => y <= _settings.SeaLevel && y > SurfaceHeight(x, z);
+
+    private Fluid FluidRule(ISource s, int x, int y, int z)
+    {
+        if (IsSea(x, y, z))
+            return _water;
+        if (y <= _settings.MinY + LavaDepth && CaveAir(s, x, y, z))
+            return _lava;
+        return Fluid.None;
+    }
+
     public Chunk Generate(ChunkPos pos)
     {
         var size = _settings.ChunkSize;
@@ -169,6 +196,8 @@ public sealed partial class TerrainGenerator
             FillTerrain(chunk, source, baseX, baseZ, minY, maxY);
         PlaceFormations(chunk, source, baseX, baseZ, minY, maxY);
         PlaceTrees(chunk, baseX, baseZ, minY, maxY);
+        if (minY <= _settings.SeaLevel)
+            PlaceFluids(chunk, source, baseX, baseZ, minY, maxY);
         chunk.CompactAfterGeneration();
         return chunk;
     }
@@ -195,6 +224,22 @@ public sealed partial class TerrainGenerator
                 if (shape != 0)
                     chunk.AllocateShapesForGeneration()[index] = shape;
             }
+        }
+    }
+
+    private void PlaceFluids(Chunk chunk, ChunkSource source, int baseX, int baseZ, int minY, int maxY)
+    {
+        var size = _settings.ChunkSize;
+        for (var z = 0; z < size; z++)
+        for (var x = 0; x < size; x++)
+        for (var y = minY; y <= maxY; y++)
+        {
+            var index = chunk.Index(x, y - minY, z);
+            if (chunk.Get(index) != GameContent.Air)
+                continue;
+            var fluid = FluidRule(source, baseX + x, y, baseZ + z);
+            if (!fluid.IsEmpty)
+                chunk.AllocateFluidsForGeneration()[index] = fluid.Packed;
         }
     }
 

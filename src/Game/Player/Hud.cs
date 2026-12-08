@@ -17,6 +17,7 @@ public partial class Hud : CanvasLayer
     private readonly GameContent _content;
     private Label _status = null!;
     private ColorRect _suffocation = null!;
+    private ColorRect _underFluid = null!;
     private HotbarView _hotbar = null!;
 
     public Hud(PlayerController player, NetSession net, GameContent content)
@@ -58,6 +59,10 @@ public partial class Hud : CanvasLayer
         _status.AddThemeFontSizeOverride("font_size", 20);
         AddChild(_status);
 
+        _underFluid = new ColorRect { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
+        _underFluid.SetAnchorsPreset(Control.LayoutPreset.FullRect);
+        AddChild(_underFluid);
+        MoveChild(_underFluid, 0); // under the hotbar and crosshair
         _suffocation = new ColorRect { Visible = false, MouseFilter = Control.MouseFilterEnum.Ignore };
         _suffocation.SetAnchorsPreset(Control.LayoutPreset.FullRect);
         AddChild(_suffocation);
@@ -95,6 +100,16 @@ public partial class Hud : CanvasLayer
         _notice.Visible = _noticeLeft > 0;
         _notice.Modulate = new Color(1, 1, 1, (float)Math.Clamp(_noticeLeft, 0, 1)); // fades out over the last second
         _status.Visible = !_player.TerrainReady;
+        // Eyes under a liquid: the view takes its colour (lava all but hides everything).
+        if (_player.EyesIn is { } fluid)
+        {
+            _underFluid.Visible = true;
+            var (r, g, b) = fluid.Color;
+            _underFluid.Color = new Color(r * 0.6f, g * 0.6f, b * 0.6f, fluid.Glows ? 0.9f : 0.25f + 0.4f * fluid.Opacity);
+        }
+        else
+            _underFluid.Visible = false;
+
         // Suffocating inside a block body: the view darkens, pulsing like held breath.
         var s = _player.Suffocation;
         _suffocation.Visible = s > 0;

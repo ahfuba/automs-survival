@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using Automs.Core.Content;
+using Automs.Core.Fluids;
 using Automs.Core.Saving;
 using Automs.Core.World.Generation;
 
@@ -42,6 +43,68 @@ public sealed class VoxelWorld
     /// event per edit, however many cells it changed (a 1 m break changes 64).
     /// </summary>
     public event Action<BlockPos, BlockPos>? RegionChanged;
+
+    /// <summary>Raised after fluids changed (a flow step, a bucket): the cells that changed.</summary>
+    public event Action<IReadOnlyCollection<BlockPos>>? FluidsChanged;
+
+    /// <summary>
+    /// Raised when a solid block was put where there was fluid: the cell and the fluid it pushed
+    /// out (which the fluid simulation puts somewhere else, so none is lost).
+    /// </summary>
+    public event Action<BlockPos, Fluid>? FluidDisplaced;
+
+    /// <summary>The fluid in a cell (none outside the world).</summary>
+    /// <summary>The fluid in a cell if its chunk is loaded; none otherwise (never generates).</summary>
+    public Fluid PeekFluid(BlockPos pos)
+    {
+        if (!Topology.Contains(pos))
+            return Fluid.None;
+        pos = Topology.Canonicalize(pos);
+        if (!_chunks.TryGetValue(Topology.ChunkOf(pos), out var chunk))
+            return Fluid.None;
+        var (x, y, z) = Topology.LocalInChunk(pos);
+        return chunk.GetFluid(x, y, z);
+    }
+
+    public Fluid GetFluid(BlockPos pos)
+    {
+        if (!Topology.Contains(pos))
+            return Fluid.None;
+        pos = Topology.Canonicalize(pos);
+        var (x, y, z) = Topology.LocalInChunk(pos);
+        return GetOrGenerate(Topology.ChunkOf(pos)).GetFluid(x, y, z);
+    }
+
+    /// <summary>
+    /// Sets the fluid in a cell without raising <see cref="FluidsChanged"/> (raise it once for a
+    /// batch with <see cref="RaiseFluids"/>). No fluid goes into solid cells. Returns whether it changed.
+    /// </summary>
+    public bool WriteFluid(BlockPos pos, Fluid fluid)
+    {
+        if (!Topology.Contains(pos))
+            return false;
+        pos = Topology.Canonicalize(pos);
+        var chunk = GetOrGenerate(Topology.ChunkOf(pos));
+        var (x, y, z) = Topology.LocalInChunk(pos);
+        if (!fluid.IsEmpty && Content.IsSolid(chunk.Get(x, y, z)))
+            return false;
+        return chunk.SetFluid(chunk.Index(x, y, z), fluid);
+    }
+
+    /// <summary>Sets the fluid in one cell and raises <see cref="FluidsChanged"/>.</summary>
+    public bool SetFluid(BlockPos pos, Fluid fluid)
+    {
+        if (!WriteFluid(pos, fluid))
+            return false;
+        FluidsChanged?.Invoke([Topology.Canonicalize(pos)]);
+        return true;
+    }
+
+    public void RaiseFluids(IReadOnlyCollection<BlockPos> changed)
+    {
+        if (changed.Count > 0)
+            FluidsChanged?.Invoke(changed);
+    }
 
     /// <summary>Whether a chunk position lies inside the world's vertical and north–south bounds (and east–west unless wrapping).</summary>
     public bool ChunkExists(ChunkPos pos)
@@ -202,6 +265,13 @@ public sealed class VoxelWorld
         if (old == id && chunk.GetRotation(x, y, z) == rotation && chunk.GetShape(x, y, z) == shape)
             return false;
         chunk.Set(x, y, z, id, worked, rotation, shape);
+        if (Content.IsSolid(id) && chunk.GetFluid(x, y, z) is { IsEmpty: false } fluid)
+        {
+            // A block put into water pushes it out.
+            chunk.SetFluid(chunk.Index(x, y, z), Fluid.None);
+            FluidDisplaced?.Invoke(pos, fluid);
+            FluidsChanged?.Invoke([pos]);
+        }
         return true;
     }
 

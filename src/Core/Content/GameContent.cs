@@ -34,6 +34,7 @@ public sealed class GameContent
         ItemTags = new TagSet<ItemType>(Items);
         Recipes = new Registry<Recipe>(ResourceId.Base("recipe"));
         Materials = new Registry<PhysicsMaterial>(ResourceId.Base("material"));
+        Fluids = new Registry<Fluids.FluidType>(ResourceId.Base("fluid"));
     }
 
     public Registry<BlockType> Blocks { get; }
@@ -44,6 +45,9 @@ public sealed class GameContent
     /// <summary>Physical materials (see <see cref="PhysicsMaterials"/>); blocks point at these.</summary>
     public Registry<PhysicsMaterial> Materials { get; }
 
+    /// <summary>Liquids (see <see cref="Fluids.BaseFluids"/>). A fluid's type number in a cell is its runtime ID + 1.</summary>
+    public Registry<Fluids.FluidType> Fluids { get; }
+
     /// <summary>Air is always runtime ID 0, so a zero-filled chunk is empty.</summary>
     public const ushort Air = 0;
 
@@ -52,6 +56,7 @@ public sealed class GameContent
         var content = new GameContent();
         PhysicsMaterials.Register(content);
         BaseBlocks.Register(content);
+        Automs.Core.Fluids.BaseFluids.Register(content);
         BaseItems.Register(content);
         BaseRecipes.Register(content);
         content.Freeze();
@@ -64,6 +69,7 @@ public sealed class GameContent
         Items.Freeze();
         Recipes.Freeze();
         Materials.Freeze();
+        Fluids.Freeze();
         var errors = BlockTags.Bind().Concat(ItemTags.Bind()).ToList();
         if (Blocks.Count > ushort.MaxValue)
             errors.Add("Too many block types.");
@@ -105,11 +111,39 @@ public sealed class GameContent
         foreach (var recipe in Recipes)
             errors.AddRange(recipe.Value.Resolve(this).Select(e => $"Recipe {recipe.Id}: {e}."));
 
+        if (Fluids.Count > Automs.Core.Fluids.Fluid.MaxTypes)
+            errors.Add("Too many fluids.");
+        _fluids = [null!, .. Fluids.Select(e => e.Value)];
+        _fluidReactions = new (byte, ushort, ushort)[_fluids.Length];
+        foreach (var entry in Fluids)
+            if (entry.Value.Reacts is { } reacts)
+            {
+                if (!Fluids.TryGet(reacts.Other, out var other) || !Blocks.TryGet(reacts.BecomesWhenFull, out var full) || !Blocks.TryGet(reacts.BecomesWhenShallow, out var shallow))
+                    errors.Add($"Fluid {entry.Id} reacts with something not registered.");
+                else
+                    _fluidReactions[entry.RuntimeId + 1] = ((byte)(other.RuntimeId + 1), (ushort)full.RuntimeId, (ushort)shallow.RuntimeId);
+            }
+
         if (errors.Count > 0)
             throw new InvalidOperationException("Content errors:\n" + string.Join("\n", errors));
     }
 
     public ushort BlockId(ResourceId id) => (ushort)Blocks.Get(id).RuntimeId;
+
+    /// <summary>A fluid's type number as cells store it (runtime ID + 1; 0 is no fluid).</summary>
+    public byte FluidId(ResourceId id) => (byte)(Fluids.Get(id).RuntimeId + 1);
+
+    /// <summary>A fluid by its type number (1 and up).</summary>
+    public Fluids.FluidType FluidType(byte type) => _fluids[type];
+
+    /// <summary>
+    /// What a fluid does where it meets another: the other fluid's type number (0 for none) and the
+    /// block a full or a shallow cell of it becomes.
+    /// </summary>
+    public (byte Other, ushort Full, ushort Shallow) FluidReaction(byte type) => _fluidReactions[type];
+
+    private Fluids.FluidType[] _fluids = [];
+    private (byte Other, ushort Full, ushort Shallow)[] _fluidReactions = [];
 
     public BlockType Block(ushort runtimeId) => _blocks[runtimeId];
 

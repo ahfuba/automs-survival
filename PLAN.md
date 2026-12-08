@@ -190,6 +190,17 @@ Minecraft's water is "source" based: one source block makes endless flowing bloc
 
 **Floating:** boats and other build grids float through buoyancy from their hull volume against the water level. Hulls are watertight (flooding could come later).
 
+**Built so far (liquids, 2026-12-08)**
+- Water and lava are data (`FluidType`: flow rate, the smallest amount that still spreads, drag, how well you can swim in it, density, colour, glow, reactions). A cell holds 0–1000 L, packed with its fluid in 16 bits beside the block; chunks save it by fluid name.
+- The server simulates (`FluidSimulation`), 20 steps a second, only active cells, at most 30,000 a step. A step lets a cell fall as far as there's room, then share with its lower neighbours on the four sides. A cell resting on the same fluid waits while the layer under it can still spread, so a tall pour fills a basin from the bottom instead of running over its rim. Below the smallest amount (40 L for water) a film stays a puddle, but still runs off any edge; thin water puddles dry up slowly. Lava moves every 6th step.
+- The generated sea is a reservoir: a sea cell that loses water refills, so the sea never drains and digging into it floods. Lava fills the deepest caves (the bottom 20 m of the world).
+- Lava touching water sets: basalt where the lava was at least half deep, cobblestone where it was a thin flow; some of the water boils off. A block placed into a liquid pushes it into the nearest open cells.
+- Clients get the cells that changed, a message per chunk, ten times a second. Untouched seas come from the seed like the terrain.
+- Drawn apart from the terrain, a mesh per chunk: each top corner the average of the cells around it, so streams slope; water shows what's behind it with reds fading first, and deep water goes dark blue; lava glows under a moving crust.
+- Players swim (Space up, Shift down, climb out over a bank), wade slowly through lava, are pushed along by streams, and see the liquid's colour with their eyes under. Buckets scoop up and pour a cubic metre (creative buckets never empty).
+- Items and block bodies float by their material's buoyancy times the liquid's density, with drag: logs and planks float, stone sinks slowly.
+- Not yet: pressure (water rising up the far side of a U-bend), springs and rain, flow pushing block bodies, drowning and burning (no health yet), gases.
+
 ### Base engine systems
 
 The foundations everything else is built on:
