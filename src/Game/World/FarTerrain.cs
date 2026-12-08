@@ -568,5 +568,6 @@ public partial class FarTerrain : Node3D
         var o = new Vector2I(origin.Item1, origin.Item2);
         _ground.SetShaderParameter("mask_origin", o);
         _water.SetShaderParameter("mask_origin", o);
+        _treeBlocks.SetShaderParameter("mask_origin", o);
     }
 }
