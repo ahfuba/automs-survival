@@ -111,7 +111,7 @@ Elements can move between placements: a section of wall drops off and becomes a 
   - **Landforms (reworked 2026-12-08, see `Landforms.cs`):** one slow "how far inland" field shapes the world, with a finer ripple for bays, coves and headlands. About a third of it is sea.
     - **Sea floor:** a continental shelf from the shore down to about −10 m, a slope to −55 m, then a deep floor to about −70 m (median depth about 30 m). Gravel, clay or sand beds more than 6 m down.
     - **Coasts:** most are gentle, with a sand beach 1–2.5 m high; along some the land stands up as a sea-cliff plateau 8–18 m high.
-    - **Land:** lowlands to about 16 m, uplands to about 34 m, mountains only well inland (land median about 14 m, 90th percentile about 95 m, peaks to about 170 m).
+    - **Land:** lowlands to about 16 m, uplands to about 34 m, then whatever the biome makes of it (below): land median about 20 m, 90th percentile about 135 m, the great ranges 400–590 m.
     - **Rivers (2026-12-08, see `Rivers.cs`):** networks routed downhill on a 32 m grid from springs in the hills to the sea (steepest way down; out of a hollow over a low rim; given up if they can't reach the sea within 2.8 km). Tributaries join; a river widens and deepens downstream with what its springs and the small streams along it bring: 4 m across at a spring, about 10 m near the sea, up to 16 m where rivers meet. The water's surface never rises downstream: it follows the land and cuts gorges through rises; where the land drops off a cliff or terrace it drops at once (a waterfall, with a plunge pool). They run in pools and drops: a sill under the water at each drop's lip, so every reach holds a pool and only its top spills on (rapids in steep country). Banks two metres over the water (levees where the land is lower), valleys back up to the land, meanders from warped distances. Lakes keep away from rivers.
     - **Lakes:** in hollows of the lowlands and uplands, 18–52 m across and 3–10 m deep, with a lip all round so the water stays in; finite water (not a reservoir), banks of sand or clay.
     - **Kept watertight:** caves stay under the deepest sea floor along coasts, 20 m down near rivers and well under a lake's bed; ravines don't cut low ground or lakes. Checked by a leak test over lakes, coasts and rivers.
@@ -124,10 +124,14 @@ Elements can move between placements: a section of wall drops off and becomes a 
   - **Ores by depth:** coal (high), copper (around sea level), iron and zinc (middle depths), gold (deep), sulfur (in basalt), lift crystal (deepslate). Gravel and clay pockets too.
   - **Cave minerals:** stalactites and stalagmites (tapering dripstone, commoner in limestone), flowstone on limestone cave floors, quartz geodes in calcite shells.
   - **On top:** boulders, and rock spires (some banded) in rocky country, not in lakes; trees only on grass, and none whose low limb would rest on a hillside.
-  - Generation is about 2 ms a chunk. A chunk and a single-cell lookup share one rule set, so they always agree (checked in `TerrainTests`).
+  - Generation is about 3 ms a chunk (2 ms before biomes). A chunk and a single-cell lookup share one rule set, so they always agree (checked in `TerrainTests`).
   - New blocks have generated placeholder textures (ores: coloured speckles on stone) until they get art.
-  - Not yet: biomes (to be discussed).
-- Biomes chosen by temperature, moisture and distance from spawn (danger grows outward, as in Valheim)
+  - **Biomes (begun 2026-12-08, see `BiomeType.cs`, `Biomes.cs`):** registered content like blocks (`GameContent.Biomes`), so mods can add them. Every column has a climate: temperature and moisture from slow noises, how strongly a mountain range rises there (long winding lines from a ridged noise, present only in parts of the world), and the distance from the world's middle. Each biome names the climate it likes and how far out it starts; a column takes every biome by how well it fits, blended over a few hundred metres, and the blend sets the land's lift, hills, ridges and flattening, how thick the trees grow, the share of pines, the tree line and the snow line.
+    - **Meadows** (about 45% of the land): open rolling grassland with groves, everywhere, all of the middle. **Forest** (about 25%, from 600 m out): thick woods over bigger hills. **Swamp** (about 7%, from 1.8 km): flat wet lowland, trees below 30 m. **Highlands** (about 14%, from 1.5 km): lifted rolling country with rocky ridges to 200–300 m and pine woods; they flank the ranges. **Mountains** (about 10%, from 2.8 km): the great ranges, massifs of 400–590 m along the range lines, pines up to 270 m, snow above about 310 m (patchy at its edge, none on steep rock).
+    - Snow is a new block (a soft powder over rock).
+    - Rivers and springs are unchanged: springs only rise between 22 and 160 m, so the high ranges are crossed by rivers only from their foothills down.
+    - Not yet: biome-specific ground (sand deserts, mud in the swamp, gravel screes), plants and creatures per biome, danger and loot rising outward, and the progression tiers below.
+- Biomes chosen by temperature, moisture and distance from spawn (danger grows outward, as in Valheim): begun, see above
 - Vegetation and points of interest (ruins, camps, dungeons)
 - Water, lava and other fluids follow the fluid and gas simulation below
 - **Long view distance (LOD), like the Distant Horizons mod.** Nearby chunks render at full detail. Beyond that, terrain renders in simplified, lower-detail rings out to many kilometers.
@@ -142,7 +146,8 @@ Elements can move between placements: a section of wall drops off and becomes a 
     - Built on a background thread of its own at low priority, never holding up the chunks. About 460 tiles; the whole view is ready about 13 s after start on a busy 4-core machine, and it keeps up with moving at 100 m/s. Its main-thread cost is under 0.1 ms a frame.
     - **Far forests are the real trees** (2026-12-08): the same trees the chunks will grow, in the same places, drawn in blocks that coarsen with distance: 1 m blocks out to about 256 m, then 2 m, 4 m, and 8 m blocks out to about 2 km (a block is log if the trunk fills it, leaf if leaves fill enough of it). Past that, where a tree is a pixel or two, the ground under forests is shaded canopy that rises to treetop height.
     - **The hand-off is soft:** over the last 44 m before the render distance (212–252 m at the default 256 m, `--render-distance=metres`) the chunks dissolve out and the far terrain in, pixel by pixel in a fine dither (never both, never a seam), and the same between the block trees and the canopy at 1.5–1.95 km. The far ground is drawn with the same block textures as the near ground, so the two meet without a change of colour.
-    - Not yet: player builds and edits seen from afar (server summaries); what lies past the world's edge (it's drawn as open sky, until the round-world questions are settled).
+    - **Edits and builds show from afar** (2026-12-08, see `FarEdits.cs`, `NetSession.FarEdits.cs`): the server sums up every chunk column players have changed, a second after the changes there settle (and the whole save on loading): the ground as it is now at each metre (pits, flattened hills), and every block that touches the air and is wood, leaves, or different from what the seed made (builds). Everyone gets them, joining players too. The long view draws those columns from them instead of the seed: the ground follows it, a felled tree is gone, a planted one stands, and a build shows as its blocks (coarsening with distance like the trees). Only the tiles over a changed column are rebuilt. `--demo-far-build` puts a tower, a clearing and a pit past the render distance.
+    - Not yet: what lies past the world's edge (it's drawn as open sky, until the round-world questions are settled).
 
 ### Vertical layers (numbers are a draft)
 
@@ -413,7 +418,7 @@ Each phase ends in a **playable build** that you test and give feedback on.
 
 ### Long-view LOD (fits anywhere after Phase 1)
 - [x] Client-side far-terrain rings from the seed (2026-12-08)
-- [ ] Server summaries of changed areas
+- [x] Server summaries of changed areas: edits, builds and felled trees seen from afar (2026-12-08)
 - **Done when:** you can see mountains several kilometers away without losing frame rate.
 
 ### Phase 7: Polish

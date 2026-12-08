@@ -23,7 +23,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
 /// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --render-distance=metres --no-far --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --demo-far-build --debug-bodies --debug-hitches --render-distance=metres --no-far --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
@@ -138,6 +138,8 @@ public partial class Main : Node3D
     {
         if (_args.ContainsKey("demo-edits") && _net.IsAuthority)
             MakeDemoEdits(world);
+        if (_args.ContainsKey("demo-far-build") && _net.IsAuthority)
+            MakeDemoFarBuild(world);
         if (_args.ContainsKey("demo-drops") && _net.IsAuthority)
             MakeDemoDrops(world);
         if (_net.Mode is NetSession.Role.DedicatedServer or NetSession.Role.Bot)
@@ -157,7 +159,7 @@ public partial class Main : Node3D
             streamer.HorizontalRadius = Cells.Chunks(Math.Clamp(distance, 32, 1024), world.ChunkSize);
         AddChild(streamer);
         if (!_args.ContainsKey("no-far"))
-            AddChild(new FarTerrain(world, streamer) { Name = "FarTerrain" });
+            AddChild(new FarTerrain(world, streamer, _net.FarEdits) { Name = "FarTerrain" });
         AddChild(new FluidView(world, streamer) { Name = "Fluids" });
         var cracks = new BreakCracks(world) { Name = "Cracks" };
         AddChild(cracks);
@@ -813,6 +815,41 @@ public partial class Main : Node3D
     }
 
     /// <summary>Debug: digs a pit and builds a small wall in front of spawn, to check how player work looks.</summary>
+    /// <summary>
+    /// <c>--demo-far-build</c>: past the render distance, 350 m north of spawn, a hollow cobblestone
+    /// tower 12 m across and 40 m tall in a clearing 80 m wide (the trees cut down) beside a pit
+    /// 16 m across and 6 deep: the long view should show all three.
+    /// </summary>
+    private static void MakeDemoFarBuild(VoxelWorld world)
+    {
+        var generator = world.Generator;
+        var content = world.Content;
+        var cobble = content.BlockId(BaseBlocks.CobblestoneId);
+        const int cx = 0, cz = -350;
+        for (var z = cz - 40; z <= cz + 40; z++)
+        for (var x = cx - 40; x <= cx + 40; x++)
+        {
+            var ground = generator.SurfaceHeight(x, z);
+            for (var y = ground - 2; y <= ground + 40; y++)
+            {
+                var pos = new BlockPos(x, y, z);
+                var id = world.GetBlock(pos);
+                if (content.BranchTable[id] || content.Block(id).Sound == BlockSound.Leaves)
+                    world.SetBlock(pos, GameContent.Air);
+            }
+            if (Math.Abs(x - cx - 22) <= 8 && Math.Abs(z - cz) <= 8)
+                for (var y = ground - 6; y <= ground; y++)
+                    world.SetBlock(new BlockPos(x, y, z), GameContent.Air);
+        }
+        var floor = generator.SurfaceHeight(cx, cz) + 1;
+        for (var y = floor; y < floor + 40; y++)
+        for (var z = cz - 6; z < cz + 6; z++)
+        for (var x = cx - 6; x < cx + 6; x++)
+            if (x == cx - 6 || x == cx + 5 || z == cz - 6 || z == cz + 5 || y == floor + 39)
+                world.SetBlock(new BlockPos(x, y, z), cobble);
+        GD.Print($"Demo far build: a tower at {cx},{floor},{cz}, a clearing round it, a pit to its east");
+    }
+
     private static void MakeDemoEdits(VoxelWorld world)
     {
         var content = world.Content;

@@ -25,7 +25,6 @@ public sealed class TreeGenerator
 
     private const int Spacing = 5;     // one tree at most per patch this wide
     private const int PineLine = 40;   // above sea level: pines start mixing in
-    private const int TreeLine = 110;  // above sea level: no trees
     private const int MaxSlope = 2;    // over two metres to each side
 
     private readonly WorldSettings _settings;
@@ -151,12 +150,13 @@ public sealed class TreeGenerator
     /// </summary>
     public (float Cover, float Pines) Cover(int x, int z, int aboveSea)
     {
-        if (aboveSea <= 1 || aboveSea > TreeLine)
+        var biome = _terrain.BiomeAt(x, z);
+        if (aboveSea <= 1 || aboveSea > biome.TreeLine * Grid.CellsPerMeter)
             return (0, 0);
-        var density = Math.Clamp(0.15 + _forest.Fbm2(x * 0.006, z * 0.006, 3) * 1.0, 0, 0.85);
+        var density = Math.Clamp((0.15 + _forest.Fbm2(x * 0.006, z * 0.006, 3) * 1.0) * biome.Trees, 0, 0.9);
         // A crown spreads several metres over a 5 m patch, but neighbours crowd each other out.
         var cover = (float)Math.Min(1, density * 1.6);
-        var pines = (float)Math.Clamp((aboveSea - PineLine) / 30.0, 0, 1);
+        var pines = (float)Math.Clamp((aboveSea - PineLine) / 30.0 + biome.Pines, 0, 1);
         return (cover, pines);
     }
 
@@ -183,6 +183,9 @@ public sealed class TreeGenerator
     /// <summary>Whether a block is wood (wins over leaves where trees overlap).</summary>
     public bool IsLog(ushort block) => _log[block];
 
+    /// <summary>Whether a block is leaves (for the long view: a build's blocks count as solid, like wood).</summary>
+    public bool IsLeaves(ushort block) => _content.Block(block).Sound == BlockSound.Leaves;
+
     /// <summary>Whether a patch would hold a tree, before neighbours compete (see <see cref="TreeIn"/>).</summary>
     private Tree? Candidate(int patchX, int patchZ)
     {
@@ -190,14 +193,15 @@ public sealed class TreeGenerator
         var x = patchX * Spacing + (int)(hash % Spacing);
         var z = patchZ * Spacing + (int)((hash >> 8) % Spacing);
 
-        // Forests, groves and meadows: density from a slow noise.
-        var density = Math.Clamp(0.15 + _forest.Fbm2(x * 0.006, z * 0.006, 3) * 1.0, 0, 0.85);
+        // Forests, groves and meadows: density from a slow noise, thicker or thinner by biome.
+        var biome = _terrain.BiomeAt(x, z);
+        var density = Math.Clamp((0.15 + _forest.Fbm2(x * 0.006, z * 0.006, 3) * 1.0) * biome.Trees, 0, 0.9);
         if (Unit(hash >> 16) >= density)
             return null;
 
         var ground = _terrain.SurfaceHeight(x, z);
         var aboveSea = ground - _settings.SeaLevel;
-        if (aboveSea <= 1 || aboveSea > TreeLine)
+        if (aboveSea <= 1 || aboveSea > biome.TreeLine * Grid.CellsPerMeter)
             return null; // beach sand or bare mountain
         for (var i = 0; i < 4; i++)
         {
@@ -208,7 +212,7 @@ public sealed class TreeGenerator
         if (_terrain.SurfaceBlock(x, z) != _grass)
             return null; // bare rock or sand
 
-        var pineChance = Math.Clamp((aboveSea - PineLine) / 30.0, 0, 1);
+        var pineChance = Math.Clamp((aboveSea - PineLine) / 30.0 + biome.Pines, 0, 1);
         var species = Unit(hash >> 24) < pineChance ? TreeSpecies.Pine : TreeSpecies.Oak;
         return new Tree(x, ground + 1, z, species, hash, patchX, patchZ);
     }

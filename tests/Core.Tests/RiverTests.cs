@@ -13,13 +13,25 @@ public class RiverTests
 
     private static VoxelWorld NewWorld() => new(new WorldTopology(Settings), Content, new TerrainGenerator(Settings, Content));
 
-    /// <summary>A river column away from its spring and the sea, with its level in a band.</summary>
+    /// <summary>
+    /// A river column away from its spring and the sea, with its level in a band, on an ordinary
+    /// reach: river 24 m up and down it, falling a metre or more (so it runs, not just seeps) but
+    /// no more than six (not a cascade whose water comes from above the chunks a test loads).
+    /// </summary>
     private static (BlockPos At, TerrainGenerator.RiverWater River) FindRiver(TerrainGenerator g, int minLevel, int maxLevel)
     {
         for (var z = -3000; z < 3000; z += 8)
         for (var x = -3000; x < 3000; x += 8)
-            if (g.RiverAt(x, z) is { } r && r.Level >= minLevel && r.Level <= maxLevel && !r.Spring)
+        {
+            if (g.RiverAt(x, z) is not { } r || r.Level < minLevel || r.Level > maxLevel || r.Spring)
+                continue;
+            if (g.RiverAt((int)Math.Round(x - r.DirX * 24), (int)Math.Round(z - r.DirZ * 24)) is not { } up
+                || g.RiverAt((int)Math.Round(x + r.DirX * 24), (int)Math.Round(z + r.DirZ * 24)) is not { } down)
+                continue;
+            var fall = up.Level - down.Level;
+            if (fall is >= 1 and <= 6)
                 return (new BlockPos(x, r.Level, z), r);
+        }
         throw new InvalidOperationException("no river found");
     }
 

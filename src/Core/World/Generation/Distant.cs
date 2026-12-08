@@ -31,6 +31,7 @@ public sealed partial class TerrainGenerator
             case Ground.Sand: block = _sand; break;
             case Ground.Gravel: block = _gravel; break;
             case Ground.Clay: block = _clay; break;
+            case Ground.Snow: block = _snow; break;
             default:
                 // The kind of rock at the surface, from the same 3D noises the chunks use.
                 var y = (int)Math.Floor(ground);

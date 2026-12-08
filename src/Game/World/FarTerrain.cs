@@ -53,8 +53,16 @@ public partial class FarTerrain : Node3D
     private readonly HashSet<Job> _building = [];  // under _lock
     private readonly Dictionary<FarTileKey, Surface?> _earlyTrees = []; // trees built before their tile's ground
 
-    /// <summary>A piece of work: a tile's ground and water, or (second, being slower) its trees.</summary>
-    private readonly record struct Job(FarTileKey Key, bool Trees);
+    /// <summary>
+    /// A piece of work: a tile's ground and water, or (second, being slower) its trees. <c>Edit</c>
+    /// counts the changes to the world (<see cref="FarEdits"/>) it was queued after.
+    /// </summary>
+    private readonly record struct Job(FarTileKey Key, bool Trees, int Edit = 0);
+
+    private readonly FarEdits _edits;
+    private int _editCount;
+    private readonly Dictionary<FarTileKey, int> _editedAt = [];        // the change a tile was last touched by
+    private readonly HashSet<(FarTileKey Key, bool Trees)> _rebuild = []; // shown, but out of date
     private (int, int)? _center;
     private bool _changed;
 
@@ -66,10 +74,11 @@ public partial class FarTerrain : Node3D
     private (int, int) _maskOrigin = (int.MinValue, 0);
     private bool _maskDirty = true;
 
-    public FarTerrain(VoxelWorld world, ChunkStreamer streamer)
+    public FarTerrain(VoxelWorld world, ChunkStreamer streamer, FarEdits edits)
     {
         _world = world;
         _streamer = streamer;
+        _edits = edits;
         var settings = world.Topology.Settings;
         _view = new FarView(settings);
         _layerOffset = -settings.MinY / settings.ChunkSize;
@@ -105,12 +114,13 @@ public partial class FarTerrain : Node3D
 
         streamer.ChunkShown += OnChunkShown;
         streamer.ChunkHidden += OnChunkHidden;
+        edits.Changed += OnEdited;
         var threads = Math.Clamp(System.Environment.ProcessorCount / 3, 1, 4);
         for (var i = 0; i < threads; i++)
             new Thread(Work) { IsBackground = true, Priority = ThreadPriority.Lowest, Name = $"Far terrain {i}" }.Start();
     }
 
-    public FarTerrain() : this(null!, null!) { }
+    public FarTerrain() : this(null!, null!, null!) { }
 
     /// <summary>Tiles drawn, and still to build (for the debug overlay).</summary>
     public int TileCount => _shown.Count;
@@ -133,6 +143,7 @@ public partial class FarTerrain : Node3D
     {
         _streamer.ChunkShown -= OnChunkShown;
         _streamer.ChunkHidden -= OnChunkHidden;
+        _edits.Changed -= OnEdited;
         lock (_lock)
         {
             _queue = [];
@@ -185,9 +196,11 @@ public partial class FarTerrain : Node3D
             .ToList();
         foreach (var key in _earlyTrees.Keys.Where(k => !_wanted.Contains(k)).ToList())
             _earlyTrees.Remove(key);
+        _rebuild.RemoveWhere(r => !_wanted.Contains(r.Key));
         lock (_lock)
         {
             missing.RemoveAll(_building.Contains);
+            missing.InsertRange(0, RebuildJobs());
             _queue = missing;
             Monitor.PulseAll(_lock);
         }
@@ -196,6 +209,44 @@ public partial class FarTerrain : Node3D
                 _retiring.Add(key);
         _changed = true;
     }
+
+    /// <summary>
+    /// A changed column (from the server): every tile over it is rebuilt, finest first, while the
+    /// old one stays shown until the new one is ready.
+    /// </summary>
+    private void OnEdited(FarColumn column)
+    {
+        if (!IsInsideTree())
+            return;
+        _editCount++;
+        double x = column.X * column.Size * Grid.CellSize, z = column.Z * column.Size * Grid.CellSize;
+        for (var level = 0; level < _view.Levels; level++)
+        {
+            var size = FarView.TileSize(level);
+            var key = new FarTileKey(level, (int)Math.Floor(x / size), (int)Math.Floor(z / size));
+            if (!_wanted.Contains(key))
+                continue;
+            _editedAt[key] = _editCount;
+            if (_shown.ContainsKey(key))
+                _rebuild.Add((key, false));
+            if (level <= FarView.TreeLevels && (_shown.GetValueOrDefault(key)?.HasTrees ?? false))
+                _rebuild.Add((key, true));
+        }
+        lock (_lock)
+        {
+            var jobs = RebuildJobs();
+            _queue.RemoveAll(j => jobs.Any(r => r.Key == j.Key && r.Trees == j.Trees));
+            _queue.InsertRange(0, jobs);
+            Monitor.PulseAll(_lock);
+        }
+    }
+
+    /// <summary>Jobs for the tiles shown out of date, finest first (under <see cref="_lock"/> or before taking it).</summary>
+    private List<Job> RebuildJobs() =>
+        _rebuild.OrderBy(r => r.Key.Level).ThenBy(r => r.Trees)
+            .Select(r => new Job(r.Key, r.Trees, _editedAt.GetValueOrDefault(r.Key)))
+            .Where(j => !_building.Contains(j))
+            .ToList();
 
     /// <summary>Build order: by level, then by distance within it (in tiles).</summary>
     private static double Order(FarTileKey key, Vector3 at)
@@ -256,7 +307,7 @@ public partial class FarTerrain : Node3D
             }
             try
             {
-                _built.Enqueue(job.Trees ? new Built(job, null, null, BuildTrees(job.Key)) : Build(job.Key));
+                _built.Enqueue(job.Trees ? new Built(job, null, null, BuildTrees(job.Key)) : Build(job.Key) with { Job = job });
             }
             catch (Exception e)
             {
@@ -279,7 +330,7 @@ public partial class FarTerrain : Node3D
     private Built Build(FarTileKey key)
     {
         const int q = FarView.Quads, n = q + 3;
-        var points = FarView.Sample(_world.Generator, key);
+        var points = FarView.Sample(_world.Generator, key, _edits);
         float s = FarView.Spacing(key.Level);
 
         // Ground: (q+1)² vertices, then a skirt hanging from each edge to hide cracks where a
@@ -383,7 +434,7 @@ public partial class FarTerrain : Node3D
     private Surface? BuildTrees(FarTileKey key)
     {
         var size = FarView.TreeBlock(key.Level);
-        var blocks = FarView.TreeBlocks(_world.Generator, key, size);
+        var blocks = FarView.TreeBlocks(_world.Generator, key, size, _edits);
         if (blocks.Count == 0)
             return null;
         var (x0, z0) = FarView.Corner(key);
@@ -428,6 +479,7 @@ public partial class FarTerrain : Node3D
 
     private void Apply()
     {
+        var stale = false;
         while (FrameBudget.HasTime && _built.TryDequeue(out var built))
         {
             using var spend = FrameBudget.Measure();
@@ -436,6 +488,10 @@ public partial class FarTerrain : Node3D
                 _building.Remove(built.Job);
             if (!_wanted.Contains(key))
                 continue; // no longer in view
+            if (built.Job.Edit >= _editedAt.GetValueOrDefault(key))
+                _rebuild.Remove((key, built.Job.Trees)); // up to date
+            else
+                stale = _rebuild.Add((key, built.Job.Trees)) | stale; // built before a change: shown for now, built again
             if (built.Job.Trees)
             {
                 if (_shown.TryGetValue(key, out var shown))
@@ -446,9 +502,12 @@ public partial class FarTerrain : Node3D
             }
             if (built.Ground is null)
                 continue; // failed
-            if (_shown.Remove(key, out var old))
-                old.Free();
             var tile = new Tile();
+            if (_shown.Remove(key, out var old))
+            {
+                tile.TakeTrees(old); // until its own are rebuilt
+                old.Free();
+            }
             var scenario = GetWorld3D().Scenario;
             tile.Mesh = RenderingServer.MeshCreate();
             AddSurface(tile.Mesh, built.Ground, _ground, 0);
@@ -460,9 +519,19 @@ public partial class FarTerrain : Node3D
             RenderingServer.InstanceGeometrySetCastShadowsSetting(tile.Instance, RenderingServer.ShadowCastingSetting.Off);
             if (_earlyTrees.Remove(key, out var trees))
                 tile.SetTrees(trees, _treeBlocks, scenario);
+            else if (tile.TreeInstance.IsValid)
+                RenderingServer.InstanceSetTransform(tile.TreeInstance, new Transform3D(Basis.Identity, new Vector3(tile.Corner.X, 0, tile.Corner.Z)));
             _shown[key] = tile;
             _changed = true;
         }
+        if (stale)
+            lock (_lock)
+            {
+                var jobs = RebuildJobs();
+                _queue.RemoveAll(j => jobs.Any(r => r.Key == j.Key && r.Trees == j.Trees));
+                _queue.InsertRange(0, jobs);
+                Monitor.PulseAll(_lock);
+            }
         if (!_reported && _shown.Count > 0 && Pending == 0 && _built.IsEmpty)
         {
             _reported = true;
@@ -510,6 +579,7 @@ public partial class FarTerrain : Node3D
 
         public void SetTrees(Surface? trees, ShaderMaterial material, Rid scenario)
         {
+            FreeTrees();
             HasTrees = true;
             if (trees is null)
                 return;
@@ -518,6 +588,21 @@ public partial class FarTerrain : Node3D
             TreeInstance = RenderingServer.InstanceCreate2(TreeMesh, scenario);
             RenderingServer.InstanceSetTransform(TreeInstance, new Transform3D(Basis.Identity, new Vector3(Corner.X, 0, Corner.Z)));
             RenderingServer.InstanceGeometrySetCastShadowsSetting(TreeInstance, RenderingServer.ShadowCastingSetting.Off);
+        }
+
+        /// <summary>Takes over another tile's trees (it no longer owns them).</summary>
+        public void TakeTrees(Tile other)
+        {
+            (TreeMesh, TreeInstance, HasTrees) = (other.TreeMesh, other.TreeInstance, other.HasTrees);
+            other.TreeMesh = other.TreeInstance = default;
+        }
+
+        private void FreeTrees()
+        {
+            foreach (var rid in new[] { TreeInstance, TreeMesh })
+                if (rid.IsValid)
+                    RenderingServer.FreeRid(rid);
+            TreeMesh = TreeInstance = default;
         }
 
         public void Free()

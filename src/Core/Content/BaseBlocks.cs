@@ -11,6 +11,7 @@ public static class BaseBlocks
     public static readonly ResourceId GrassId = ResourceId.Base("grass");
     public static readonly ResourceId DirtId = ResourceId.Base("dirt");
     public static readonly ResourceId SandId = ResourceId.Base("sand");
+    public static readonly ResourceId SnowId = ResourceId.Base("snow");
     public static readonly ResourceId StoneId = ResourceId.Base("stone");
     public static readonly ResourceId DeepslateId = ResourceId.Base("deepslate");
     public static readonly ResourceId BedrockId = ResourceId.Base("bedrock");
@@ -108,6 +109,7 @@ public static class BaseBlocks
         blocks.Register(SulfurOreId, Ore(2f, (0.90f, 0.86f, 0.30f)));
         blocks.Register(LiftCrystalOreId, Ore(4f, (0.45f, 0.85f, 0.95f)));
         blocks.Register(BedrockId, new BlockType { Material = PhysicsMaterials.Bedrock, RandomTextureOrientation = true, Hardness = -1f, Color = (0.10f, 0.10f, 0.11f) });
+        blocks.Register(SnowId, new BlockType { Material = PhysicsMaterials.Dirt, SoundOverride = BlockSound.Sand, RandomTextureOrientation = true, Hardness = 0.3f, Color = (0.92f, 0.94f, 0.97f) });
 
         content.BlockTags.Define(MineableShovel, [
             TagEntry.Parse("base:grass"), TagEntry.Parse("base:dirt"), TagEntry.Parse("base:sand"),

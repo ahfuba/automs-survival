@@ -245,6 +245,7 @@ public partial class NetSession : Node
         };
         Sand.Attach(World);
         StartFluids();
+        StartFarEdits();
 
         // Ground colliders only go around moving block bodies: players and items collide with the
         // ground on the cell grid (GridCollision), without the physics engine.
@@ -516,6 +517,8 @@ public partial class NetSession : Node
     {
         for (var n = _nextFrame.Count; n > 0; n--)
             _nextFrame.Dequeue()();
+        if (IsAuthority)
+            StepFarEdits();
         if (_save is not null)
         {
             _lastSaveAge += delta;
@@ -792,6 +795,7 @@ public partial class NetSession : Node
         Items.SendAllTo(peer);
         Bodies.SendAllTo(peer);
         SendBeamsTo(peer);
+        SendFarEditsTo(peer);
 
         foreach (var other in _players.Values)
             RpcId(peer, MethodName.PlayerJoined, other.Id, other.Name);

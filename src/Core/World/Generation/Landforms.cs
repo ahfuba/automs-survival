@@ -80,12 +80,23 @@ public sealed partial class TerrainGenerator
         // Shaped in metres.
         double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
         var u = Inland(mx, mz);
+        var biome = BiomeAt(x, z);
         double hills = _hills.Fbm2(mx * 0.008, mz * 0.008, 4);
+        // Ridges: sharp crests along winding lines, a few hundred metres apart, and for the great
+        // ranges slower ones too, so peaks stand over broad shoulders rather than in a comb.
         double ridge = 1 - Math.Abs(_ridges.Fbm2(mx * 0.0025, mz * 0.0025, 5));
         ridge *= ridge;
-        double mountains = SmoothStep(1.35, 2.5, u);
+        double massif = 1 - Math.Abs(_ridges.Fbm2(mx * 0.0009 + 300, mz * 0.0009 - 200, 4) / 0.4);
+        massif = Math.Clamp(massif, 0, 1);
+        double crest = ridge * (0.45 + 0.55 * massif * biome.Mountains) + 0.35 * massif * massif * biome.Mountains;
         double hilliness = u < 0 ? 0.25 : 0.25 + 0.75 * SmoothStep(0.1, 1.0, u);
-        double meters = ShapeCurve(u) + hills * 10 * hilliness + ridge * mountains * 140;
+        // Biomes raise and roughen the land only inland: every coast keeps its beach or cliffs.
+        double inland = SmoothStep(0.15, 1.1, u);
+        double meters = ShapeCurve(u) + hills * biome.Hills * hilliness + inland * (biome.Lift + crest * biome.Ridges);
+        // Marshes: flat ground a couple of metres over the sea.
+        if (biome.Flatten > 0 && u > 0)
+            meters += (2.2 + hills * 3 - meters) * biome.Flatten * SmoothStep(0.05, 0.35, u);
+        double mountains = biome.Mountains * SmoothStep(60, 220, meters);
 
         // Sea cliffs: along some coasts the land stands up as a plateau right at the shore.
         double cliffCoast = SmoothStep(0.15, 0.45, _coast.Fbm2(mx * 0.003, mz * 0.003, 3));

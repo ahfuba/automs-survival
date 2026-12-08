@@ -317,11 +317,13 @@ public sealed class FluidSimulation
 
         // On top of the same fluid: wait while the layer under it can still spread (it drains
         // from below, as a column of water would), so a tall pour fills a basin from the bottom
-        // instead of running over its rim.
+        // instead of running over its rim. A layer that is all but full doesn't hold it up: a river
+        // whose bed layer has settled a hair under full (drained below a dam that was opened again)
+        // would otherwise only seep on through it, by the few litres the bed layer's cells differ.
         if (Holds(below, type, out under) && !under.IsEmpty)
         {
             foreach (var d in Sides)
-                if (Holds(new BlockPos(below.X + d.X, below.Y, below.Z + d.Z), type, out var beside) && beside.Amount < Fluid.Full)
+                if (Holds(new BlockPos(below.X + d.X, below.Y, below.Z + d.Z), type, out var beside) && beside.Amount < Fluid.Full - kind.MinSpread)
                 {
                     _active.Add(pos);
                     return;

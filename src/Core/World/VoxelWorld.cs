@@ -124,6 +124,12 @@ public sealed class VoxelWorld
         return stored;
     }
 
+    /// <summary>
+    /// A chunk as it is, to read: the one in memory, else loaded from the save or generated
+    /// without keeping it. Don't change what this returns.
+    /// </summary>
+    public Chunk Peek(ChunkPos pos) => _chunks.TryGetValue(pos, out var chunk) ? chunk : LoadOrGenerate(pos);
+
     /// <summary>Raised when a chunk comes into memory (loaded or generated). May be raised on any thread.</summary>
     public event Action<ChunkPos>? ChunkAdded;
 

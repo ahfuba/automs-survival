@@ -36,7 +36,7 @@ namespace Automs.Core.World.Generation;
 public sealed partial class TerrainGenerator
 {
     /// <summary>No terrain is ever generated above this height (cells; 200 m), so chunks above it are skipped as empty.</summary>
-    public const int MaxTerrainHeight = 200 * Grid.CellsPerMeter;
+    public const int MaxTerrainHeight = 600 * Grid.CellsPerMeter;
 
     /// <summary>Rock spires rise at most this far over the terrain's ceiling.</summary>
     public const int MaxFormationHeight = 30 * Grid.CellsPerMeter;
@@ -55,7 +55,7 @@ public sealed partial class TerrainGenerator
     private readonly Lattice _overhang, _cheese, _tunnelA, _tunnelB, _tunnelSize, _rockA, _rockB;
 
     private readonly ushort _grass, _dirt, _sand, _stone, _deepslate, _bedrock;
-    private readonly ushort _granite, _limestone, _basalt, _marble, _sandstone, _gravel, _clay;
+    private readonly ushort _granite, _limestone, _basalt, _marble, _sandstone, _gravel, _clay, _snow;
     private readonly ushort _calcite, _flowstone, _dripstone, _quartz;
     private readonly Fluid _water, _lava;
     private readonly bool[] _rock;      // kinds of rock: hosts for ores and geodes
@@ -63,6 +63,9 @@ public sealed partial class TerrainGenerator
 
     /// <summary>The topmost solid cell of columns already asked about (it takes a little scanning).</summary>
     private readonly ConcurrentDictionary<(int, int), int> _surface = new();
+
+    /// <summary>The world it makes.</summary>
+    public WorldSettings Settings => _settings;
 
     public TerrainGenerator(WorldSettings settings, GameContent content)
     {
@@ -77,6 +80,7 @@ public sealed partial class TerrainGenerator
         _ravines = new PerlinNoise(Hashing.Derive(settings.Seed, 8));
         _ravineGate = new PerlinNoise(Hashing.Derive(settings.Seed, 9));
         CreateLandformNoise(settings.Seed);
+        CreateBiomeNoise(settings.Seed, content);
 
         // 3D shapes, sampled on a lattice (metres in, roughly −1 to 1 out).
         var overhang = new PerlinNoise(Hashing.Derive(settings.Seed, 10));
@@ -108,6 +112,7 @@ public sealed partial class TerrainGenerator
         _sandstone = content.BlockId(BaseBlocks.SandstoneId);
         _gravel = content.BlockId(BaseBlocks.GravelId);
         _clay = content.BlockId(BaseBlocks.ClayId);
+        _snow = content.BlockId(BaseBlocks.SnowId);
         _calcite = content.BlockId(BaseBlocks.CalciteId);
         _flowstone = content.BlockId(BaseBlocks.FlowstoneId);
         _dripstone = content.BlockId(BaseBlocks.DripstoneId);
@@ -292,7 +297,7 @@ public sealed partial class TerrainGenerator
 
     private const int NoLake = int.MinValue;
 
-    private enum Ground : byte { Grass, Sand, Rock, Gravel, Clay }
+    private enum Ground : byte { Grass, Sand, Rock, Gravel, Clay, Snow }
 
     /// <summary>
     /// A column's height (cells), how much 3D roughness it gets, how rocky it is (0–1), the level
@@ -327,7 +332,14 @@ public sealed partial class TerrainGenerator
         else if (here.Height <= water + (lake != NoLake ? Grid.CellsPerMeter : here.Beach) && !(steep && here.Height > water + Grid.CellsPerMeter))
             top = lake != NoLake && _detail.Noise2(mx * 0.05, mz * 0.05 + 40) > 0.35 ? Ground.Clay : Ground.Sand;
         else
+        {
             top = steep || here.Rocky > 0.72 ? Ground.Rock : Ground.Grass;
+            // Snow on the open ground of high mountains (cliffs stay bare), its edge wandering.
+            var snowLine = BiomeAt(x, z).SnowLine;
+            if (!double.IsInfinity(snowLine) && !(steep && here.Rocky > 0.5)
+                && here.Height - _settings.SeaLevel > (snowLine + 18 * _detail.Noise2(mx * 0.02 - 300, mz * 0.02)) * Grid.CellsPerMeter)
+                top = Ground.Snow;
+        }
         var soil = (int)((3 + (_detail.Noise2(mx * 0.1, mz * 0.1) + 1) * 1.5) * Grid.CellsPerMeter);
         if (here.Rocky > 0.5)
             soil = Math.Max(1, soil / 3); // thin soil in rocky country
@@ -459,6 +471,11 @@ public sealed partial class TerrainGenerator
                     return _grass;
                 if (over <= c.SoilDepth)
                     return _dirt;
+            }
+            else if (c.Top == Ground.Snow)
+            {
+                if (over <= Grid.CellsPerMeter)
+                    return _snow; // a couple of metres of it, on rock
             }
             else
             {

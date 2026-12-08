@@ -35,6 +35,7 @@ public sealed class GameContent
         Recipes = new Registry<Recipe>(ResourceId.Base("recipe"));
         Materials = new Registry<PhysicsMaterial>(ResourceId.Base("material"));
         Fluids = new Registry<Fluids.FluidType>(ResourceId.Base("fluid"));
+        Biomes = new Registry<BiomeType>(ResourceId.Base("biome"));
     }
 
     public Registry<BlockType> Blocks { get; }
@@ -48,6 +49,9 @@ public sealed class GameContent
     /// <summary>Liquids (see <see cref="Fluids.BaseFluids"/>). A fluid's type number in a cell is its runtime ID + 1.</summary>
     public Registry<Fluids.FluidType> Fluids { get; }
 
+    /// <summary>Kinds of land (see <see cref="BaseBiomes"/>), in registration order.</summary>
+    public Registry<BiomeType> Biomes { get; }
+
     /// <summary>Air is always runtime ID 0, so a zero-filled chunk is empty.</summary>
     public const ushort Air = 0;
 
@@ -59,6 +63,7 @@ public sealed class GameContent
         Automs.Core.Fluids.BaseFluids.Register(content);
         BaseItems.Register(content);
         BaseRecipes.Register(content);
+        BaseBiomes.Register(content);
         content.Freeze();
         return content;
     }
@@ -70,6 +75,7 @@ public sealed class GameContent
         Recipes.Freeze();
         Materials.Freeze();
         Fluids.Freeze();
+        Biomes.Freeze();
         var errors = BlockTags.Bind().Concat(ItemTags.Bind()).ToList();
         if (Blocks.Count > ushort.MaxValue)
             errors.Add("Too many block types.");

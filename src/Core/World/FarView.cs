@@ -118,8 +118,9 @@ public sealed class FarView
     /// The samples of one tile: (<see cref="Quads"/> + 3)² of them, one ring past its edges for
     /// working out slopes. Sample (i, j) is at the corner plus (i − 1, j − 1) × spacing.
     /// </summary>
-    public static DistantPoint[] Sample(TerrainGenerator generator, FarTileKey key)
+    public static DistantPoint[] Sample(TerrainGenerator generator, FarTileKey key, FarEdits? edits = null)
     {
+        var chunkSize = generator.Settings.ChunkSize;
         const int n = Quads + 3;
         var (x0, z0) = Corner(key);
         var s = Spacing(key.Level);
@@ -128,7 +129,16 @@ public sealed class FarView
         for (var i = 0; i < n; i++)
         {
             int x = x0 + (i - 1) * s, z = z0 + (j - 1) * s;
-            points[i + j * n] = generator.Distant(Cell(x), Cell(z));
+            var point = generator.Distant(Cell(x), Cell(z));
+            // Where players changed the world, the ground as it is now (builds and trees are blocks).
+            if (edits?.At(Cell(x), Cell(z), chunkSize) is { } changed)
+            {
+                var forest = changed.Blocks.Length > 0 ? point.Forest : 0;
+                point = changed.GroundAt(Cell(x), Cell(z)) is { } ground
+                    ? point with { Ground = ground.Surface * Grid.CellSize, Block = ground.Block, Forest = forest }
+                    : point with { Forest = forest };
+            }
+            points[i + j * n] = point;
         }
         return points;
     }
@@ -151,8 +161,12 @@ public sealed class FarView
     /// Trunks reach a few metres further down than the real ones: the far ground is the land's
     /// broad shape, a little off the real ground, and a tree should stand in it, not over it.
     /// </remarks>
-    public static Dictionary<(int X, int Y, int Z), ushort> TreeBlocks(TerrainGenerator generator, FarTileKey key, int size)
+    /// <para>Where players changed the world (<paramref name="edits"/>), its builds and trees as
+    /// they are now take the place of the seed's trees there.</para>
+    public static Dictionary<(int X, int Y, int Z), ushort> TreeBlocks(TerrainGenerator generator, FarTileKey key, int size, FarEdits? edits = null)
     {
+        var chunkSize = generator.Settings.ChunkSize;
+        bool Changed(int x, int z) => edits?.At(x, z, chunkSize) is not null;
         var (x0, z0) = Corner(key);
         var edge = TileSize(key.Level);
         var trees = generator.Trees;
@@ -161,7 +175,7 @@ public sealed class FarView
         {
             var at = (FloorDiv(x, size), FloorDiv(y, size), FloorDiv(z, size));
             var c = counts.GetValueOrDefault(at);
-            if (trees.IsLog(id))
+            if (!trees.IsLeaves(id)) // wood, or a build's block
                 c = (id, c.Logs + 1, c.Leaf, c.Leaves);
             else
                 c = (c.Log, c.Logs, id, c.Leaves + 1);
@@ -169,9 +183,13 @@ public sealed class FarView
         }
         trees.ForEachTree(Cell(x0), Cell(z0), Cell(x0 + edge) - 1, Cell(z0 + edge) - 1, (x, ground, z, cells) =>
         {
+            if (Changed(x, z))
+                return; // what stands there now comes from the edits
             ushort trunk = 0;
             foreach (var cell in cells)
             {
+                if (edits is not null && Changed(x + cell.X, z + cell.Z))
+                    continue;
                 Add(x + cell.X, ground + cell.Y, z + cell.Z, cell.Id);
                 if (cell.X == 0 && cell.Y == 0 && cell.Z == 0)
                     trunk = cell.Id;
@@ -180,6 +198,17 @@ public sealed class FarView
                 for (var d = 1; d <= 4; d++)
                     Add(x, ground - d, z, trunk);
         });
+
+        if (edits is not null && edits.Count > 0)
+        {
+            int cx0 = FloorDiv(Cell(x0), chunkSize), cz0 = FloorDiv(Cell(z0), chunkSize);
+            int cx1 = FloorDiv(Cell(x0 + edge) - 1, chunkSize), cz1 = FloorDiv(Cell(z0 + edge) - 1, chunkSize);
+            for (var cz = cz0; cz <= cz1; cz++)
+            for (var cx = cx0; cx <= cx1; cx++)
+                if (edits.Get(cx, cz) is { } changed)
+                    foreach (var b in changed.Blocks)
+                        Add(b.X, b.Y, b.Z, b.Id);
+        }
 
         var blocks = new Dictionary<(int, int, int), ushort>();
         var volume = size * size * size;
