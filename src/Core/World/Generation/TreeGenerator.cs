@@ -31,6 +31,7 @@ public sealed class TreeGenerator
     private readonly WorldSettings _settings;
     private readonly TerrainGenerator _terrain;
     private readonly GameContent _content;
+    private readonly HashSet<ushort> _logs = [];
     private readonly ulong _seed;
     private readonly PerlinNoise _forest;
     private readonly bool[] _log;
@@ -47,6 +48,8 @@ public sealed class TreeGenerator
         _settings = settings;
         _terrain = terrain;
         _content = content;
+        foreach (var entry in content.BlockTags.Get(BaseBlocks.Logs))
+            _logs.Add((ushort)entry.RuntimeId);
         _seed = Hashing.Derive(settings.Seed, 0x7EE5);
         _forest = new PerlinNoise(Hashing.Derive(settings.Seed, 5));
         _log = content.BranchTable.ToArray();
@@ -178,8 +181,13 @@ public sealed class TreeGenerator
         if (_grown.TryGetValue((tree.PatchX, tree.PatchZ), out var known))
             return known;
         var root = tree.Ground - 1;
-        var cells = TreeGrowth.Grow(_content, tree.Species, tree.Hash, (dx, dz) => _terrain.SurfaceHeight(tree.X + dx, tree.Z + dz) - root - 1)
+        int GroundAt(int dx, int dz) => _terrain.SurfaceHeight(tree.X + dx, tree.Z + dz) - root - 1;
+        var cells = TreeGrowth.Grow(_content, tree.Species, tree.Hash, GroundAt)
             .OrderBy(c => c.Y).ThenBy(c => c.Z).ThenBy(c => c.X).ToArray();
+        // On a slope a low limb can come down onto the rising ground beside the tree, and then
+        // the tree would stay propped up there when its trunk is cut: no tree grows there.
+        if (cells.Any(c => c.Y > 0 && _logs.Contains(c.Id) && (c.X != 0 || c.Z != 0) && GroundAt(c.X, c.Z) >= c.Y - 1))
+            cells = [];
         var height = cells.Length == 0 ? 0 : cells[^1].Y + 1;
         var layers = new int[height + 1];
         var i = 0;

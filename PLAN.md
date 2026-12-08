@@ -108,16 +108,25 @@ Elements can move between placements: a section of wall drops off and becomes a 
 
 ### World and generation
 - **Terrain (built 2026-12-08, see `TerrainGenerator`):**
-  - **Shape:** a height per column (continents, hills, mountain ridges), with slopes broken into ledges of 2–4 m and, in places, terraces with near-vertical cliffs. 3D noise roughens it within a band around that height: a few metres on meadows, up to about 10 m in rocky country, which gives overhangs, ledges and arches.
+  - **Landforms (reworked 2026-12-08, see `Landforms.cs`):** one slow "how far inland" field shapes the world, with a finer ripple for bays, coves and headlands. About a third of it is sea.
+    - **Sea floor:** a continental shelf from the shore down to about −10 m, a slope to −55 m, then a deep floor to about −70 m (median depth about 30 m). Gravel, clay or sand beds more than 6 m down.
+    - **Coasts:** most are gentle, with a sand beach 1–2.5 m high; along some the land stands up as a sea-cliff plateau 8–18 m high.
+    - **Land:** lowlands to about 16 m, uplands to about 34 m, mountains only well inland (land median about 14 m, 90th percentile about 95 m, peaks to about 170 m).
+    - **Rivers:** winding channels at sea level, 2–4.5 m deep, in wide grassy valleys through the lowlands; they fade out in the hills. Their water is the sea's (reservoir), so they never drain. Flowing upland rivers and springs come later.
+    - **Lakes:** in hollows of the lowlands and uplands, 18–52 m across and 3–10 m deep, with a lip all round so the water stays in; finite water (not a reservoir), banks of sand or clay.
+    - **Kept watertight:** caves stay under the deepest sea floor along coasts, 20 m down near rivers and well under a lake's bed; ravines don't cut low ground or lakes. Checked by a leak test over lakes, coasts and rivers.
+    - **Spawn:** the nearest dry land to the world's middle.
+    - Fractal noise shifts each octave off the others' lattice, so the landscape near the origin isn't a flat plane.
+  - **Shape:** a height per column (from the landforms above, plus hills and mountain ridges), with slopes broken into ledges of 2–4 m and, in places, terraces with near-vertical cliffs. 3D noise roughens it within a band around that height: a few metres on meadows, up to about 10 m in rocky country, which gives overhangs, ledges and arches.
   - **Carving:** caverns (rare near the surface, bigger in the deepslate), winding tunnels that open as cave mouths, and ravines: narrow V-shaped cuts, 25–50 m deep, running for hundreds of metres.
-  - **Surface:** grass over 3–6 m of dirt; sand over sandstone at and below sea level; bare rock on cliffs, steep faces and rocky ground (thin soil there).
+  - **Surface:** grass over 3–6 m of dirt; sand over sandstone on beaches and shallow sea floors; bare rock on cliffs, steep faces and rocky ground (thin soil there).
   - **Kinds of rock:** stone, limestone (in beds, upper layers), granite, marble, basalt (deeper), deepslate, from slow 3D noise.
   - **Ores by depth:** coal (high), copper (around sea level), iron and zinc (middle depths), gold (deep), sulfur (in basalt), lift crystal (deepslate). Gravel and clay pockets too.
   - **Cave minerals:** stalactites and stalagmites (tapering dripstone, commoner in limestone), flowstone on limestone cave floors, quartz geodes in calcite shells.
-  - **On top:** boulders, and rock spires (some banded) in rocky country; trees only on grass.
+  - **On top:** boulders, and rock spires (some banded) in rocky country, not in lakes; trees only on grass, and none whose low limb would rest on a hillside.
   - Generation is about 2 ms a chunk. A chunk and a single-cell lookup share one rule set, so they always agree (checked in `TerrainTests`).
   - New blocks have generated placeholder textures (ores: coloured speckles on stone) until they get art.
-  - Not yet: water and lava (they come with the fluid simulation), biomes.
+  - Not yet: biomes (to be discussed).
 - Biomes chosen by temperature, moisture and distance from spawn (danger grows outward, as in Valheim)
 - Vegetation and points of interest (ruins, camps, dungeons)
 - Water, lava and other fluids follow the fluid and gas simulation below

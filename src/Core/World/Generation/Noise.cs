@@ -44,7 +44,9 @@ public sealed class PerlinNoise
         double sum = 0, amplitude = 1, norm = 0;
         for (var i = 0; i < octaves; i++)
         {
-            sum += amplitude * Noise2(x, y);
+            // Each octave shifted off the others' lattice: otherwise every octave is zero at the
+            // origin and lines up along the axes, and near (0, 0) the sum turns into a plane.
+            sum += amplitude * Noise2(x + 0.31 + i * 0.618, y + 0.27 + i * 0.414);
             norm += amplitude;
             x *= lacunarity;
             y *= lacunarity;

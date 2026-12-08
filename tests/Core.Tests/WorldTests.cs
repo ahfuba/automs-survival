@@ -76,7 +76,8 @@ public class GenerationTests
             if (generator.BlockAt(x, height, 0) != Content.BlockId(BaseBlocks.GrassId))
                 continue;
             Assert.Equal(Content.BlockId(BaseBlocks.DirtId), generator.BlockAt(x, height - 1, 0));
-            Assert.Equal(Content.BlockId(BaseBlocks.DirtId), generator.BlockAt(x, height - Grid.Cells(3), 0));
+            if (generator.BlockAt(x, height - Grid.Cells(3), 0) != Content.BlockId(BaseBlocks.DirtId))
+                continue; // thin soil (rocky country): look for deeper soil
             return;
         }
         Assert.Fail("No grass found.");

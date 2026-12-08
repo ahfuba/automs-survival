@@ -176,7 +176,7 @@ public sealed partial class TerrainGenerator
         if (Unit(ref state) >= 0.05 + 0.3 * relief.Rocky)
             return null;
         var top = SurfaceHeight(cx, cz);
-        if (top <= _settings.SeaLevel)
+        if (top <= _settings.SeaLevel || !double.IsNaN(relief.Lake))
             return null;
         double rx = (1.3 + Unit(ref state) * 1.7) * Grid.CellsPerMeter, rz = (1.3 + Unit(ref state) * 1.7) * Grid.CellsPerMeter;
         var ry = Math.Min(rx, rz) * (0.7 + Unit(ref state) * 0.3);
@@ -197,7 +197,7 @@ public sealed partial class TerrainGenerator
         if (Unit(ref state) >= 0.55 * SmoothStep(0.45, 0.85, relief.Rocky))
             return null;
         var top = SurfaceHeight(cx, cz);
-        if (top <= _settings.SeaLevel + 3)
+        if (top <= _settings.SeaLevel + 3 || !double.IsNaN(relief.Lake))
             return null;
         var height = (int)((8 + Unit(ref state) * 18) * Grid.CellsPerMeter);
         var r = (1.8 + Unit(ref state) * 2) * Grid.CellsPerMeter;
@@ -362,6 +362,7 @@ public sealed partial class TerrainGenerator
                 reliefs[x + z * wide] = g.ReliefAt(baseX - d + x, baseZ - d + z);
             _columns = new Column[size * size];
             Highest = double.MinValue;
+            HighestLake = int.MinValue;
             for (var z = 0; z < size; z++)
             for (var x = 0; x < size; x++)
             {
@@ -369,6 +370,7 @@ public sealed partial class TerrainGenerator
                 var column = g.ColumnAt(baseX + x, baseZ + z, reliefs[x + d + (z + d) * wide], H(d, 0), H(-d, 0), H(0, d), H(0, -d));
                 _columns[x + z * size] = column;
                 Highest = Math.Max(Highest, column.Base + column.Amp);
+                HighestLake = Math.Max(HighestLake, column.Lake);
             }
 
             _shape = new sbyte[size * size * _height];
@@ -387,6 +389,9 @@ public sealed partial class TerrainGenerator
 
         /// <summary>The highest any of the chunk's columns can reach (cells).</summary>
         public double Highest { get; }
+
+        /// <summary>The highest lake level among its columns (cells), or <see cref="NoLake"/>.</summary>
+        public int HighestLake { get; }
 
         public Column Col(int x, int z)
         {

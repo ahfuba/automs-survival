@@ -41,7 +41,8 @@ public sealed class GroundTests
         var support = new GroundSupport(Content);
         var planks = Content.BlockId(BaseBlocks.OakPlanksId);
         var ground = world.Generator.SurfaceHeight(0, 0);
-        // A 1 m post 5 m high, with a 1 m block hanging off its top.
+        // A 1 m post 5 m high, with a 1 m block hanging off its top, in a cleared space (no tree in it).
+        world.SetCells(VoxelWorld.Box(new BlockPos(-8, ground + 1, -8), new BlockPos(15, ground + 30, 11)), GameContent.Air);
         world.SetCells(VoxelWorld.Box(new BlockPos(0, ground + 1, 0), new BlockPos(3, ground + 20, 3)), planks);
         world.SetCells(VoxelWorld.Box(new BlockPos(4, ground + 17, 0), new BlockPos(7, ground + 20, 3)), planks);
         var cut = VoxelWorld.Box(new BlockPos(0, ground + 9, 0), new BlockPos(3, ground + 12, 3)).ToList();

@@ -29,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 21; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies; 19: impact damage shown as cracks; 20: new terrain, kinds of rock, ores and cave minerals; 21: water and lava
+    public const int ProtocolVersion = 22; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies; 19: impact damage shown as cracks; 20: new terrain, kinds of rock, ores and cave minerals; 21: water and lava; 22: oceans, coasts, rivers and lakes
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;
@@ -286,7 +286,29 @@ public partial class NetSession : Node
     {
         if (_save?.FindPlayer(name) is { } record)
             return (new Vector3((float)record.X, (float)record.Y, (float)record.Z), record.Yaw, record.Pitch);
-        // The nearest column to the world's middle with room to stand (not inside a tree).
+        // The nearest dry land to the world's middle (searched coarsely: oceans are kilometres
+        // across), then the nearest column there with room to stand (not inside a tree).
+        var generator = World!.Generator;
+        bool Dry(int x, int z)
+        {
+            var surface = generator.SurfaceHeight(x, z);
+            return surface > World.Topology.Settings.SeaLevel && generator.FluidAt(x, surface + 1, z).IsEmpty;
+        }
+        var (cx, cz) = (0, 0);
+        for (var ring = 0; ring <= 250 && !Dry(cx, cz); ring++)
+        {
+            var found = false;
+            for (var k = 0; k < Math.Max(1, ring * 8) && !found; k++)
+            {
+                var angle = k * Math.Tau / Math.Max(1, ring * 8);
+                var x = (int)(Math.Cos(angle) * ring * 16);
+                var z = (int)(Math.Sin(angle) * ring * 16);
+                if (Dry(x, z) && Dry(x + 6, z) && Dry(x - 6, z) && Dry(x, z + 6) && Dry(x, z - 6))
+                    (cx, cz, found) = (x, z, true);
+            }
+            if (found)
+                break;
+        }
         var headroom = Grid.Cell(PlayerController.Height) + 1;
         for (var r = 0; r <= Grid.Cells(12); r++)
         for (var dz = -r; dz <= r; dz++)
@@ -294,14 +316,15 @@ public partial class NetSession : Node
         {
             if (Math.Max(Math.Abs(dx), Math.Abs(dz)) != r)
                 continue;
-            var surface = World!.Generator.SurfaceHeight(dx, dz);
-            var clear = surface >= World.Topology.Settings.SeaLevel; // not at the bottom of the sea
+            int x = cx + dx, z = cz + dz;
+            var surface = generator.SurfaceHeight(x, z);
+            var clear = Dry(x, z);
             for (var y = 1; y <= headroom && clear; y++)
-                clear = !World.IsSolid(new BlockPos(dx, surface + y, dz));
+                clear = !World.IsSolid(new BlockPos(x, surface + y, z));
             if (clear)
-                return (Cells.Center(new BlockPos(dx, surface + 1, dz)) with { Y = Grid.Meters(surface + 1) + 0.05f }, 0, 0);
+                return (Cells.Center(new BlockPos(x, surface + 1, z)) with { Y = Grid.Meters(surface + 1) + 0.05f }, 0, 0);
         }
-        return (new Vector3(0.125f, Grid.Meters(World!.Generator.SurfaceHeight(0, 0) + 1) + 0.05f, 0.125f), 0, 0);
+        return (new Vector3(cx + 0.5f, Grid.Meters(generator.SurfaceHeight(cx, cz) + 1) + 0.05f, cz + 0.5f), 0, 0);
     }
 
     // ── Saving ──────────────────────────────────────────────────────────────

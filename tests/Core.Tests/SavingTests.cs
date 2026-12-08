@@ -149,12 +149,12 @@ public sealed class SavingTests : IDisposable
         var world = WorldFor(save);
         var pos = new BlockPos(0, 0, 0);
         var chunkPos = world.Topology.ChunkOf(pos);
-        world.SetBlock(pos, Content.BlockId(BaseBlocks.SandId));
+        world.SetBlock(pos, Content.BlockId(BaseBlocks.GlassId)); // (nothing generates glass)
 
         Assert.False(world.TryUnload(chunkPos)); // unsaved changes stay in memory
         save.Save(world);
         Assert.True(world.TryUnload(chunkPos));
-        Assert.Equal(Content.BlockId(BaseBlocks.SandId), world.GetBlock(pos));
+        Assert.Equal(Content.BlockId(BaseBlocks.GlassId), world.GetBlock(pos));
     }
 
     [Fact]

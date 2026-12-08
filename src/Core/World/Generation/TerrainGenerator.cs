@@ -47,6 +47,7 @@ public sealed partial class TerrainGenerator
     private const int BeachHeight = 1 * Grid.CellsPerMeter; // sand up to this far above sea level
     private const int SandstoneDepth = 3 * Grid.CellsPerMeter; // under beach sand
     private const int LavaDepth = 20 * Grid.CellsPerMeter; // caves this close to the bottom hold lava
+    private const double WetRoof = 12; // metres of rock kept over caves under water
 
     private readonly WorldSettings _settings;
     private readonly ulong _seed;
@@ -54,7 +55,7 @@ public sealed partial class TerrainGenerator
     private readonly Lattice _overhang, _cheese, _tunnelA, _tunnelB, _tunnelSize, _rockA, _rockB;
 
     private readonly ushort _grass, _dirt, _sand, _stone, _deepslate, _bedrock;
-    private readonly ushort _granite, _limestone, _basalt, _marble, _sandstone;
+    private readonly ushort _granite, _limestone, _basalt, _marble, _sandstone, _gravel, _clay;
     private readonly ushort _calcite, _flowstone, _dripstone, _quartz;
     private readonly Fluid _water, _lava;
     private readonly bool[] _rock;      // kinds of rock: hosts for ores and geodes
@@ -75,6 +76,7 @@ public sealed partial class TerrainGenerator
         _rocky = new PerlinNoise(Hashing.Derive(settings.Seed, 7));
         _ravines = new PerlinNoise(Hashing.Derive(settings.Seed, 8));
         _ravineGate = new PerlinNoise(Hashing.Derive(settings.Seed, 9));
+        CreateLandformNoise(settings.Seed);
 
         // 3D shapes, sampled on a lattice (metres in, roughly −1 to 1 out).
         var overhang = new PerlinNoise(Hashing.Derive(settings.Seed, 10));
@@ -104,6 +106,8 @@ public sealed partial class TerrainGenerator
         _basalt = content.BlockId(BaseBlocks.BasaltId);
         _marble = content.BlockId(BaseBlocks.MarbleId);
         _sandstone = content.BlockId(BaseBlocks.SandstoneId);
+        _gravel = content.BlockId(BaseBlocks.GravelId);
+        _clay = content.BlockId(BaseBlocks.ClayId);
         _calcite = content.BlockId(BaseBlocks.CalciteId);
         _flowstone = content.BlockId(BaseBlocks.FlowstoneId);
         _dripstone = content.BlockId(BaseBlocks.DripstoneId);
@@ -171,11 +175,21 @@ public sealed partial class TerrainGenerator
     /// Whether a cell is part of the generated sea: at or below sea level, over the ground. The
     /// sea is a reservoir: taking water out of it barely lowers it, so it is topped up.
     /// </summary>
-    public bool IsSea(int x, int y, int z) => y <= _settings.SeaLevel && y > SurfaceHeight(x, z);
+    public bool IsSea(int x, int y, int z)
+    {
+        if (y > _settings.SeaLevel)
+            return false;
+        // Open water over the ground, or a hollow under a ledge of the sea floor (open to the sea too).
+        var s = new PointSource(this);
+        return !s.Shape(x, y, z) && (y > SurfaceHeight(x, z) || s.Col(x, z).Base < _settings.SeaLevel);
+    }
 
     private Fluid FluidRule(ISource s, int x, int y, int z)
     {
-        if (IsSea(x, y, z))
+        if (y <= _settings.SeaLevel && !s.Shape(x, y, z) && (y > SurfaceHeight(x, z) || s.Col(x, z).Base < _settings.SeaLevel))
+            return _water;
+        var lake = s.Col(x, z).Lake;
+        if (lake != NoLake && y <= lake && !s.Shape(x, y, z))
             return _water;
         if (y <= _settings.MinY + LavaDepth && CaveAir(s, x, y, z))
             return _lava;
@@ -196,7 +210,7 @@ public sealed partial class TerrainGenerator
             FillTerrain(chunk, source, baseX, baseZ, minY, maxY);
         PlaceFormations(chunk, source, baseX, baseZ, minY, maxY);
         PlaceTrees(chunk, baseX, baseZ, minY, maxY);
-        if (minY <= _settings.SeaLevel)
+        if (minY <= Math.Max(_settings.SeaLevel, source.HighestLake))
             PlaceFluids(chunk, source, baseX, baseZ, minY, maxY);
         chunk.CompactAfterGeneration();
         return chunk;
@@ -270,56 +284,43 @@ public sealed partial class TerrainGenerator
     /// <summary>What the ground does in one column, worked out once for all its cells.</summary>
     private readonly record struct Column(
         double Base, double Amp, double Rocky, Ground Top, int SoilDepth, int DeepslateTop,
-        double RavineNoise, double RavineWidth, double RavineFloor);
-
-    private enum Ground : byte { Grass, Sand, Rock }
-
-    /// <summary>A column's height (cells), how much 3D roughness it gets, and how rocky it is (0–1).</summary>
-    private readonly record struct Relief(double Height, double Amp, double Rocky);
-
-    private Relief ReliefAt(int x, int z)
+        double RavineNoise, double RavineWidth, double RavineFloor, int Lake, bool NearLake, double CavesBelow)
     {
-        // Shaped in metres.
-        double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
-        double continent = _continents.Fbm2(mx * 0.0012, mz * 0.0012, 4);
-        double hills = _hills.Fbm2(mx * 0.008, mz * 0.008, 4);
-        double ridge = 1 - Math.Abs(_ridges.Fbm2(mx * 0.0025, mz * 0.0025, 5));
-        ridge *= ridge;
-        double mountains = SmoothStep(0.05, 0.55, continent);
-        double hilliness = 0.35 + 0.65 * SmoothStep(-0.3, 0.3, continent);
-        double meters = 6 + continent * 30 + hills * 10 * hilliness + ridge * mountains * 140;
-
-        // Slopes break into ledges: short flat shelves with risers of a few metres, not a stair of
-        // single steps. How much varies from place to place; flat ground stays flat.
-        double ledgy = 0.45 + 0.45 * SmoothStep(-0.3, 0.4, _cliffs.Noise2(mx * 0.006 + 900, mz * 0.006));
-        double ledge = 2.5 + 1.5 * (_cliffs.Noise2(mx * 0.02 - 400, mz * 0.02) + 1) * 0.5; // 2.5–4 m
-        double lt = meters / ledge, lf = Math.Floor(lt);
-        meters += ((lf + SmoothStep(0.68, 0.9, lt - lf)) * ledge - meters) * ledgy;
-
-        // In places the land rises in terraces: flat steps with near-vertical cliffs between.
-        double cliffy = SmoothStep(0.0, 0.25, _cliffs.Fbm2(mx * 0.0035, mz * 0.0035, 3));
-        if (cliffy > 0 && meters > 3)
-        {
-            double step = 5 + 7 * (_cliffs.Noise2(mx * 0.01 + 300, mz * 0.01) + 1) * 0.5; // 5–12 m
-            double t = meters / step, floor = Math.Floor(t);
-            double terraced = (floor + SmoothStep(0.72, 0.84, t - floor)) * step;
-            meters += (terraced - meters) * cliffy;
-        }
-
-        double rocky = Math.Max(Math.Max(cliffy * 0.6, mountains * 0.7), SmoothStep(0.2, 0.55, _rocky.Fbm2(mx * 0.004, mz * 0.004, 3)));
-        // Roughness: knolls, hollows and ledges on any hill, overhangs and arches on rocky ground.
-        double amp = (3 + 9 * rocky) * Grid.CellsPerMeter;
-        double height = _settings.SeaLevel + meters * Grid.CellsPerMeter;
-        return new Relief(Math.Min(height, MaxTerrainHeight - amp - 1), amp, rocky);
+        /// <summary>Under water or by it (the sea, a river or a lake): caves keep well under it.</summary>
+        public bool Wet(int seaLevel) => NearLake || Base < seaLevel + 3 * Grid.CellsPerMeter;
     }
+
+    private const int NoLake = int.MinValue;
+
+    private enum Ground : byte { Grass, Sand, Rock, Gravel, Clay }
+
+    /// <summary>
+    /// A column's height (cells), how much 3D roughness it gets, how rocky it is (0–1), the level
+    /// of the lake it is in or beside (cells; NaN for none), and how high its beach would reach
+    /// over the water (cells). Near the sea, a river or a lake, no cave or ravine is cut above
+    /// <see cref="Relief.CavesBelow"/> (cells), so none opens into the water from the side.
+    /// </summary>
+    private readonly record struct Relief(double Height, double Amp, double Rocky, double Lake, double Beach, bool NearLake = false,
+        double CavesBelow = double.MaxValue);
 
     /// <summary>A column, given its relief and its neighbours' heights two cells off each way (for steepness).</summary>
     private Column ColumnAt(int x, int z, Relief here, double east, double west, double south, double north)
     {
         double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
         var steep = Math.Max(Math.Abs(east - west), Math.Abs(south - north)) > 4.5 * Grid.CellsPerMeter;
-        var top = here.Height <= _settings.SeaLevel + BeachHeight ? Ground.Sand
-            : steep || here.Rocky > 0.72 ? Ground.Rock : Ground.Grass;
+        var lake = double.IsNaN(here.Lake) ? NoLake : (int)here.Lake;
+        var water = lake != NoLake ? lake : _settings.SeaLevel;
+        Ground top;
+        if (here.Height < water - 6 * Grid.CellsPerMeter)
+        {
+            // Deeper water: sand, with beds of gravel and of clay.
+            var bed = _detail.Noise2(mx * 0.02 + 210, mz * 0.02);
+            top = bed > 0.3 ? Ground.Gravel : bed < -0.3 ? Ground.Clay : Ground.Sand;
+        }
+        else if (here.Height <= water + (lake != NoLake ? Grid.CellsPerMeter : here.Beach) && !(steep && here.Height > water + Grid.CellsPerMeter))
+            top = lake != NoLake && _detail.Noise2(mx * 0.05, mz * 0.05 + 40) > 0.35 ? Ground.Clay : Ground.Sand;
+        else
+            top = steep || here.Rocky > 0.72 ? Ground.Rock : Ground.Grass;
         var soil = (int)((3 + (_detail.Noise2(mx * 0.1, mz * 0.1) + 1) * 1.5) * Grid.CellsPerMeter);
         if (here.Rocky > 0.5)
             soil = Math.Max(1, soil / 3); // thin soil in rocky country
@@ -328,9 +329,11 @@ public sealed partial class TerrainGenerator
         // Ravines follow the zero line of a slow noise, where a second noise lets them through.
         var ravine = _ravines.Fbm2(mx * 0.004, mz * 0.004, 2);
         var gate = _ravineGate.Noise2(mx * 0.0025 + 77, mz * 0.0025);
-        var width = 0.013 * SmoothStep(0.3, 0.45, gate);
+        // Not under water or at the shore: they'd let the water in.
+        var width = 0.013 * SmoothStep(0.3, 0.45, gate) * SmoothStep(_settings.SeaLevel + 4 * Grid.CellsPerMeter, _settings.SeaLevel + 12 * Grid.CellsPerMeter, here.Height)
+            * (here.NearLake ? 0 : 1);
         var depth = (26 + 24 * (_ravineGate.Noise2(mx * 0.012, mz * 0.012 + 50) + 1) * 0.5) * Grid.CellsPerMeter;
-        return new Column(here.Height, here.Amp, here.Rocky, top, soil, deepslateTop, ravine, width, here.Height - depth);
+        return new Column(here.Height, here.Amp, here.Rocky, top, soil, deepslateTop, ravine, width, here.Height - depth, lake, here.NearLake, here.CavesBelow);
     }
 
     private Column PointColumn(int x, int z)
@@ -359,6 +362,8 @@ public sealed partial class TerrainGenerator
         if (y <= _settings.MinY + 2 * BedrockThickness)
             return false;
         var c = s.Col(x, z);
+        if (y > c.CavesBelow)
+            return false;
         var below = (c.Base - y) * Grid.CellSize; // metres under the column's height
 
         // Ravines: narrow V cuts, widest at the top.
@@ -368,6 +373,10 @@ public sealed partial class TerrainGenerator
             if (Math.Abs(c.RavineNoise) < c.RavineWidth * Math.Sqrt(Math.Min(up, 1)))
                 return true;
         }
+
+        // Under water, a thick roof of rock: caves never open into the sea floor or a lake bed.
+        if (c.Wet(_settings.SeaLevel) && below < WetRoof)
+            return false;
 
         // Caverns: big open chambers, rare near the surface (they'd leave it hollow), larger deep down.
         var limit = 0.38 + Math.Max(0, 18 - below) * 0.04 - (y < c.DeepslateTop ? 0.07 : 0);
@@ -447,8 +456,8 @@ public sealed partial class TerrainGenerator
             else
             {
                 if (over <= c.SoilDepth)
-                    return _sand;
-                if (over <= limit)
+                    return c.Top switch { Ground.Gravel => _gravel, Ground.Clay => _clay, _ => _sand };
+                if (over <= limit && c.Top == Ground.Sand)
                     return _sandstone;
             }
         }
