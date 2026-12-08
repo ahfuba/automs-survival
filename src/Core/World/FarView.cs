@@ -185,9 +185,13 @@ public sealed class FarView
         var volume = size * size * size;
         foreach (var (at, c) in counts)
         {
-            if (c.Logs >= size)
+            // Seen from afar a crown reads as leaves: a coarse block an eighth full of them is
+            // leaf, even with a limb through it (else distant trees show as bare trunks).
+            if (size > 1 && c.Leaves * 8 >= volume)
+                blocks[at] = c.Leaf;
+            else if (c.Logs >= size)
                 blocks[at] = c.Log; // a trunk or limb passing through
-            else if (c.Leaves * 4 >= volume || (size == 1 && c.Leaves > 0))
+            else if (size == 1 && c.Leaves > 0)
                 blocks[at] = c.Leaf;
             else if (c.Logs > 0 && size == 1)
                 blocks[at] = c.Log;
