@@ -674,6 +674,7 @@ public partial class NetSession : Node
             PressPlayers();
             CheckStrained();
             StepFluids(delta);
+            StepCarries();
         }
     }
 
@@ -790,6 +791,7 @@ public partial class NetSession : Node
 
         Items.SendAllTo(peer);
         Bodies.SendAllTo(peer);
+        SendBeamsTo(peer);
 
         foreach (var other in _players.Values)
             RpcId(peer, MethodName.PlayerJoined, other.Id, other.Name);
@@ -824,6 +826,7 @@ public partial class NetSession : Node
 
     private void RemovePlayer(long id)
     {
+        Drop(id, freeze: false);
         if (!_players.Remove(id, out var player))
             return;
         HandleActionFor(player, new InventoryAction(InventoryActionKind.CloseCrafting)); // nothing left in a grid
@@ -1499,6 +1502,7 @@ public partial class NetSession : Node
     private void PlayerLeft(long id)
     {
         _names.Remove(id);
+        _beams.Remove(id);
         DespawnAvatar(id);
     }
 

@@ -134,4 +134,66 @@ public sealed class FarView
     }
 
     private static int Cell(int metres) => metres * Grid.CellsPerMeter;
+
+    /// <summary>The coarsest level whose tiles carry their trees (levels 0–4 reach at least 1988 m).</summary>
+    public const int TreeLevels = 4;
+
+    /// <summary>The block size (metres) trees are drawn with on a level: 1 m up close, up to 8 m.</summary>
+    public static int TreeBlock(int level) => level <= 1 ? 1 : Math.Min(8, 1 << (level - 1));
+
+    /// <summary>
+    /// The trees rooted on a tile as a block LOD: the real trees' blocks, gathered into blocks
+    /// <paramref name="size"/> metres wide on the world grid (as the terrain's are), keyed by
+    /// block (in units of <paramref name="size"/>). A big block is wood where a trunk or limb
+    /// runs through it, else leaves where they fill a good part of it.
+    /// </summary>
+    /// <remarks>
+    /// Trunks reach a few metres further down than the real ones: the far ground is the land's
+    /// broad shape, a little off the real ground, and a tree should stand in it, not over it.
+    /// </remarks>
+    public static Dictionary<(int X, int Y, int Z), ushort> TreeBlocks(TerrainGenerator generator, FarTileKey key, int size)
+    {
+        var (x0, z0) = Corner(key);
+        var edge = TileSize(key.Level);
+        var trees = generator.Trees;
+        var counts = new Dictionary<(int, int, int), (ushort Log, int Logs, ushort Leaf, int Leaves)>();
+        void Add(int x, int y, int z, ushort id)
+        {
+            var at = (FloorDiv(x, size), FloorDiv(y, size), FloorDiv(z, size));
+            var c = counts.GetValueOrDefault(at);
+            if (trees.IsLog(id))
+                c = (id, c.Logs + 1, c.Leaf, c.Leaves);
+            else
+                c = (c.Log, c.Logs, id, c.Leaves + 1);
+            counts[at] = c;
+        }
+        trees.ForEachTree(Cell(x0), Cell(z0), Cell(x0 + edge) - 1, Cell(z0 + edge) - 1, (x, ground, z, cells) =>
+        {
+            ushort trunk = 0;
+            foreach (var cell in cells)
+            {
+                Add(x + cell.X, ground + cell.Y, z + cell.Z, cell.Id);
+                if (cell.X == 0 && cell.Y == 0 && cell.Z == 0)
+                    trunk = cell.Id;
+            }
+            if (trunk != 0)
+                for (var d = 1; d <= 4; d++)
+                    Add(x, ground - d, z, trunk);
+        });
+
+        var blocks = new Dictionary<(int, int, int), ushort>();
+        var volume = size * size * size;
+        foreach (var (at, c) in counts)
+        {
+            if (c.Logs >= size)
+                blocks[at] = c.Log; // a trunk or limb passing through
+            else if (c.Leaves * 4 >= volume || (size == 1 && c.Leaves > 0))
+                blocks[at] = c.Leaf;
+            else if (c.Logs > 0 && size == 1)
+                blocks[at] = c.Log;
+        }
+        return blocks;
+    }
+
+    private static int FloorDiv(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
 }

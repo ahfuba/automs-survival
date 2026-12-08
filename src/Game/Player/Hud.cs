@@ -161,6 +161,9 @@ public partial class Hud : CanvasLayer
             }
             if (net.LocalCreative)
                 SlotPainter.DrawLabel(this, origin + new Vector2(width + 10, SlotSize - 8), "Creative (F4)", 14);
+            if (player.HoldingPhysgun)
+                SlotPainter.DrawLabel(this, origin + new Vector2(0, -40),
+                    "Physgun: hold LMB to grab · wheel: nearer/farther · E + mouse: turn · RMB: freeze · R: unfreeze", 13);
 
             var stack = inventory[player.SelectedSlot];
             if (_nameTimer > 0 && !stack.IsEmpty)

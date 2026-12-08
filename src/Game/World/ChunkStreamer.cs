@@ -36,6 +36,9 @@ public partial class ChunkStreamer : Node3D
         _mesher = mesher;
         _material = BlockTextureAtlas.For(world.Content).CreateTerrainMaterial();
         _cutoutMaterial = BlockTextureAtlas.For(world.Content).CreateTerrainMaterial(cutout: true);
+        // Chunks dissolve into the long view at the edge of what they cover (see FarFade).
+        _material.SetShaderParameter("fade_out", true);
+        _cutoutMaterial.SetShaderParameter("fade_out", true);
         _materialRid = _material.GetRid();
         _cutoutRid = _cutoutMaterial.GetRid();
         _world.RegionChanged += OnRegionChanged;

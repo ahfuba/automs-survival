@@ -17,6 +17,9 @@ public sealed record BlockBodyRecord
     public float Qz { get; init; }
     public float Qw { get; init; } = 1;
 
+    /// <summary>Frozen in place (by a physgun) rather than left to fall.</summary>
+    public bool Pinned { get; init; }
+
     public List<BodyBlockRecord> Blocks { get; init; } = [];
 }
 

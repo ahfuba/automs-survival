@@ -152,15 +152,16 @@ public partial class ItemSync : Node3D
         var space = GetWorld3D().DirectSpaceState;
         foreach (var e in _entities.Values)
         {
-            e.Age += delta;
-            e.PickupDelay -= delta;
+            if (!e.Pinned && !e.Grabbed)
+                e.Age += delta;
+            e.PickupDelay = e.Grabbed ? Math.Max(e.PickupDelay, 0.5) : e.PickupDelay - delta;
             if (e.Age > Lifetime || e.Position.Y < minY)
             {
                 expired.Add(e.NetId);
                 continue;
             }
             // Hold items still where there is no ground to land on yet (far from players, or loading).
-            var ready = _world is null || _world.TryGetChunk(_world.Topology.ChunkOf(Cells.At(e.Position)), out _);
+            var ready = !e.Pinned && (e.Grabbed || _world is null || _world.TryGetChunk(_world.Topology.ChunkOf(Cells.At(e.Position)), out _));
             if (e.Freeze == ready)
                 e.Freeze = !ready;
             if (grid is not null)
@@ -187,6 +188,67 @@ public partial class ItemSync : Node3D
             _sinceMerge = 0;
             Merge();
         }
+    }
+
+    // ── Server: the physgun ──────────────────────────────────────────────────
+
+    /// <summary>How quickly a carried item catches up with where it's held (seconds to close the gap).</summary>
+    private const float CarryFollow = 0.06f;
+
+    /// <summary>Where an item is (the server's, or a client's view of it), or null.</summary>
+    public Vector3? PositionOf(int id) =>
+        IsServer ? _entities.GetValueOrDefault(id)?.Position : _views.TryGetValue(id, out var v) && IsInstanceValid(v) ? v.GlobalPosition : null;
+
+    /// <summary>Server: the item nearest along a ray that passes within reach of it, and how far along; null if none.</summary>
+    public (int Id, float Distance)? Ray(Vector3 from, Vector3 direction, float range, float radius = 0.35f)
+    {
+        direction = direction.Normalized();
+        (int Id, float Distance)? best = null;
+        foreach (var e in _entities.Values)
+        {
+            var along = (e.Position - from).Dot(direction);
+            if (along < 0 || along > range || (best is { } b && along >= b.Distance))
+                continue;
+            if ((from + direction * along).DistanceSquaredTo(e.Position) <= radius * radius)
+                best = (e.NetId, along);
+        }
+        return best;
+    }
+
+    /// <summary>Server: picks an item up with a physgun or lets it go (it keeps its speed).</summary>
+    public bool SetGrabbed(int id, bool grabbed)
+    {
+        if (!_entities.TryGetValue(id, out var e))
+            return false;
+        e.Grabbed = grabbed;
+        e.Pinned = false;
+        e.Freeze = false;
+        e.Wake();
+        return true;
+    }
+
+    /// <summary>Server: freezes an item in the air, or lets it fall again.</summary>
+    public void SetPinned(int id, bool pinned)
+    {
+        if (!_entities.TryGetValue(id, out var e))
+            return;
+        e.Grabbed = false;
+        e.Pinned = pinned;
+        e.LinearVelocity = Vector3.Zero;
+        e.Freeze = pinned;
+        e.SentResting = false;
+        e.Wake();
+    }
+
+    public bool IsPinned(int id) => _entities.TryGetValue(id, out var e) && e.Pinned;
+
+    /// <summary>Server: steers a carried item toward <paramref name="target"/>.</summary>
+    public void Steer(int id, Vector3 target)
+    {
+        if (!_entities.TryGetValue(id, out var e) || !e.Grabbed)
+            return;
+        e.LinearVelocity = ((target - e.Position) / CarryFollow).LimitLength(60f);
+        e.Wake();
     }
 
     /// <summary>Block bodies, so items lying on them weigh on them (set on the server).</summary>

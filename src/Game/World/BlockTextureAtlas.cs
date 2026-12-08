@@ -22,6 +22,7 @@ public sealed class BlockTextureAtlas
 
     private BlockTextureAtlas(GameContent content)
     {
+        FarFade.Register(); // the terrain shader reads the long view's hand-over
         var count = content.Blocks.Count;
         _faces = new int[count, 4];
         _faceTextures = new ImageTexture?[count, 4];

@@ -32,6 +32,12 @@ public sealed class ItemType
     /// </summary>
     public BucketInfo? Bucket { get; init; }
 
+    /// <summary>
+    /// A physgun (creative only): held, the left button picks up a block body or an item and
+    /// carries it at a distance; the right button freezes it in place.
+    /// </summary>
+    public bool Physgun { get; init; }
+
     /// <summary>How well it floats, dropped in water (above 1 floats). Null: its block's material, or it sinks.</summary>
     public float? Buoyancy { get; init; }
 

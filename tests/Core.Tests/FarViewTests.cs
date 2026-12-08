@@ -105,6 +105,55 @@ public class FarViewTests
         Assert.True(forested > 20);
     }
 
+    [Fact]
+    public void Far_trees_are_the_real_trees_in_blocks()
+    {
+        // A tile with forest near spawn, at full size: the very blocks the chunks get.
+        var (key, blocks) = Enumerable.Range(0, 16)
+            .Select(i => new FarTileKey(1, i % 4 - 2, i / 4 - 2))
+            .Select(k => (k, FarView.TreeBlocks(Generator, k, 1)))
+            .MaxBy(t => t.Item2.Count);
+        Assert.True(blocks.Count > 1000, $"only {blocks.Count} tree blocks");
+        int same = 0, checkedCount = 0;
+        foreach (var ((x, y, z), id) in blocks)
+        {
+            if (Generator.SurfaceHeight(x, z) >= y)
+                continue; // a trunk's foot reaching into the ground
+            checkedCount++;
+            var real = Generator.Trees.BlockAt(x, y, z);
+            if (real == id || (Generator.Trees.IsLog(real) && !Generator.Trees.IsLog(id)))
+                same++; // or another tree's wood through these leaves
+        }
+        Assert.True(same >= checkedCount * 0.99, $"{same} of {checkedCount}");
+
+        // Coarser: each big block holds some of the real tree's blocks.
+        foreach (var size in new[] { 2, 4, 8 })
+        {
+            var coarse = FarView.TreeBlocks(Generator, key, size);
+            Assert.NotEmpty(coarse);
+            foreach (var (x, y, z) in coarse.Keys)
+            {
+                var any = false;
+                for (var dy = 0; dy < size && !any; dy++)
+                for (var dz = 0; dz < size && !any; dz++)
+                for (var dx = 0; dx < size && !any; dx++)
+                    any = blocks.ContainsKey((x * size + dx, y * size + dy, z * size + dz));
+                Assert.True(any, $"empty {size} m block at {x},{y},{z}");
+            }
+            Assert.True(coarse.Count < blocks.Count / (size * 1.5), $"{coarse.Count} blocks of {size} m");
+        }
+    }
+
+    [Fact]
+    public void Tree_blocks_grow_with_distance()
+    {
+        Assert.Equal(1, FarView.TreeBlock(0));
+        Assert.Equal(1, FarView.TreeBlock(1));
+        Assert.Equal(2, FarView.TreeBlock(2));
+        Assert.Equal(4, FarView.TreeBlock(3));
+        Assert.Equal(8, FarView.TreeBlock(4));
+    }
+
     private static double Hash(int i, int salt)
     {
         var h = (uint)(i * 73856093) ^ (uint)(salt * 19349663);

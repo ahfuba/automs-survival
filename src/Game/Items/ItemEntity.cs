@@ -49,6 +49,12 @@ public partial class ItemEntity : Node3D
     /// <summary>Held still (no ground loaded under it yet).</summary>
     public bool Freeze { get; set; }
 
+    /// <summary>Carried by a physgun (steered each tick, can't be picked up).</summary>
+    public bool Grabbed { get; set; }
+
+    /// <summary>Frozen in the air by a physgun until unfrozen; doesn't despawn.</summary>
+    public bool Pinned { get; set; }
+
     /// <summary>Seconds since it appeared.</summary>
     public double Age { get; set; }
 

@@ -388,17 +388,19 @@ public partial class BlockBodies : Node3D
         {
             body.Age += delta;
             var rigid = body.Rigid;
-            if (!body.Held && !rigid.Freeze && (body.SinceSpill += delta) >= SpillEvery)
+            if (!body.Held && !body.Grabbed && !rigid.Freeze && (body.SinceSpill += delta) >= SpillEvery)
             {
                 body.SinceSpill = 0;
                 if (SpillLoose(body) && !_bodies.ContainsKey(body.Id))
                     continue;
             }
             // Asleep, it needs no ground; awake, it waits (frozen) for ground to be built under it.
-            var ready = !body.Held && ((rigid.Sleeping && !rigid.Freeze) || (Collision?.IsReadyAt(rigid.Transform * rigid.CenterOfMass) ?? true));
+            // Pinned (the physgun) it hangs where it was left; grabbed, it goes where it's carried.
+            var ready = !body.Held && !body.Pinned &&
+                (body.Grabbed || (rigid.Sleeping && !rigid.Freeze) || (Collision?.IsReadyAt(rigid.Transform * rigid.CenterOfMass) ?? true));
             if (rigid.Freeze == ready)
                 rigid.Freeze = !ready;
-            if (!rigid.Freeze)
+            if (!rigid.Freeze && !body.Grabbed)
             {
                 KeepTipping(body);
                 Float(body);
@@ -418,8 +420,15 @@ public partial class BlockBodies : Node3D
                 continue;
             }
             body.CrushedBuried = false;
+            if (body.Grabbed)
+            {
+                // Steered by a physgun its speed jumps every tick: that's not a hit.
+                body.Previous = null;
+                body.LastStart = body.LastPrevious = null;
+                continue;
+            }
             Impacts(body);
-            if (_bodies.ContainsKey(body.Id) && body.Tipping is null)
+            if (_bodies.ContainsKey(body.Id) && body.Tipping is null && !body.Grabbed)
                 Settle(body, delta);
         }
         ApplyHitsByOthers();
@@ -1277,6 +1286,91 @@ public partial class BlockBodies : Node3D
     /// <summary>Whether a body is moving (awake, not held), so what rests on it should move too.</summary>
     public bool IsMoving(int id) => _bodies.TryGetValue(id, out var b) && !b.Rigid.Sleeping && !b.Rigid.Freeze;
 
+    // ── Server: the physgun ──────────────────────────────────────────────────
+
+    /// <summary>How quickly a carried body catches up with where it's held (seconds to close the gap).</summary>
+    private const float CarryFollow = 0.08f;
+    private const float CarryTurnFollow = 0.1f;
+    private const float CarryMaxSpeed = 60f;
+    private const float CarryMaxSpin = 15f;
+
+    /// <summary>Server: a body's own (rigid) frame in the world, or null if there is no such body.</summary>
+    public Transform3D? FrameOf(int id) => _bodies.TryGetValue(id, out var b) ? b.Rigid.GlobalTransform : null;
+
+    /// <summary>
+    /// The frame its cells are counted in (what <see cref="CellCenter"/> uses), on the server or a
+    /// client: points given in it stay on the same spot of the body as it moves.
+    /// </summary>
+    public Transform3D? CellsFrameOf(int id)
+    {
+        Node3D? node = IsServer ? _bodies.GetValueOrDefault(id)?.CellsNode : _views.GetValueOrDefault(id)?.Node;
+        return node is null || !IsInstanceValid(node) ? null : node.GlobalTransform;
+    }
+
+    /// <summary>Server: picks a body up with a physgun (no gravity, never settles) or lets it go (it keeps its speed).</summary>
+    public bool SetGrabbed(int id, bool grabbed)
+    {
+        if (!_bodies.TryGetValue(id, out var body) || body.Held)
+            return false;
+        var rigid = body.Rigid;
+        body.Grabbed = grabbed;
+        if (grabbed)
+            body.Pinned = false;
+        rigid.GravityScale = grabbed ? 0 : GravityScale;
+        rigid.CanSleep = !grabbed;
+        rigid.LinearDamp = 0;
+        rigid.AngularDamp = grabbed ? 0 : AngularDampOf(body);
+        body.Settling = 0;
+        body.Tipping = null;
+        if (rigid.Freeze)
+            rigid.Freeze = false;
+        rigid.Sleeping = false;
+        return true;
+    }
+
+    /// <summary>Server: freezes a body where it is (a physgun's right click), or lets it fall again.</summary>
+    public void SetPinned(int id, bool pinned)
+    {
+        if (!_bodies.TryGetValue(id, out var body) || body.Held)
+            return;
+        if (pinned && body.Grabbed)
+            SetGrabbed(id, false);
+        body.Pinned = pinned;
+        body.Rigid.LinearVelocity = Vector3.Zero;
+        body.Rigid.AngularVelocity = Vector3.Zero;
+        body.Rigid.Freeze = pinned;
+        if (!pinned)
+            body.Rigid.Sleeping = false;
+    }
+
+    public bool IsPinned(int id) => _bodies.TryGetValue(id, out var b) && b.Pinned;
+
+    /// <summary>
+    /// Server: steers a carried body so that <paramref name="point"/> (in its own frame) heads for
+    /// <paramref name="target"/> and the body turns toward <paramref name="turn"/>. Sets its speed
+    /// rather than pushing, the way a physgun does: it goes where it's held, whatever it weighs.
+    /// </summary>
+    public void Steer(int id, Vector3 point, Vector3 target, Basis turn)
+    {
+        if (!_bodies.TryGetValue(id, out var body) || !body.Grabbed)
+            return;
+        var rigid = body.Rigid;
+        var frame = rigid.GlobalTransform;
+        var com = rigid.CenterOfMass;
+        var want = target - turn * (point - com);
+        var velocity = (want - frame * com) / CarryFollow;
+        rigid.LinearVelocity = velocity.LimitLength(CarryMaxSpeed);
+        var error = (turn.GetRotationQuaternion() * frame.Basis.GetRotationQuaternion().Inverse()).Normalized();
+        if (error.W < 0)
+            error = -error;
+        var angle = 2 * Mathf.Acos(Math.Clamp(error.W, -1f, 1f));
+        var axis = new Vector3(error.X, error.Y, error.Z);
+        rigid.AngularVelocity = angle < 1e-4f || axis.LengthSquared() < 1e-12f
+            ? Vector3.Zero
+            : (axis.Normalized() * angle / CarryTurnFollow).LimitLength(CarryMaxSpin);
+        rigid.Sleeping = false;
+    }
+
     /// <summary>Server: the first body a ray meets (its id, where, and the face's normal), or null.</summary>
     public (int Id, Vector3 Point, Vector3 Normal)? Ray(Vector3 from, Vector3 to)
     {
@@ -1618,6 +1712,7 @@ public partial class BlockBodies : Node3D
             X = CellFrame(b).Origin.X, Y = CellFrame(b).Origin.Y, Z = CellFrame(b).Origin.Z,
             Qx = CellFrame(b).Basis.GetRotationQuaternion().X, Qy = CellFrame(b).Basis.GetRotationQuaternion().Y,
             Qz = CellFrame(b).Basis.GetRotationQuaternion().Z, Qw = CellFrame(b).Basis.GetRotationQuaternion().W,
+            Pinned = b.Pinned,
             Blocks = b.Blocks.Select(block => new BodyBlockRecord
             {
                 X = block.Local.X, Y = block.Local.Y, Z = block.Local.Z,
@@ -1641,6 +1736,9 @@ public partial class BlockBodies : Node3D
                 rotation = Quaternion.Identity;
             var transform = new Transform3D(new Basis(rotation), new Vector3((float)r.X, (float)r.Y, (float)r.Z));
             var body = Add(new Vector3I(r.OriginX, r.OriginY, r.OriginZ), blocks, transform, drops: true, age: ImpactGrace);
+            body.Pinned = r.Pinned;
+            if (body.Pinned)
+                body.Rigid.Freeze = true;
             foreach (var b in r.Blocks)
                 if (b.Damage > 0 && body.IndexOf(new Vector3I(b.X, b.Y, b.Z)) >= 0)
                 {
@@ -2387,6 +2485,12 @@ public partial class BlockBodies : Node3D
 
         /// <summary>Kept still until released (see <see cref="Spawn"/>).</summary>
         public bool Held { get; set; }
+
+        /// <summary>Carried by a physgun: no gravity, never settles; steered each tick (see <see cref="Steer"/>).</summary>
+        public bool Grabbed { get; set; }
+
+        /// <summary>Frozen in place by a physgun until unfrozen; saved.</summary>
+        public bool Pinned { get; set; }
 
         /// <summary>Colliders worked out ahead of time for a new body (see <see cref="Prepare"/>), used once.</summary>
         public ShapePlan? ReadyShapes { get; set; }

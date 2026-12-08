@@ -75,6 +75,7 @@ public sealed partial class PhysicsChecks : Node
         ("glass-dart-built", GlassDartBuilt),
         ("bodies-both-hurt", BodiesBothHurt),
         ("damage-cracks-saved", DamageCracksSaved),
+        ("physgun", Physgun),
     ];
 
     public override void _Ready() => _ = RunAll();
@@ -108,6 +109,84 @@ public sealed partial class PhysicsChecks : Node
     }
 
     // ── Scenes ────────────────────────────────────────────────────────────────
+
+    /// <summary>
+    /// The physgun: a stone block is picked up, carried up into the air to where it's held,
+    /// frozen there (it stays, no gravity), then unfrozen (it falls). A dropped item is carried too.
+    /// </summary>
+    private async Task<string?> Physgun(BlockPos at)
+    {
+        var id = await SpawnBody(at.Offset(0, Grid.BlockCells, 0), [(Vector3I.Zero, Stone)]);
+        await Seconds(1);
+        if (_net.Bodies.State(id) is not { } start)
+            return "no body";
+        var com = start.CenterOfMass;
+        var eye = com + new Vector3(0, 1, 6);
+        _player.PlaceAt(eye - new Vector3(0, 1.5f, 0));
+        await PhysicsFrames(5);
+        _net.PhysgunGrab(eye, (com - eye).Normalized());
+        await PhysicsFrames(2);
+        if (_net.LocalBeam is not { } beam || beam.Kind != NetSession.CarryKind.Body || beam.Id != id)
+            return "the physgun didn't pick the block up";
+        // Hold it up and to the side, 5 m out.
+        var aim = new Vector3(0.4f, 0.5f, -1).Normalized();
+        var target = eye + aim * 5;
+        for (var i = 0; i < 90; i++)
+        {
+            _net.PhysgunMove(eye, aim, 5, i < 30 ? new Vector2(0.03f, 0) : Vector2.Zero);
+            await PhysicsFrames(1);
+        }
+        if (_net.BeamEnd(beam) is not { } held)
+            return "the carried block is gone";
+        var off = held.DistanceTo(target);
+        if (off > 0.3f)
+            return $"carried to {off:0.00} m from where it's held (want under 0.3)";
+        var turned = Mathf.RadToDeg(_net.Bodies.State(id)?.Cells.Basis.GetEuler().Y ?? 0);
+        _net.PhysgunRelease(freeze: true);
+        await Seconds(2);
+        if (_net.Bodies.State(id) is not { } frozen)
+            return "the block is gone once frozen";
+        var drift = _net.BeamEnd(beam) is { } end ? end.DistanceTo(held) : frozen.CenterOfMass.DistanceTo(com);
+        if (!frozen.Frozen || drift > 0.1f)
+            return $"didn't stay frozen: drifted {drift:0.00} m";
+        _net.PhysgunUnfreeze(eye, (frozen.CenterOfMass - eye).Normalized());
+        await Seconds(1);
+        if (_net.Bodies.State(id) is not { } after)
+            return "the block is gone once unfrozen";
+        var fell = frozen.CenterOfMass.Y - after.CenterOfMass.Y;
+        if (fell < 1)
+            return $"fell only {fell:0.00} m once unfrozen (want over 1)";
+
+        // A dropped item, carried up 3 m.
+        var cobble = _content.ItemId(BaseBlocks.CobblestoneId);
+        var spot = Cells.Corner(at.Offset(4 * Grid.BlockCells, Grid.BlockCells, 0)) + new Vector3(0.5f, 0.3f, 0.5f);
+        _net.Items.Spawn(new ItemStack(cobble, 64), spot, Quaternion.Identity, Vector3.Zero, Vector3.Zero, 30);
+        await Seconds(1);
+        var item = _net.Items.Ray(spot + new Vector3(0, 2, 4), (spot - (spot + new Vector3(0, 2, 4))).Normalized(), 20);
+        if (item is null)
+            return "no item to pick up";
+        if (_net.Items.PositionOf(item.Value.Id) is not { } itemAt)
+            return "the item is gone";
+        eye = itemAt + new Vector3(0, 2, 4);
+        _player.PlaceAt(eye - new Vector3(0, 1.5f, 0));
+        await PhysicsFrames(5);
+        _net.PhysgunGrab(eye, (itemAt - eye).Normalized());
+        await PhysicsFrames(2);
+        if (_net.LocalBeam is not { Kind: NetSession.CarryKind.Item })
+            return "the physgun didn't pick the item up";
+        target = itemAt + Vector3.Up * 3;
+        for (var i = 0; i < 60; i++)
+        {
+            _net.PhysgunMove(eye, (target - eye).Normalized(), eye.DistanceTo(target), Vector2.Zero);
+            await PhysicsFrames(1);
+        }
+        if (_net.Items.PositionOf(item.Value.Id) is not { } carried)
+            return "the carried item is gone";
+        _net.PhysgunRelease(freeze: false);
+        return carried.DistanceTo(target) < 0.3f
+            ? Note($"block carried to {off:0.00} m of the aim, turned {turned:0}°, frozen (drift {drift:0.000} m), fell {fell:0.0} m unfrozen; item carried to {carried.DistanceTo(target):0.00} m")
+            : $"item carried to {carried.DistanceTo(target):0.00} m from where it's held (want under 0.3)";
+    }
 
     /// <summary>A plank beam nine long, centred on a stone post three high: it stays level.</summary>
     private async Task<string?> Balance(BlockPos at)

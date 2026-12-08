@@ -29,18 +29,28 @@ public partial class FarTerrain : Node3D
     private readonly VoxelWorld _world;
     private readonly ChunkStreamer _streamer;
     private readonly FarView _view;
-    private readonly ShaderMaterial _ground, _water;
-    private readonly Color[] _colours;
-    private readonly Color _oak, _pine;
-    private readonly ushort _grass;
+    private readonly ShaderMaterial _ground, _water, _treeBlocks;
+
+    /// <summary>Blocks dissolve into the far terrain over this band (metres from the viewer): inside what the chunks always cover.</summary>
+    private const float BlocksFrom = 80, BlocksTo = 124;
+
+    /// <summary>
+    /// Far trees thin out into the forest canopy over this band; the levels with trees
+    /// (<see cref="FarView.TreeLevels"/>) always reach past it.
+    /// </summary>
+    private const float TreesFrom = 1500, TreesTo = 1950;
 
     private readonly Dictionary<FarTileKey, Tile> _shown = [];
     private readonly HashSet<FarTileKey> _wanted = [];
     private readonly List<FarTileKey> _retiring = [];
     private readonly ConcurrentQueue<Built> _built = new();
     private readonly object _lock = new();
-    private List<FarTileKey> _queue = [];       // under _lock: tiles still to build, in order
-    private readonly HashSet<FarTileKey> _building = []; // under _lock
+    private List<Job> _queue = [];               // under _lock: still to build, in order
+    private readonly HashSet<Job> _building = [];  // under _lock
+    private readonly Dictionary<FarTileKey, Surface?> _earlyTrees = []; // trees built before their tile's ground
+
+    /// <summary>A piece of work: a tile's ground and water, or (second, being slower) its trees.</summary>
+    private readonly record struct Job(FarTileKey Key, bool Trees);
     private (int, int)? _center;
     private bool _changed;
 
@@ -61,12 +71,9 @@ public partial class FarTerrain : Node3D
         _layerOffset = -settings.MinY / settings.ChunkSize;
 
         var atlas = BlockTextureAtlas.For(world.Content);
-        _colours = new Color[world.Content.Blocks.Count];
-        for (var id = 0; id < _colours.Length; id++)
-            _colours[id] = atlas.Average((ushort)id, 0);
-        _oak = atlas.Average(world.Content.BlockId(BaseBlocks.OakLeavesId), 0);
-        _pine = atlas.Average(world.Content.BlockId(BaseBlocks.PineLeavesId), 0);
-        _grass = world.Content.BlockId(BaseBlocks.GrassId);
+        var content = world.Content;
+        var oakLeaves = atlas.Average(content.BlockId(BaseBlocks.OakLeavesId), 0);
+        var pineLeaves = atlas.Average(content.BlockId(BaseBlocks.PineLeavesId), 0);
 
         _mask = Image.CreateEmpty(MaskSize, MaskSize, false, Image.Format.Rgf);
         _maskTexture = ImageTexture.CreateFromImage(_mask);
@@ -77,10 +84,20 @@ public partial class FarTerrain : Node3D
             bounds = new Vector4(-1e9f, bounds.Y, 1e9f, bounds.W);
         _ground = Material("res://src/Game/World/FarTerrain.gdshader", bounds, settings.ChunkSize);
         _water = Material("res://src/Game/World/FarWater.gdshader", bounds, settings.ChunkSize);
+        _treeBlocks = Material("res://src/Game/World/FarTerrain.gdshader", bounds, settings.ChunkSize);
+        foreach (var material in new[] { _ground, _treeBlocks })
+        {
+            material.SetShaderParameter("block_textures", atlas.Array);
+            material.SetShaderParameter("block_info", atlas.Info);
+            material.SetShaderParameter("oak_leaves", oakLeaves.LinearToSrgb());
+            material.SetShaderParameter("pine_leaves", pineLeaves.LinearToSrgb());
+        }
+        _treeBlocks.SetShaderParameter("trees", true);
+        FarFade.SetBands(BlocksFrom, BlocksTo, TreesFrom, TreesTo);
 
         streamer.ChunkShown += OnChunkShown;
         streamer.ChunkHidden += OnChunkHidden;
-        var threads = Math.Clamp(System.Environment.ProcessorCount / 4, 1, 2);
+        var threads = Math.Clamp(System.Environment.ProcessorCount / 3, 1, 4);
         for (var i = 0; i < threads; i++)
             new Thread(Work) { IsBackground = true, Priority = ThreadPriority.Lowest, Name = $"Far terrain {i}" }.Start();
     }
@@ -117,6 +134,7 @@ public partial class FarTerrain : Node3D
         foreach (var tile in _shown.Values)
             tile.Free();
         _shown.Clear();
+        FarFade.Reset();
     }
 
     private bool _stopping;
@@ -127,6 +145,7 @@ public partial class FarTerrain : Node3D
         Vector3? eye = camera?.GlobalPosition ?? _streamer.Target?.GlobalPosition;
         if (eye is not { } at)
             return;
+        FarFade.SetViewer(at);
         var size0 = FarView.TileSize(0);
         var center = ((int)Math.Floor(at.X / size0), (int)Math.Floor(at.Z / size0));
         if (center != _center)
@@ -151,8 +170,13 @@ public partial class FarTerrain : Node3D
         var tiles = _view.Tiles(at.X, at.Z);
         _wanted.Clear();
         _wanted.UnionWith(tiles);
-        var missing = tiles.Where(t => !_shown.ContainsKey(t)).ToList();
-        missing.Sort((a, b) => Order(a, at).CompareTo(Order(b, at)));
+        // All the ground first (it's quick: the whole view in seconds), then the trees.
+        var missing = tiles.Where(t => !_shown.ContainsKey(t)).OrderBy(t => Order(t, at)).Select(t => new Job(t, false))
+            .Concat(tiles.Where(t => t.Level <= FarView.TreeLevels && !(_shown.GetValueOrDefault(t)?.HasTrees ?? false) && !_earlyTrees.ContainsKey(t))
+                .OrderBy(t => Order(t, at)).Select(t => new Job(t, true)))
+            .ToList();
+        foreach (var key in _earlyTrees.Keys.Where(k => !_wanted.Contains(k)).ToList())
+            _earlyTrees.Remove(key);
         lock (_lock)
         {
             missing.RemoveAll(_building.Contains);
@@ -211,33 +235,38 @@ public partial class FarTerrain : Node3D
     {
         while (true)
         {
-            FarTileKey key;
+            Job job;
             lock (_lock)
             {
                 while (_queue.Count == 0 && !_stopping)
                     Monitor.Wait(_lock);
                 if (_stopping)
                     return;
-                key = _queue[0];
+                job = _queue[0];
                 _queue.RemoveAt(0);
-                _building.Add(key);
+                _building.Add(job);
             }
             try
             {
-                _built.Enqueue(Build(key));
+                _built.Enqueue(job.Trees ? new Built(job, null, null, BuildTrees(job.Key)) : Build(job.Key));
             }
             catch (Exception e)
             {
-                GD.PushError($"Building far terrain {key} failed: {e}");
-                _built.Enqueue(new Built(key, null, null));
+                GD.PushError($"Building far terrain {job} failed: {e}");
+                _built.Enqueue(new Built(job, null, null));
             }
         }
     }
 
-    /// <summary>The arrays of one surface: positions (relative to the tile's corner), normals, colours, triangles.</summary>
-    private sealed record Surface(Vector3[] Vertices, Vector3[] Normals, Color[] Colours, int[] Indices);
+    /// <summary>
+    /// The arrays of one surface: positions (relative to the tile's corner), normals, and per
+    /// vertex either a colour or four numbers for the shader (block, forest cover, share of pines,
+    /// canopy height).
+    /// </summary>
+    private sealed record Surface(Vector3[] Vertices, Vector3[] Normals, Color[]? Colours, float[]? Custom, int[] Indices);
 
-    private sealed record Built(FarTileKey Key, Surface? Ground, Surface? Water);
+    /// <summary>A finished job: a tile's ground and water, or its trees.</summary>
+    private sealed record Built(Job Job, Surface? Ground, Surface? Water, Surface? Trees = null);
 
     private Built Build(FarTileKey key)
     {
@@ -245,31 +274,27 @@ public partial class FarTerrain : Node3D
         var points = FarView.Sample(_world.Generator, key);
         float s = FarView.Spacing(key.Level);
 
-        // Heights, with the forest canopy standing over the ground.
-        var heights = new float[n * n];
-        for (var i = 0; i < heights.Length; i++)
-        {
-            var p = points[i];
-            heights[i] = p.Ground + p.Forest * Mathf.Lerp(8f, 13f, p.Pines) * 0.85f;
-        }
-
         // Ground: (q+1)² vertices, then a skirt hanging from each edge to hide cracks where a
         // finer ring meets a coarser one.
         var count = (q + 1) * (q + 1);
         var skirt = 4 * (q + 1);
         var vertices = new Vector3[count + skirt];
         var normals = new Vector3[count + skirt];
-        var colours = new Color[count + skirt];
+        var custom = new float[(count + skirt) * 4];
         bool anyWater = false;
         for (var j = 0; j <= q; j++)
         for (var i = 0; i <= q; i++)
         {
             int at = (i + 1) + (j + 1) * n;
             var v = i + j * (q + 1);
-            vertices[v] = new Vector3(i * s, heights[at], j * s);
-            normals[v] = new Vector3(heights[at - 1] - heights[at + 1], 2 * s, heights[at - n] - heights[at + n]).Normalized();
-            colours[v] = Colour(points[at]);
-            anyWater |= !float.IsNaN(points[at].Water);
+            var p = points[at];
+            vertices[v] = new Vector3(i * s, p.Ground, j * s);
+            normals[v] = new Vector3(points[at - 1].Ground - points[at + 1].Ground, 2 * s, points[at - n].Ground - points[at + n].Ground).Normalized();
+            custom[v * 4] = p.Block;
+            custom[v * 4 + 1] = p.Forest;
+            custom[v * 4 + 2] = p.Pines;
+            custom[v * 4 + 3] = p.Forest * Mathf.Lerp(8f, 13f, p.Pines) * 0.85f; // the canopy's height
+            anyWater |= !float.IsNaN(p.Water);
         }
         var drop = 2 * s + 6;
         var k = count;
@@ -280,7 +305,7 @@ public partial class FarTerrain : Node3D
             var v = i + j * (q + 1);
             vertices[k] = vertices[v] - new Vector3(0, drop, 0);
             normals[k] = normals[v];
-            colours[k] = colours[v];
+            Array.Copy(custom, v * 4, custom, k * 4, 4);
             k++;
         }
         var indices = new List<int>(q * q * 6 + 4 * q * 12);
@@ -288,11 +313,12 @@ public partial class FarTerrain : Node3D
         for (var i = 0; i < q; i++)
         {
             int a = i + j * (q + 1), b = a + 1, c = a + q + 1, d = c + 1;
-            // Split each quad along the diagonal that follows the ground better.
+            // Split each quad along the diagonal that follows the ground better. Clockwise from
+            // above (Godot's front faces); the first corner names the triangle's block.
             if (Math.Abs(vertices[a].Y - vertices[d].Y) <= Math.Abs(vertices[b].Y - vertices[c].Y))
-                indices.AddRange([a, b, d, a, d, c]); // clockwise from above: Godot's front faces
+                indices.AddRange([a, b, d, d, c, a]);
             else
-                indices.AddRange([a, b, c, b, d, c]);
+                indices.AddRange([a, b, c, d, c, b]);
         }
         for (var e = 0; e < 4; e++)
         for (var t = 0; t < q; t++)
@@ -302,7 +328,7 @@ public partial class FarTerrain : Node3D
             // Both sides: seen from outside a coarser ring, or from inside it.
             indices.AddRange([top0, low0, top1, top1, low0, low1, top0, top1, low0, top1, low1, low0]);
         }
-        var ground = new Surface(vertices, normals, colours, [.. indices]);
+        var ground = new Surface(vertices, normals, null, custom, [.. indices]);
 
         Surface? water = null;
         if (anyWater)
@@ -328,9 +354,10 @@ public partial class FarTerrain : Node3D
                 int a = i + j * (q + 1), b = a + 1, c = a + q + 1, d = c + 1;
                 wi[w++] = a; wi[w++] = b; wi[w++] = d; wi[w++] = a; wi[w++] = d; wi[w++] = c;
             }
-            water = new Surface(wv, wn, wc, wi);
+            water = new Surface(wv, wn, wc, null, wi);
         }
-        return new Built(key, ground, water);
+
+        return new Built(new Job(key, false), ground, water);
 
         static int Edge(int e, int t) => e switch
         {
@@ -341,18 +368,53 @@ public partial class FarTerrain : Node3D
         };
     }
 
-    /// <summary>How a point looks from afar: its top block's colour, under any forest's canopy.</summary>
-    private Color Colour(DistantPoint p)
+    /// <summary>
+    /// A tile's trees as a block LOD (<see cref="FarView.TreeBlocks"/>): the real trees, in blocks
+    /// that grow with distance. Only the faces between a block and open air, as the chunks draw them.
+    /// </summary>
+    private Surface? BuildTrees(FarTileKey key)
     {
-        var colour = _colours[p.Block];
-        if (p.Forest > 0)
+        var size = FarView.TreeBlock(key.Level);
+        var blocks = FarView.TreeBlocks(_world.Generator, key, size);
+        if (blocks.Count == 0)
+            return null;
+        var (x0, z0) = FarView.Corner(key);
+        var vertices = new List<Vector3>();
+        var normals = new List<Vector3>();
+        var custom = new List<float>();
+        var indices = new List<int>();
+        var half = size / 2f;
+        foreach (var ((bx, by, bz), id) in blocks)
         {
-            // Crowns in their own shade: darker than the leaves in full sun.
-            var canopy = _oak.Lerp(_pine, p.Pines) * 0.7f;
-            colour = colour.Lerp(canopy, p.Forest);
+            var center = new Vector3((bx + 0.5f) * size - x0, (by + 0.5f) * size, (bz + 0.5f) * size - z0);
+            foreach (var (normal, u, v, (dx, dy, dz)) in Faces)
+            {
+                if (blocks.ContainsKey((bx + dx, by + dy, bz + dz)))
+                    continue; // hidden against its neighbour
+                var c = center + normal * half;
+                var first = vertices.Count;
+                vertices.AddRange([c - (u + v) * half, c + (v - u) * half, c + (u + v) * half, c + (u - v) * half]);
+                for (var i = 0; i < 4; i++)
+                {
+                    normals.Add(normal);
+                    custom.AddRange([id, 0, 0, 0]);
+                }
+                indices.AddRange([first, first + 1, first + 2, first, first + 2, first + 3]);
+            }
         }
-        return colour;
+        return new Surface([.. vertices], [.. normals], null, [.. custom], [.. indices]);
     }
+
+    /// <summary>A block's six faces: outward normal, the axes to its right and up seen from outside (so corners run clockwise), and the neighbour it faces.</summary>
+    private static readonly (Vector3 N, Vector3 U, Vector3 V, (int, int, int) To)[] Faces =
+    [
+        (Vector3.Up, Vector3.Right, Vector3.Forward, (0, 1, 0)),
+        (Vector3.Down, Vector3.Right, Vector3.Back, (0, -1, 0)),
+        (Vector3.Right, Vector3.Forward, Vector3.Up, (1, 0, 0)),
+        (Vector3.Left, Vector3.Back, Vector3.Up, (-1, 0, 0)),
+        (Vector3.Back, Vector3.Right, Vector3.Up, (0, 0, 1)),
+        (Vector3.Forward, Vector3.Left, Vector3.Up, (0, 0, -1)),
+    ];
 
     // ---------------------------------------------------------------- drawing (main thread)
 
@@ -361,33 +423,58 @@ public partial class FarTerrain : Node3D
         while (FrameBudget.HasTime && _built.TryDequeue(out var built))
         {
             using var spend = FrameBudget.Measure();
+            var key = built.Job.Key;
             lock (_lock)
-                _building.Remove(built.Key);
-            if (!_wanted.Contains(built.Key) || built.Ground is null)
-                continue; // no longer in view (or failed)
-            if (_shown.Remove(built.Key, out var old))
+                _building.Remove(built.Job);
+            if (!_wanted.Contains(key))
+                continue; // no longer in view
+            if (built.Job.Trees)
+            {
+                if (_shown.TryGetValue(key, out var shown))
+                    shown.SetTrees(built.Trees, _treeBlocks, GetWorld3D().Scenario);
+                else
+                    _earlyTrees[key] = built.Trees; // its ground comes later
+                continue;
+            }
+            if (built.Ground is null)
+                continue; // failed
+            if (_shown.Remove(key, out var old))
                 old.Free();
             var tile = new Tile();
+            var scenario = GetWorld3D().Scenario;
             tile.Mesh = RenderingServer.MeshCreate();
             AddSurface(tile.Mesh, built.Ground, _ground, 0);
             if (built.Water is not null)
                 AddSurface(tile.Mesh, built.Water, _water, 1);
-            tile.Instance = RenderingServer.InstanceCreate2(tile.Mesh, GetWorld3D().Scenario);
-            var (x, z) = FarView.Corner(built.Key);
-            RenderingServer.InstanceSetTransform(tile.Instance, new Transform3D(Basis.Identity, new Vector3(x, 0, z)));
+            tile.Instance = RenderingServer.InstanceCreate2(tile.Mesh, scenario);
+            tile.Corner = FarView.Corner(key);
+            RenderingServer.InstanceSetTransform(tile.Instance, new Transform3D(Basis.Identity, new Vector3(tile.Corner.X, 0, tile.Corner.Z)));
             RenderingServer.InstanceGeometrySetCastShadowsSetting(tile.Instance, RenderingServer.ShadowCastingSetting.Off);
-            _shown[built.Key] = tile;
+            if (_earlyTrees.Remove(key, out var trees))
+                tile.SetTrees(trees, _treeBlocks, scenario);
+            _shown[key] = tile;
             _changed = true;
         }
         if (!_reported && _shown.Count > 0 && Pending == 0 && _built.IsEmpty)
         {
             _reported = true;
-            GD.Print($"Far terrain: {_shown.Count} tiles, the whole view ready {_clock.Elapsed.TotalSeconds:F1} s after start");
+            GD.Print($"Far terrain: {_shown.Count} tiles and their trees, the whole view ready {_clock.Elapsed.TotalSeconds:F1} s after start");
+        }
+        if (!_groundReported && _shown.Count >= _wanted.Count && _wanted.Count > 0)
+        {
+            _groundReported = true;
+            GD.Print($"Far terrain: the ground of all {_shown.Count} tiles ready {_clock.Elapsed.TotalSeconds:F1} s after start");
         }
     }
 
+    private bool _groundReported;
+
     private bool _reported;
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();
+
+    /// <summary>Custom 0 holds four full floats: block, forest cover, share of pines, canopy height.</summary>
+    private static readonly RenderingServer.ArrayFormat CustomFormat =
+        (RenderingServer.ArrayFormat)((long)RenderingServer.ArrayCustomFormat.RgbaFloat << (int)RenderingServer.ArrayFormat.FormatCustom0Shift);
 
     private static void AddSurface(Rid mesh, Surface surface, ShaderMaterial material, int index)
     {
@@ -395,22 +482,41 @@ public partial class FarTerrain : Node3D
         arrays.Resize((int)Mesh.ArrayType.Max);
         arrays[(int)Mesh.ArrayType.Vertex] = surface.Vertices;
         arrays[(int)Mesh.ArrayType.Normal] = surface.Normals;
-        arrays[(int)Mesh.ArrayType.Color] = surface.Colours;
+        if (surface.Colours is not null)
+            arrays[(int)Mesh.ArrayType.Color] = surface.Colours;
+        if (surface.Custom is not null)
+            arrays[(int)Mesh.ArrayType.Custom0] = surface.Custom;
         arrays[(int)Mesh.ArrayType.Index] = surface.Indices;
-        RenderingServer.MeshAddSurfaceFromArrays(mesh, RenderingServer.PrimitiveType.Triangles, arrays);
+        RenderingServer.MeshAddSurfaceFromArrays(mesh, RenderingServer.PrimitiveType.Triangles, arrays,
+            compressFormat: surface.Custom is not null ? CustomFormat : 0);
         RenderingServer.MeshSurfaceSetMaterial(mesh, index, material.GetRid());
     }
 
     private sealed class Tile
     {
-        public Rid Mesh, Instance;
+        public Rid Mesh, Instance, TreeMesh, TreeInstance;
+        public (int X, int Z) Corner;
+
+        /// <summary>Whether its trees have been built (a tile may have none).</summary>
+        public bool HasTrees { get; private set; }
+
+        public void SetTrees(Surface? trees, ShaderMaterial material, Rid scenario)
+        {
+            HasTrees = true;
+            if (trees is null)
+                return;
+            TreeMesh = RenderingServer.MeshCreate();
+            AddSurface(TreeMesh, trees, material, 0);
+            TreeInstance = RenderingServer.InstanceCreate2(TreeMesh, scenario);
+            RenderingServer.InstanceSetTransform(TreeInstance, new Transform3D(Basis.Identity, new Vector3(Corner.X, 0, Corner.Z)));
+            RenderingServer.InstanceGeometrySetCastShadowsSetting(TreeInstance, RenderingServer.ShadowCastingSetting.Off);
+        }
 
         public void Free()
         {
-            if (Instance.IsValid)
-                RenderingServer.FreeRid(Instance);
-            if (Mesh.IsValid)
-                RenderingServer.FreeRid(Mesh);
+            foreach (var rid in new[] { Instance, TreeInstance, Mesh, TreeMesh })
+                if (rid.IsValid)
+                    RenderingServer.FreeRid(rid);
         }
     }
 

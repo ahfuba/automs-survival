@@ -185,6 +185,7 @@ public partial class Main : Node3D
         _net.LocalPlayer = _player;
         _net.AvatarParent = this;
 
+        AddChild(new PhysgunBeams(_net, _player) { Name = "PhysgunBeams" });
         var hud = new Hud(_player, _net, _content) { Name = "Hud" };
         AddChild(hud);
         AddChild(new DebugOverlay(world, _player, streamer, _net) { Name = "DebugOverlay", Visible = !_args.ContainsKey("no-overlay") });

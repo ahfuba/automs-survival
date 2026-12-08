@@ -151,7 +151,7 @@ public partial class InventoryScreen : Control
     {
         if (!Visible)
         {
-            if (@event is InputEventKey { Keycode: Key.E, Pressed: true, Echo: false } && _player.TerrainReady)
+            if (@event is InputEventKey { Keycode: Key.E, Pressed: true, Echo: false } && _player.TerrainReady && !_player.Carrying)
             {
                 Open();
                 GetViewport().SetInputAsHandled();

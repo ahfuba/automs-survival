@@ -6,8 +6,14 @@ render_mode cull_back, specular_schlick_ggx;
 
 #include "res://src/Game/World/FarTerrain.gdshaderinc"
 
+varying vec3 world_pos;
+
+void vertex() {
+	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+}
+
 void fragment() {
-	if (cut_away(world_pos))
+	if (cut_away(world_pos, FRAGCOORD.xy))
 		discard;
 	vec3 water = vec3(0.018, 0.12, 0.40); // the near water's colour where it is deep
 	vec3 shallow = vec3(0.10, 0.25, 0.30);

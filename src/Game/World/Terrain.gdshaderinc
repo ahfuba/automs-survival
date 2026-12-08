@@ -16,6 +16,10 @@ uniform bool object_space = false;
 uniform vec3 grid_offset = vec3(0.0);
 
 varying vec3 world_pos;
+
+// The world's chunks (not bodies, drops or icons): they dissolve into the long view over a band.
+#include "res://src/Game/World/FarFade.gdshaderinc"
+uniform bool fade_out = false;
 varying flat vec4 face;    // block ID, unused, shade, facing (0 +X, 1 −X, 2 +Y, 3 −Y, 4 +Z, 5 −Z)
 varying flat vec2 tex_info; // which of the block's textures (0 top, 1 side, 2 bottom, 3 front), and its quarter turns
 
@@ -44,6 +48,8 @@ float layer_of(float id, int slot) {
 }
 
 void fragment() {
+	if (fade_out && far_dither(FRAGCOORD.xy) < far_blend(world_pos))
+		discard;
 	// Project along the axis the face points (from the mesher).
 	// Facing codes 8 and up mark see-through faces (in their own surface); the axis is the same.
 	int facing = int(round(face.w)) % 8;

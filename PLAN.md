@@ -140,7 +140,9 @@ Elements can move between placements: a section of wall drops off and becomes a 
     - Each point takes the land's broad height (no caves, overhangs or metre-scale roughness), the colour of its top block (averaged from the block's texture), forest canopy standing over it (darker, pines higher up), and the sea, lakes and rivers as water.
     - Where real chunks are drawn, the far terrain is cut away, per chunk and only at the heights the chunks cover. So it fills in exactly what they don't: the land beyond, land still loading, and valleys far below a mountain top.
     - Built on a background thread of its own at low priority, never holding up the chunks. About 460 tiles; the whole view is ready about 13 s after start on a busy 4-core machine, and it keeps up with moving at 100 m/s. Its main-thread cost is under 0.1 ms a frame.
-    - Not yet: player builds and edits seen from afar (server summaries); trees as shapes rather than a canopy colour; what lies past the world's edge (it's drawn as open sky, until the round-world questions are settled).
+    - **Far forests are the real trees** (2026-12-08): the same trees the chunks will grow, in the same places, drawn in blocks that coarsen with distance: 1 m blocks out to about 256 m, then 2 m, 4 m, and 8 m blocks out to about 2 km (a block is log if the trunk fills it, leaf if leaves fill enough of it). Past that, where a tree is a pixel or two, the ground under forests is shaded canopy that rises to treetop height.
+    - **The hand-off is soft:** between about 80 and 124 m the chunks dissolve out and the far terrain in, pixel by pixel in a fine dither (never both, never a seam), and the same between the block trees and the canopy at 1.5–1.95 km. The far ground is drawn with the same block textures as the near ground, so the two meet without a change of colour.
+    - Not yet: player builds and edits seen from afar (server summaries); what lies past the world's edge (it's drawn as open sky, until the round-world questions are settled).
 
 ### Vertical layers (numbers are a draft)
 
@@ -253,6 +255,7 @@ The foundations everything else is built on:
 - Inventory, hotbar, equipment slots
 - **Inventory feel is Minecraft's** (9-slot hotbar, 27 main slots, the same mouse handling: take/put/half/one, drag to split, shift-click, double-click to gather, number-key swap), plus a sort button and locked slots. Stack size is set per item. Item stacks carry named components (durability, names, fluids, mod data).
 - **Dropped items are physical:** small, low-detail models (block items are little cubes, other items will be their pixel icon with depth) that tumble, roll and settle. Bigger stacks show as a small pile. Items that settle next to each other merge. Walking within 1.5 m picks them up, with a short pull. They despawn after 5 minutes, blinking first.
+- **Physgun (creative tool, built 2026-12-08, see `NetSession.Physgun.cs`):** like Garry's Mod's. Hold the left button on a block body or a dropped item to pick it up and carry it at a distance, whatever it weighs; the wheel pulls it in or pushes it out, E with the mouse turns it. Let go and it flies on with the speed it had. The right button freezes it in the air (saved with the world); R unfreezes what you aim at. The server picks the target and steers it every tick, and everyone sees the beam. Carried bodies take no impact damage from being steered (`--physics-checks=physgun`).
 - Experience points (used for later progression, such as enchanting or upgrades, to be designed)
 - **Death:** as in Minecraft, you drop your inventory and lose experience, then respawn. A server option, "keep inventory", turns that off.
 

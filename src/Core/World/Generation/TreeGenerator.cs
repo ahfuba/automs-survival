@@ -160,6 +160,29 @@ public sealed class TreeGenerator
         return (cover, pines);
     }
 
+    /// <summary>
+    /// Calls <paramref name="tree"/> for each tree rooted in a box of columns (cells, inclusive):
+    /// where it stands (its root column and the cell it grows from) and its blocks, relative to
+    /// that cell. The same trees the chunks get, for the long view.
+    /// </summary>
+    public void ForEachTree(int minX, int minZ, int maxX, int maxZ, Action<int, int, int, TreeCell[]> tree)
+    {
+        int p0x = FloorDiv(minX, Spacing), p1x = FloorDiv(maxX, Spacing);
+        int p0z = FloorDiv(minZ, Spacing), p1z = FloorDiv(maxZ, Spacing);
+        for (var pz = p0z; pz <= p1z; pz++)
+        for (var px = p0x; px <= p1x; px++)
+        {
+            if (TreeIn(px, pz) is not { } found || found.X < minX || found.X > maxX || found.Z < minZ || found.Z > maxZ)
+                continue;
+            var grown = GrownOf(found);
+            if (grown.Cells.Length > 0)
+                tree(found.X, found.Ground, found.Z, grown.Cells);
+        }
+    }
+
+    /// <summary>Whether a block is wood (wins over leaves where trees overlap).</summary>
+    public bool IsLog(ushort block) => _log[block];
+
     /// <summary>Whether a patch would hold a tree, before neighbours compete (see <see cref="TreeIn"/>).</summary>
     private Tree? Candidate(int patchX, int patchZ)
     {

@@ -163,6 +163,7 @@ public partial class FluidView : Node3D
 
         uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
         uniform sampler2D screen_tex : hint_screen_texture, filter_linear;
+        #include "res://src/Game/World/FarFade.gdshaderinc"
         varying vec3 world_pos;
         varying vec3 world_normal;
         varying vec3 extra;
@@ -181,6 +182,9 @@ public partial class FluidView : Node3D
         }
 
         void fragment() {
+            // Dissolves into the long view's water over the hand-over band (see FarFade).
+            if (far_dither(FRAGCOORD.xy) < far_blend(world_pos))
+                discard;
             vec3 base = pow(COLOR.rgb, vec3(2.2));
             vec2 flow = extra.yz;
             vec2 uv = world_pos.xz + vec2(world_pos.y * 0.37, 0.0);

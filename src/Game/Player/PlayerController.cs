@@ -69,6 +69,17 @@ public partial class PlayerController : CharacterBody3D
     private double _punchCooldown;
     private const double PunchInterval = 0.35; // a swing's rhythm while holding the button on a body
 
+    // The physgun (see NetSession.Physgun).
+    private bool _gunDown;          // the left button was down last frame, holding a physgun
+    private bool _gunFroze;         // froze what it carried this press: wait for the button to come up
+    private bool _gunRightDown;
+    private (NetSession.CarryKind, int)? _carried; // what the last beam was to, to take its distance once
+    private float _carryDistance;
+    private Vector2 _carryTurn;     // turning asked for (E and the mouse) since last sent
+    private double _sinceCarrySent;
+    private const double CarrySendInterval = 1.0 / 60;
+    private const float CarryTurnSensitivity = 0.006f;
+
     public PlayerController(VoxelWorld world, ChunkStreamer streamer, NetSession net, Color color)
     {
         _world = world;
@@ -125,6 +136,13 @@ public partial class PlayerController : CharacterBody3D
     public bool InputBlocked { get; set; }
 
     public void Select(int slot) => SelectedSlot = Math.Clamp(slot, 0, Inventory.HotbarSize - 1);
+
+    /// <summary>Whether the selected item is a physgun the player can use (creative).</summary>
+    public bool HoldingPhysgun =>
+        _net.LocalCreative && _net.LocalInventory[SelectedSlot] is { IsEmpty: false } stack && _world.Content.Item(stack.Item).Physgun;
+
+    /// <summary>True while carrying something with the physgun (the wheel and E then steer it).</summary>
+    public bool Carrying => _gunDown && !_gunFroze && _net.LocalBeam is not null;
 
     public override void _Ready()
     {
@@ -191,6 +209,13 @@ public partial class PlayerController : CharacterBody3D
             case InputEventKey { Keycode: Key.Escape, Pressed: true }:
                 Input.MouseMode = Input.MouseModeEnum.Visible;
                 break;
+            case InputEventMouseMotion motion when Input.MouseMode == Input.MouseModeEnum.Captured && Carrying && Input.IsKeyPressed(Key.E):
+                _carryTurn += new Vector2(-motion.Relative.X, motion.Relative.Y) * CarryTurnSensitivity; // spins it the way the mouse goes
+                break;
+            case InputEventMouseButton { ButtonIndex: MouseButton.WheelUp or MouseButton.WheelDown, Pressed: true } wheel when Carrying:
+                _carryDistance = Math.Clamp(_carryDistance * (wheel.ButtonIndex == MouseButton.WheelUp ? 1.12f : 1 / 1.12f),
+                    NetSession.PhysgunNearest, NetSession.PhysgunRange);
+                break;
             case InputEventMouseMotion motion when Input.MouseMode == Input.MouseModeEnum.Captured:
                 RotateY(-motion.Relative.X * LookSensitivity);
                 var pitch = Mathf.Clamp(_head.Rotation.X - motion.Relative.Y * LookSensitivity, -1.55f, 1.55f);
@@ -214,6 +239,8 @@ public partial class PlayerController : CharacterBody3D
                     _net.ToggleCreative();
                 else if (key.Keycode == Key.F5)
                     SetThirdPerson(!ThirdPerson);
+                else if (key.Keycode == Key.R && HoldingPhysgun)
+                    _net.PhysgunUnfreeze(Camera.GlobalPosition, -Camera.GlobalBasis.Z);
                 else if (key.Keycode == Key.F8)
                     GrowTree(key.ShiftPressed ? TreeSpecies.Pine : TreeSpecies.Oak);
                 else if (key.Keycode >= Key.Key1 && key.Keycode < Key.Key1 + Inventory.HotbarSize)
@@ -472,6 +499,11 @@ public partial class PlayerController : CharacterBody3D
         _avatar.SetState(GlobalPosition, Yaw, Pitch, Sneaking, smooth: false);
         UpdateTarget();
         var aiming = !InputBlocked && Input.MouseMode == Input.MouseModeEnum.Captured;
+        if (HoldingPhysgun || _gunDown)
+        {
+            UsePhysgun(aiming && HoldingPhysgun, delta);
+            return;
+        }
         if (aiming && BodyTarget is { } bodyHit && Input.IsMouseButtonPressed(MouseButton.Left))
         {
             BreakPiece(bodyHit, delta);
@@ -521,6 +553,53 @@ public partial class PlayerController : CharacterBody3D
             _net.RequestPlace(Target.Value, SelectedSlot, rotation);
         }
         _actionCooldown = ActionRepeat;
+    }
+
+    /// <summary>
+    /// The physgun: the left button picks up what's aimed at and carries it until let go (it flies
+    /// on); the right button, while carrying, freezes it there. The wheel and E (with the mouse)
+    /// move and turn it: see <see cref="_UnhandledInput"/>.
+    /// </summary>
+    private void UsePhysgun(bool aiming, double delta)
+    {
+        StopBreaking();
+        var left = aiming && Input.IsMouseButtonPressed(MouseButton.Left);
+        var right = aiming && Input.IsMouseButtonPressed(MouseButton.Right);
+        var eye = Camera.GlobalPosition;
+        var aim = -Camera.GlobalBasis.Z;
+        if (left && !_gunDown)
+        {
+            _net.PhysgunGrab(eye, aim);
+            _carried = null;
+            _carryTurn = Vector2.Zero;
+            _gunFroze = false;
+        }
+        else if (!left && _gunDown)
+        {
+            if (!_gunFroze)
+                _net.PhysgunRelease(freeze: false);
+            _gunFroze = false;
+        }
+        _gunDown = left;
+        if (left && !_gunFroze && right && !_gunRightDown && _net.LocalBeam is not null)
+        {
+            _net.PhysgunRelease(freeze: true);
+            _gunFroze = true;
+        }
+        _gunRightDown = right;
+        if (!Carrying || _net.LocalBeam is not { } beam)
+            return;
+        if (_carried != (beam.Kind, beam.Id))
+        {
+            _carried = (beam.Kind, beam.Id);
+            _carryDistance = beam.Distance;
+        }
+        _sinceCarrySent += delta;
+        if (_sinceCarrySent < CarrySendInterval)
+            return;
+        _sinceCarrySent = 0;
+        _net.PhysgunMove(eye, aim, _carryDistance, _carryTurn);
+        _carryTurn = Vector2.Zero;
     }
 
     /// <summary>

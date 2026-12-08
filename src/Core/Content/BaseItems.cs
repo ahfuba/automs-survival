@@ -16,6 +16,7 @@ public static class BaseItems
     public static readonly ResourceId BucketId = ResourceId.Base("bucket");
     public static readonly ResourceId WaterBucketId = ResourceId.Base("water_bucket");
     public static readonly ResourceId LavaBucketId = ResourceId.Base("lava_bucket");
+    public static readonly ResourceId PhysgunId = ResourceId.Base("physgun");
 
     /// <summary>A slot holds 64 m³ (64,000 L) of a material.</summary>
     public const int MaterialStack = 64 * Grid.CellsPerBlock;
@@ -37,6 +38,7 @@ public static class BaseItems
         content.Items.Register(BucketId, new ItemType { Bucket = new BucketInfo(null), Buoyancy = 1.3f, MaxStack = 16, Color = (0.62f, 0.64f, 0.68f) });
         content.Items.Register(WaterBucketId, new ItemType { Bucket = new BucketInfo(Fluids.BaseFluids.WaterId), MaxStack = 1, Color = (0.25f, 0.45f, 0.75f) });
         content.Items.Register(LavaBucketId, new ItemType { Bucket = new BucketInfo(Fluids.BaseFluids.LavaId), MaxStack = 1, Color = (0.95f, 0.45f, 0.10f) });
+        content.Items.Register(PhysgunId, new ItemType { Physgun = true, MaxStack = 1, Color = (0.30f, 0.80f, 1.00f) });
 
         // Item tags mirror the block tags, so recipes can ask for "any logs" or "any planks".
         content.ItemTags.Define(BaseBlocks.Logs, [TagEntry.Parse("base:oak_log"), TagEntry.Parse("base:pine_log")]);
