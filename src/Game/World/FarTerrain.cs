@@ -24,15 +24,19 @@ namespace Automs.Game.World;
 /// </remarks>
 public partial class FarTerrain : Node3D
 {
-    private const int MaskSize = 32; // chunk columns round the viewer that the cut-away covers
+    private readonly int MaskSize; // chunk columns round the viewer that the cut-away covers: all the drawn ones
 
     private readonly VoxelWorld _world;
     private readonly ChunkStreamer _streamer;
     private readonly FarView _view;
     private readonly ShaderMaterial _ground, _water, _treeBlocks;
 
-    /// <summary>Blocks dissolve into the far terrain over this band (metres from the viewer): inside what the chunks always cover.</summary>
-    private const float BlocksFrom = 80, BlocksTo = 124;
+    /// <summary>
+    /// Blocks dissolve into the far terrain over this band (metres from the viewer), ending just
+    /// inside what the chunks always cover (the render distance).
+    /// </summary>
+    private readonly float BlocksFrom, BlocksTo;
+    private const float BlocksBand = 44, BlocksInside = 4;
 
     /// <summary>
     /// Far trees thin out into the forest canopy over this band; the levels with trees
@@ -69,6 +73,10 @@ public partial class FarTerrain : Node3D
         var settings = world.Topology.Settings;
         _view = new FarView(settings);
         _layerOffset = -settings.MinY / settings.ChunkSize;
+        var reach = streamer.HorizontalRadius * settings.ChunkSize * Grid.CellSize;
+        BlocksTo = Math.Max(BlocksBand, reach - BlocksInside);
+        BlocksFrom = BlocksTo - BlocksBand;
+        MaskSize = 2 * (streamer.HorizontalRadius + 2);
 
         var atlas = BlockTextureAtlas.For(world.Content);
         var content = world.Content;

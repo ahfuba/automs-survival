@@ -23,7 +23,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
 /// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --no-far --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --render-distance=metres --no-far --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
@@ -153,6 +153,8 @@ public partial class Main : Node3D
         });
 
         var streamer = new ChunkStreamer(world, _net.Mesher) { Name = "Terrain" };
+        if (_args.TryGetValue("render-distance", out var distanceArg) && int.TryParse(distanceArg, out var distance))
+            streamer.HorizontalRadius = Cells.Chunks(Math.Clamp(distance, 32, 1024), world.ChunkSize);
         AddChild(streamer);
         if (!_args.ContainsKey("no-far"))
             AddChild(new FarTerrain(world, streamer) { Name = "FarTerrain" });

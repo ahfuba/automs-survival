@@ -42,14 +42,17 @@ public partial class ChunkStreamer : Node3D
         _materialRid = _material.GetRid();
         _cutoutRid = _cutoutMaterial.GetRid();
         _world.RegionChanged += OnRegionChanged;
-        HorizontalRadius = Cells.Chunks(128, world?.ChunkSize ?? 32);
+        HorizontalRadius = Cells.Chunks(DefaultDistance, world?.ChunkSize ?? 32);
         VerticalRadius = Cells.Chunks(64, world?.ChunkSize ?? 32);
     }
 
     public ChunkStreamer() : this(null!, null!) { }
 
     public Node3D? Target { get; set; }
-    /// <summary>How far chunks are drawn, in chunks (128 m around, 64 m up and down).</summary>
+    /// <summary>How far round the player chunks are drawn by default, in metres (<c>--render-distance</c>); the long view takes over past it.</summary>
+    public const int DefaultDistance = 256;
+
+    /// <summary>How far chunks are drawn, in chunks (<see cref="DefaultDistance"/> around, 64 m up and down).</summary>
     public int HorizontalRadius { get; set; }
     public int VerticalRadius { get; set; }
 
