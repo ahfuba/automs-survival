@@ -144,7 +144,7 @@ public partial class PlayerController : CharacterBody3D
 
         _head = new Node3D { Position = new Vector3(0, EyeHeight, 0) };
         AddChild(_head);
-        Camera = new Camera3D { Fov = 75, Near = 0.05f, Far = 1000f };
+        Camera = new Camera3D { Fov = 75, Near = 0.05f, Far = 40_000f }; // the far side of the world (see FarTerrain)
         _head.AddChild(Camera);
 
         _highlight = new MeshInstance3D { Mesh = CreateOutlineMesh(new Color(0, 0, 0, 0.8f)), TopLevel = true, Visible = false };

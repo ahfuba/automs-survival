@@ -135,6 +135,12 @@ Elements can move between placements: a section of wall drops off and becomes a 
   - Areas players have changed get compact low-detail summaries from the server, so big builds also show from far away.
   - Smooth terrain simplifies well at a distance, which suits the Valheim look of mountains on the horizon.
   - Built on top of the normal chunk system after Phase 1, with no change to chunk size (16³).
+  - **Built (far terrain from the seed, 2026-12-08, see `FarView.cs`, `FarTerrain.cs`):** you see what the eye would: the whole world, out to its far side (up to about 23 km corner to corner), limited only by the haze of a clear day (about 50 km of visibility, so a ridge 5 km off is softened and one 15 km off is pale blue).
+    - Rings of square tiles round the viewer, each twice as coarse and twice as wide as the one inside: 1 m detail out to about 128 m, 2 m to 256 m, and so on to 256 m detail at 32 km. Detail falls off as fast as things shrink on screen, so every ring looks about as sharp (a quad stays within a few pixels).
+    - Each point takes the land's broad height (no caves, overhangs or metre-scale roughness), the colour of its top block (averaged from the block's texture), forest canopy standing over it (darker, pines higher up), and the sea, lakes and rivers as water.
+    - Where real chunks are drawn, the far terrain is cut away, per chunk and only at the heights the chunks cover. So it fills in exactly what they don't: the land beyond, land still loading, and valleys far below a mountain top.
+    - Built on a background thread of its own at low priority, never holding up the chunks. About 460 tiles; the whole view is ready about 13 s after start on a busy 4-core machine, and it keeps up with moving at 100 m/s. Its main-thread cost is under 0.1 ms a frame.
+    - Not yet: player builds and edits seen from afar (server summaries); trees as shapes rather than a canopy colour; what lies past the world's edge (it's drawn as open sky, until the round-world questions are settled).
 
 ### Vertical layers (numbers are a draft)
 
@@ -403,7 +409,8 @@ Each phase ends in a **playable build** that you test and give feedback on.
 - Balance pass across all tiers
 
 ### Long-view LOD (fits anywhere after Phase 1)
-- Client-side far-terrain rings from the seed, then server summaries of changed areas
+- [x] Client-side far-terrain rings from the seed (2026-12-08)
+- [ ] Server summaries of changed areas
 - **Done when:** you can see mountains several kilometers away without losing frame rate.
 
 ### Phase 7: Polish

@@ -23,7 +23,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
 /// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --debug-bodies --debug-hitches --no-far --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
@@ -154,6 +154,8 @@ public partial class Main : Node3D
 
         var streamer = new ChunkStreamer(world, _net.Mesher) { Name = "Terrain" };
         AddChild(streamer);
+        if (!_args.ContainsKey("no-far"))
+            AddChild(new FarTerrain(world, streamer) { Name = "FarTerrain" });
         AddChild(new FluidView(world, streamer) { Name = "Fluids" });
         var cracks = new BreakCracks(world) { Name = "Cracks" };
         AddChild(cracks);
@@ -903,13 +905,12 @@ public partial class Main : Node3D
             },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
             TonemapMode = Godot.Environment.ToneMapper.Filmic,
-            // Clear air up close; the fog only rises near the edge of the drawn world (128 m), to hide where it ends.
+            // The air of a clear day: about 50 km of visibility. Haze thickens evenly with distance,
+            // so a hill 5 km off is softened and one 15 km off is pale blue, as by eye; the far
+            // terrain (FarTerrain) draws the land out to the far side of the world.
             FogEnabled = true,
-            FogMode = Godot.Environment.FogModeEnum.Depth,
-            FogDepthBegin = 85f,
-            FogDepthEnd = 128f,
-            FogDepthCurve = 1.6f,
-            FogDensity = 1f,
+            FogMode = Godot.Environment.FogModeEnum.Exponential,
+            FogDensity = 0.00008f,
             FogLightColor = new Color(0.62f, 0.7f, 0.8f),
             FogSkyAffect = 0.15f,
             FogAerialPerspective = 1f, // fog takes the sky's colour behind it, so far hills melt into the horizon

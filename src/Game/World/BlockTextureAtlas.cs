@@ -25,6 +25,7 @@ public sealed class BlockTextureAtlas
         var count = content.Blocks.Count;
         _faces = new int[count, 4];
         _faceTextures = new ImageTexture?[count, 4];
+        _fallback = new Color[count];
         var info = Image.CreateEmpty(count, 3, false, Image.Format.Rgba8);
 
         foreach (var entry in content.Blocks)
@@ -55,6 +56,7 @@ public sealed class BlockTextureAtlas
             var orientation = !block.RandomTextureOrientation ? 0 : _faces[id, 1] == _faces[id, 0] ? 1 : 2;
             var (r, g, b) = block.Color;
             info.SetPixel(id, 1, new Color(r, g, b, orientation / 255f));
+            _fallback[id] = new Color(r, g, b).SrgbToLinear();
         }
 
         Info = ImageTexture.CreateFromImage(info);
@@ -79,6 +81,31 @@ public sealed class BlockTextureAtlas
             return null;
         return _faceTextures[block, face] ??= ImageTexture.CreateFromImage(Unmipped(_images[layer]));
     }
+
+    /// <summary>
+    /// A face's average colour (linear, opaque pixels only), as it looks from far away; the
+    /// block's fallback colour when it has no texture. For the long view.
+    /// </summary>
+    public Color Average(ushort block, int face)
+    {
+        var layer = _faces[block, face];
+        if (layer < 0)
+            return _fallback[block];
+        var image = _images[layer];
+        float r = 0, g = 0, b = 0, n = 0;
+        for (var y = 0; y < TextureSize; y++)
+        for (var x = 0; x < TextureSize; x++)
+        {
+            var c = image.GetPixel(x, y);
+            if (c.A < 0.5f)
+                continue;
+            var linear = c.SrgbToLinear();
+            r += linear.R; g += linear.G; b += linear.B; n++;
+        }
+        return n == 0 ? _fallback[block] : new Color(r / n, g / n, b / n);
+    }
+
+    private readonly Color[] _fallback;
 
     /// <summary>
     /// A material that draws terrain with these textures. <paramref name="cutout"/>: the one for

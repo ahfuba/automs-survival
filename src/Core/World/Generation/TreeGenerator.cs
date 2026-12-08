@@ -145,6 +145,21 @@ public sealed class TreeGenerator
         return tree;
     }
 
+    /// <summary>
+    /// Seen from afar: how much grassy, gentle ground at a column the tree crowns cover (0–1), and
+    /// the share of pines among them. From the same forest density and height limits as the trees.
+    /// </summary>
+    public (float Cover, float Pines) Cover(int x, int z, int aboveSea)
+    {
+        if (aboveSea <= 1 || aboveSea > TreeLine)
+            return (0, 0);
+        var density = Math.Clamp(0.15 + _forest.Fbm2(x * 0.006, z * 0.006, 3) * 1.0, 0, 0.85);
+        // A crown spreads several metres over a 5 m patch, but neighbours crowd each other out.
+        var cover = (float)Math.Min(1, density * 1.6);
+        var pines = (float)Math.Clamp((aboveSea - PineLine) / 30.0, 0, 1);
+        return (cover, pines);
+    }
+
     /// <summary>Whether a patch would hold a tree, before neighbours compete (see <see cref="TreeIn"/>).</summary>
     private Tree? Candidate(int patchX, int patchZ)
     {
