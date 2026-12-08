@@ -36,6 +36,12 @@ public sealed class BlockTextureAtlas
             ReadOnlySpan<string> suffix = ["_top", "_side", "_bottom"];
             for (var f = 0; f < 3; f++)
                 _faces[id, f] = block.IsSolid ? LayerFor(chosen[f], name + suffix[f], name) : -1;
+            if (block.IsSolid && _faces[id, 0] < 0 && _faces[id, 1] < 0 && _faces[id, 2] < 0)
+            {
+                // No art yet: a placeholder, so new blocks don't show as flat colour.
+                var layer = Placeholder(name, block);
+                _faces[id, 0] = _faces[id, 1] = _faces[id, 2] = layer;
+            }
             if (_faces[id, 2] < 0)
                 _faces[id, 2] = _faces[id, 0]; // no bottom of its own: same as the top (log ends)
             _faces[id, 3] = block.IsSolid ? LayerFor(block.Textures.Front, name + "_front") : -1;
@@ -86,6 +92,55 @@ public sealed class BlockTextureAtlas
         material.SetShaderParameter("block_info", Info);
         material.SetShaderParameter("texture_size", (float)TextureSize);
         return material;
+    }
+
+    /// <summary>
+    /// A stand-in texture for a block without one: an ore's colour speckled over the texture it
+    /// names (<see cref="BlockType.Speckled"/>), or else grain in the block's own colour.
+    /// </summary>
+    private int Placeholder(string name, BlockType block)
+    {
+        var (r, g, b) = block.Color;
+        var colour = new Color(r, g, b);
+        var seed = 2166136261u; // FNV-1a: the same speckles every run
+        foreach (var c in name)
+            seed = (seed ^ c) * 16777619u;
+        float Random(int x, int y, uint salt)
+        {
+            var h = (uint)(x * 73856093) ^ (uint)(y * 19349663) ^ seed ^ (salt * 83492791);
+            h ^= h >> 13; h *= 0x5bd1e995; h ^= h >> 15;
+            return (h & 0xFFFF) / 65535f;
+        }
+        Image image;
+        var host = block.Speckled is { } speckled && LayerFor(speckled) is var at and >= 0 ? _images[at] : null;
+        if (host is not null)
+        {
+            image = (Image)host.Duplicate();
+            image.ClearMipmaps();
+            // Clumps of two or three pixels, lighter on their top-left edge.
+            for (var n = 0; n < 7; n++)
+            {
+                int cx = 1 + (int)(Random(n, 0, 1) * 13), cy = 1 + (int)(Random(n, 0, 2) * 13);
+                for (var dy = 0; dy < 2; dy++)
+                for (var dx = 0; dx < 2; dx++)
+                    if (dx + dy < 2 || Random(n, dx, 3) < 0.5f)
+                        image.SetPixel(cx + dx, cy + dy, (dx + dy == 0 ? colour.Lightened(0.25f) : colour.Darkened(0.1f * (dx + dy))));
+            }
+        }
+        else
+        {
+            image = Image.CreateEmpty(TextureSize, TextureSize, false, Image.Format.Rgba8);
+            for (var y = 0; y < TextureSize; y++)
+            for (var x = 0; x < TextureSize; x++)
+            {
+                var v = Random(x, y, 4) - 0.5f;
+                image.SetPixel(x, y, v > 0 ? colour.Lightened(v * 0.18f) : colour.Darkened(-v * 0.22f));
+            }
+        }
+        image.GenerateMipmaps();
+        _layers["placeholder:" + name] = _images.Count;
+        _images.Add(image);
+        return _images.Count - 1;
     }
 
     /// <summary>The first of the candidate names that has a file, as an array layer; −1 if none.</summary>

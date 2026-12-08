@@ -34,6 +34,7 @@ public sealed class TreeGenerator
     private readonly ulong _seed;
     private readonly PerlinNoise _forest;
     private readonly bool[] _log;
+    private readonly ushort _grass;
 
     /// <summary>Trees by patch, once worked out (each takes looking at its neighbours).</summary>
     private readonly ConcurrentDictionary<(int, int), Tree?> _trees = new();
@@ -49,6 +50,7 @@ public sealed class TreeGenerator
         _seed = Hashing.Derive(settings.Seed, 0x7EE5);
         _forest = new PerlinNoise(Hashing.Derive(settings.Seed, 5));
         _log = content.BranchTable.ToArray();
+        _grass = content.BlockId(BaseBlocks.GrassId);
     }
 
     private readonly record struct Tree(int X, int Ground, int Z, TreeSpecies Species, ulong Hash, int PatchX, int PatchZ);
@@ -162,6 +164,8 @@ public sealed class TreeGenerator
             if (Math.Abs(_terrain.SurfaceHeight(x + dx, z + dz) - ground) > MaxSlope)
                 return null; // too steep
         }
+        if (_terrain.SurfaceBlock(x, z) != _grass)
+            return null; // bare rock or sand
 
         var pineChance = Math.Clamp((aboveSea - PineLine) / 30.0, 0, 1);
         var species = Unit(hash >> 24) < pineChance ? TreeSpecies.Pine : TreeSpecies.Oak;

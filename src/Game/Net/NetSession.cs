@@ -29,7 +29,7 @@ namespace Automs.Game.Net;
 /// </remarks>
 public partial class NetSession : Node
 {
-    public const int ProtocolVersion = 19; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies; 19: impact damage shown as cracks
+    public const int ProtocolVersion = 20; // 15: the quarter-metre grid; 16: block bodies in cells, falling sand; 17: back to 1 m, grown trees with branch shapes; 18: players push block bodies; 19: impact damage shown as cracks; 20: new terrain, kinds of rock, ores and cave minerals
     public const int DefaultPort = 24680;
     private const double StateInterval = 0.05; // 20 per second
     private const double AutosaveInterval = 60;

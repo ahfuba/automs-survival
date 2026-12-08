@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Automs.Core.Content;
 
 namespace Automs.Core.World.Generation;
@@ -10,29 +11,51 @@ namespace Automs.Core.World.Generation;
 /// </summary>
 /// <remarks>
 /// <para>Works in cells (see <see cref="Grid"/>); shapes and depths are defined in metres, so the
-/// landscape keeps its size whatever the grid, and slopes come out as one-cell steps.</para>
-/// <para>Layers (top to bottom): surface (a cell of grass, or sand, over a few metres of dirt),
-/// stone (the bulk), deepslate (blending in around −160 m), bedrock (the bottom few metres).
-/// Trees on top come from <see cref="TreeGenerator"/>. Caves, ores, biomes and water come later.</para>
+/// landscape keeps its size whatever the grid.</para>
+/// <para><b>Shape.</b> A height for each column (continents, hills, mountain ridges, and in places
+/// terraces that rise in cliffs), roughened by 3D noise within a band around it: a metre or two
+/// on meadows, up to ten in rocky country, where it makes overhangs, ledges and arches. Then
+/// carved: big caverns (more and bigger deep down), long winding tunnels (some break the
+/// surface as cave mouths) and ravines (narrow, deep cuts that run for hundreds of metres).</para>
+/// <para><b>Layers</b> (top to bottom): grass over a few metres of dirt, or sand over sandstone
+/// on beaches, or bare rock on cliffs and rocky ground; then rock, in kinds (stone, limestone
+/// in beds near the top, granite, marble, basalt deeper down); deepslate below about −160 m;
+/// bedrock at the bottom.</para>
+/// <para><b>In the rock</b>: ore veins by depth (<see cref="VeinKinds"/>), gravel and clay pockets,
+/// quartz geodes in a calcite shell, and in the caves dripstone hanging and standing, and
+/// flowstone over limestone floors. <b>On top</b>: boulders, rock spires in rocky country, and
+/// trees (<see cref="TreeGenerator"/>).</para>
+/// <para>One set of rules (<see cref="TerrainAt"/>) serves a whole chunk and a single cell: a
+/// chunk reads its noise and shapes from precomputed patches, a cell computes them, and both
+/// give the same answer.</para>
 /// </remarks>
-public sealed class TerrainGenerator
+public sealed partial class TerrainGenerator
 {
     /// <summary>No terrain is ever generated above this height (cells; 200 m), so chunks above it are skipped as empty.</summary>
     public const int MaxTerrainHeight = 200 * Grid.CellsPerMeter;
+
+    /// <summary>Rock spires rise at most this far over the terrain's ceiling.</summary>
+    public const int MaxFormationHeight = 30 * Grid.CellsPerMeter;
 
     private const int DeepslateLevel = -160 * Grid.CellsPerMeter;
     private const int DeepslateBlend = 8 * Grid.CellsPerMeter;
     private const int BedrockThickness = 4 * Grid.CellsPerMeter;
     private const int BeachHeight = 1 * Grid.CellsPerMeter; // sand up to this far above sea level
+    private const int SandstoneDepth = 3 * Grid.CellsPerMeter; // under beach sand
 
     private readonly WorldSettings _settings;
     private readonly ulong _seed;
-    private readonly PerlinNoise _continents;
-    private readonly PerlinNoise _hills;
-    private readonly PerlinNoise _ridges;
-    private readonly PerlinNoise _detail;
+    private readonly PerlinNoise _continents, _hills, _ridges, _detail, _cliffs, _rocky, _ravines, _ravineGate;
+    private readonly Lattice _overhang, _cheese, _tunnelA, _tunnelB, _tunnelSize, _rockA, _rockB;
 
     private readonly ushort _grass, _dirt, _sand, _stone, _deepslate, _bedrock;
+    private readonly ushort _granite, _limestone, _basalt, _marble, _sandstone;
+    private readonly ushort _calcite, _flowstone, _dripstone, _quartz;
+    private readonly bool[] _rock;      // kinds of rock: hosts for ores and geodes
+    private readonly bool[] _treeBlock; // logs and leaves: what trees may grow over
+
+    /// <summary>The topmost solid cell of columns already asked about (it takes a little scanning).</summary>
+    private readonly ConcurrentDictionary<(int, int), int> _surface = new();
 
     public TerrainGenerator(WorldSettings settings, GameContent content)
     {
@@ -42,6 +65,27 @@ public sealed class TerrainGenerator
         _hills = new PerlinNoise(Hashing.Derive(settings.Seed, 2));
         _ridges = new PerlinNoise(Hashing.Derive(settings.Seed, 3));
         _detail = new PerlinNoise(Hashing.Derive(settings.Seed, 4));
+        _cliffs = new PerlinNoise(Hashing.Derive(settings.Seed, 6));
+        _rocky = new PerlinNoise(Hashing.Derive(settings.Seed, 7));
+        _ravines = new PerlinNoise(Hashing.Derive(settings.Seed, 8));
+        _ravineGate = new PerlinNoise(Hashing.Derive(settings.Seed, 9));
+
+        // 3D shapes, sampled on a lattice (metres in, roughly −1 to 1 out).
+        var overhang = new PerlinNoise(Hashing.Derive(settings.Seed, 10));
+        var cheese = new PerlinNoise(Hashing.Derive(settings.Seed, 11));
+        var tunnelA = new PerlinNoise(Hashing.Derive(settings.Seed, 12));
+        var tunnelB = new PerlinNoise(Hashing.Derive(settings.Seed, 13));
+        var tunnelSize = new PerlinNoise(Hashing.Derive(settings.Seed, 14));
+        var rockA = new PerlinNoise(Hashing.Derive(settings.Seed, 15));
+        var rockB = new PerlinNoise(Hashing.Derive(settings.Seed, 16));
+        const double m = Grid.CellSize;
+        _overhang = new Lattice((x, y, z) => overhang.Fbm3(x * m / 28, y * m / 16, z * m / 28, 2));
+        _cheese = new Lattice((x, y, z) => cheese.Fbm3(x * m / 70, y * m / 38, z * m / 70, 2));
+        _tunnelA = new Lattice((x, y, z) => tunnelA.Fbm3(x * m / 48, y * m / 32, z * m / 48, 2));
+        _tunnelB = new Lattice((x, y, z) => tunnelB.Fbm3(x * m / 48, y * m / 32, z * m / 48, 2));
+        _tunnelSize = new Lattice((x, y, z) => tunnelSize.Noise3(x * m / 90, y * m / 60, z * m / 90));
+        _rockA = new Lattice((x, y, z) => rockA.Fbm3(x * m / 110, y * m / 45, z * m / 110, 2));
+        _rockB = new Lattice((x, y, z) => rockB.Fbm3(x * m / 90, y * m / 70, z * m / 90, 2));
 
         _grass = content.BlockId(BaseBlocks.GrassId);
         _dirt = content.BlockId(BaseBlocks.DirtId);
@@ -49,36 +93,66 @@ public sealed class TerrainGenerator
         _stone = content.BlockId(BaseBlocks.StoneId);
         _deepslate = content.BlockId(BaseBlocks.DeepslateId);
         _bedrock = content.BlockId(BaseBlocks.BedrockId);
+        _granite = content.BlockId(BaseBlocks.GraniteId);
+        _limestone = content.BlockId(BaseBlocks.LimestoneId);
+        _basalt = content.BlockId(BaseBlocks.BasaltId);
+        _marble = content.BlockId(BaseBlocks.MarbleId);
+        _sandstone = content.BlockId(BaseBlocks.SandstoneId);
+        _calcite = content.BlockId(BaseBlocks.CalciteId);
+        _flowstone = content.BlockId(BaseBlocks.FlowstoneId);
+        _dripstone = content.BlockId(BaseBlocks.DripstoneId);
+        _quartz = content.BlockId(BaseBlocks.QuartzCrystalId);
+
+        _rock = new bool[content.Blocks.Count];
+        foreach (var id in new[] { _stone, _deepslate, _granite, _limestone, _basalt, _marble, _sandstone })
+            _rock[id] = true;
+        _treeBlock = new bool[content.Blocks.Count];
+        foreach (var entry in content.BlockTags.Get(BaseBlocks.Logs).Concat(content.BlockTags.Get(BaseBlocks.Leaves)))
+            _treeBlock[entry.RuntimeId] = true;
+
+        _veins = VeinKinds(content);
         Trees = new TreeGenerator(settings, content, this);
     }
 
     public TreeGenerator Trees { get; }
 
-    /// <summary>The Y of the topmost solid cell in a column (cells in, cell out).</summary>
+    /// <summary>
+    /// The Y of the topmost solid cell of the terrain in a column (cells in, cell out): the ground
+    /// you stand on, under any overhang's top. Boulders, spires and trees are not counted.
+    /// </summary>
     public int SurfaceHeight(int x, int z)
     {
-        // Shaped in metres.
-        double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
-        double continent = _continents.Fbm2(mx * 0.0012, mz * 0.0012, 4);
-        double hills = _hills.Fbm2(mx * 0.008, mz * 0.008, 4);
-        double ridge = 1 - Math.Abs(_ridges.Fbm2(mx * 0.0025, mz * 0.0025, 5));
-        ridge *= ridge;
-        double mountains = SmoothStep(0.05, 0.55, continent);
-        double hilliness = 0.35 + 0.65 * SmoothStep(-0.3, 0.3, continent);
-
-        double meters = 6 + continent * 30 + hills * 10 * hilliness + ridge * mountains * 140;
-        return Math.Min(_settings.SeaLevel + (int)Math.Floor(meters * Grid.CellsPerMeter), MaxTerrainHeight);
+        if (_surface.TryGetValue((x, z), out var known))
+            return known;
+        var source = new PointSource(this);
+        var column = source.Col(x, z);
+        var y = (int)Math.Floor(column.Base + column.Amp);
+        while (y > _settings.MinY && !(source.Shape(x, y, z) && !source.Carved(x, y, z)))
+            y--;
+        if (_surface.Count > 400_000)
+            _surface.Clear(); // only a cache
+        _surface[(x, z)] = y;
+        return y;
     }
 
+    /// <summary>The block on top of a column (at <see cref="SurfaceHeight"/>): grass, sand, rock…</summary>
+    public ushort SurfaceBlock(int x, int z) => TerrainAt(new PointSource(this), x, SurfaceHeight(x, z), z).Id;
+
     /// <summary>The generated block at one position (ignores player edits).</summary>
-    public ushort BlockAt(int x, int y, int z)
+    public ushort BlockAt(int x, int y, int z) => CellAt(x, y, z).Id;
+
+    /// <summary>The generated block at one position and its shape (dripstone tapers like a branch).</summary>
+    public (ushort Id, byte Shape) CellAt(int x, int y, int z)
     {
         if (y < _settings.MinY || y >= _settings.MaxY)
-            return GameContent.Air;
-        var height = SurfaceHeight(x, z);
-        if (y > height)
-            return y <= height + Trees.MaxHeight ? Trees.BlockAt(x, y, z) : GameContent.Air;
-        return ColumnBlock(x, y, z, height, SurfaceDepth(x, z), DeepslateTop(x, z));
+            return (GameContent.Air, 0);
+        var source = new PointSource(this);
+        (ushort Id, byte Shape) cell = y <= MaxTerrainHeight ? TerrainAt(source, x, y, z) : (GameContent.Air, (byte)0);
+        if (FormationAt(source, x, y, z, cell.Id) is { } formation)
+            return (formation, 0);
+        if (cell.Id != GameContent.Air)
+            return cell;
+        return (Trees.BlockAt(x, y, z), 0);
     }
 
     public Chunk Generate(ChunkPos pos)
@@ -86,47 +160,41 @@ public sealed class TerrainGenerator
         var size = _settings.ChunkSize;
         var chunk = new Chunk(pos, size);
         int minY = pos.Y * size, maxY = minY + size - 1;
-        if (minY > MaxTerrainHeight + Trees.MaxHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
+        if (minY > MaxTerrainHeight + MaxFormationHeight + Trees.MaxHeight || maxY < _settings.MinY || minY >= _settings.MaxY)
             return chunk; // all air, nothing to compute
-        if (maxY < DeepslateLevel - 4 * DeepslateBlend && minY >= _settings.MinY + BedrockThickness)
-            return Chunk.Filled(pos, size, _deepslate); // deep down: deepslate all through
 
         int baseX = pos.X * size, baseZ = pos.Z * size;
-        Span<int> heights = stackalloc int[size * size];
-        var highest = int.MinValue;
-        for (var z = 0; z < size; z++)
-        for (var x = 0; x < size; x++)
-        {
-            var h = SurfaceHeight(baseX + x, baseZ + z);
-            heights[x + z * size] = h;
-            highest = Math.Max(highest, h);
-        }
-        if (minY > highest + Trees.MaxHeight)
-            return chunk;
-
-        if (minY <= highest)
-            FillTerrain(chunk, heights, baseX, baseZ, minY, maxY);
+        var source = new ChunkSource(this, baseX, minY, baseZ, size);
+        if (minY <= source.Highest)
+            FillTerrain(chunk, source, baseX, baseZ, minY, maxY);
+        PlaceFormations(chunk, source, baseX, baseZ, minY, maxY);
         PlaceTrees(chunk, baseX, baseZ, minY, maxY);
         chunk.CompactAfterGeneration();
         return chunk;
     }
 
-    private void FillTerrain(Chunk chunk, ReadOnlySpan<int> heights, int baseX, int baseZ, int minY, int maxY)
+    private void FillTerrain(Chunk chunk, ChunkSource source, int baseX, int baseZ, int minY, int maxY)
     {
         var size = _settings.ChunkSize;
-        var cells = chunk.AllocateForGeneration();
+        Span<ushort> cells = default;
         for (var z = 0; z < size; z++)
         for (var x = 0; x < size; x++)
         {
             int wx = baseX + x, wz = baseZ + z;
-            var height = heights[x + z * size];
-            if (minY > height)
-                continue;
-            var depth = SurfaceDepth(wx, wz);
-            var deepslateTop = DeepslateTop(wx, wz);
-            var top = Math.Min(maxY, height);
+            var column = source.Col(wx, wz);
+            var top = Math.Min(maxY, (int)Math.Floor(column.Base + column.Amp));
             for (var wy = minY; wy <= top; wy++)
-                cells[chunk.Index(x, wy - minY, z)] = ColumnBlock(wx, wy, wz, height, depth, deepslateTop);
+            {
+                var (id, shape) = TerrainAt(source, wx, wy, wz);
+                if (id == GameContent.Air)
+                    continue;
+                if (cells.IsEmpty)
+                    cells = chunk.AllocateForGeneration();
+                var index = chunk.Index(x, wy - minY, z);
+                cells[index] = id;
+                if (shape != 0)
+                    chunk.AllocateShapesForGeneration()[index] = shape;
+            }
         }
     }
 
@@ -139,7 +207,7 @@ public sealed class TerrainGenerator
             var cells = chunk.AllocateForGeneration();
             var index = chunk.Index(x - baseX, y - minY, z - baseZ);
             var existing = cells[index];
-            if (existing != GameContent.Air && !IsTreeBlock(existing))
+            if (existing != GameContent.Air && !_treeBlock[existing])
                 return; // never carve into terrain
             var result = Trees.Combine(existing, id);
             if (result == existing && existing != GameContent.Air)
@@ -152,46 +220,296 @@ public sealed class TerrainGenerator
         });
     }
 
-    private bool IsTreeBlock(ushort id) => id != _grass && id != _dirt && id != _sand && id != _stone && id != _deepslate && id != _bedrock;
+    // ---------------------------------------------------------------- the rules
 
-    private ushort ColumnBlock(int x, int y, int z, int height, int surfaceDepth, int deepslateTop)
+    /// <summary>What the ground does in one column, worked out once for all its cells.</summary>
+    private readonly record struct Column(
+        double Base, double Amp, double Rocky, Ground Top, int SoilDepth, int DeepslateTop,
+        double RavineNoise, double RavineWidth, double RavineFloor);
+
+    private enum Ground : byte { Grass, Sand, Rock }
+
+    /// <summary>A column's height (cells), how much 3D roughness it gets, and how rocky it is (0–1).</summary>
+    private readonly record struct Relief(double Height, double Amp, double Rocky);
+
+    private Relief ReliefAt(int x, int z)
     {
-        if (y > height)
-            return GameContent.Air;
+        // Shaped in metres.
+        double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
+        double continent = _continents.Fbm2(mx * 0.0012, mz * 0.0012, 4);
+        double hills = _hills.Fbm2(mx * 0.008, mz * 0.008, 4);
+        double ridge = 1 - Math.Abs(_ridges.Fbm2(mx * 0.0025, mz * 0.0025, 5));
+        ridge *= ridge;
+        double mountains = SmoothStep(0.05, 0.55, continent);
+        double hilliness = 0.35 + 0.65 * SmoothStep(-0.3, 0.3, continent);
+        double meters = 6 + continent * 30 + hills * 10 * hilliness + ridge * mountains * 140;
 
+        // Slopes break into ledges: short flat shelves with risers of a few metres, not a stair of
+        // single steps. How much varies from place to place; flat ground stays flat.
+        double ledgy = 0.45 + 0.45 * SmoothStep(-0.3, 0.4, _cliffs.Noise2(mx * 0.006 + 900, mz * 0.006));
+        double ledge = 2.5 + 1.5 * (_cliffs.Noise2(mx * 0.02 - 400, mz * 0.02) + 1) * 0.5; // 2.5–4 m
+        double lt = meters / ledge, lf = Math.Floor(lt);
+        meters += ((lf + SmoothStep(0.68, 0.9, lt - lf)) * ledge - meters) * ledgy;
+
+        // In places the land rises in terraces: flat steps with near-vertical cliffs between.
+        double cliffy = SmoothStep(0.0, 0.25, _cliffs.Fbm2(mx * 0.0035, mz * 0.0035, 3));
+        if (cliffy > 0 && meters > 3)
+        {
+            double step = 5 + 7 * (_cliffs.Noise2(mx * 0.01 + 300, mz * 0.01) + 1) * 0.5; // 5–12 m
+            double t = meters / step, floor = Math.Floor(t);
+            double terraced = (floor + SmoothStep(0.72, 0.84, t - floor)) * step;
+            meters += (terraced - meters) * cliffy;
+        }
+
+        double rocky = Math.Max(Math.Max(cliffy * 0.6, mountains * 0.7), SmoothStep(0.2, 0.55, _rocky.Fbm2(mx * 0.004, mz * 0.004, 3)));
+        // Roughness: knolls, hollows and ledges on any hill, overhangs and arches on rocky ground.
+        double amp = (3 + 9 * rocky) * Grid.CellsPerMeter;
+        double height = _settings.SeaLevel + meters * Grid.CellsPerMeter;
+        return new Relief(Math.Min(height, MaxTerrainHeight - amp - 1), amp, rocky);
+    }
+
+    /// <summary>A column, given its relief and its neighbours' heights two cells off each way (for steepness).</summary>
+    private Column ColumnAt(int x, int z, Relief here, double east, double west, double south, double north)
+    {
+        double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
+        var steep = Math.Max(Math.Abs(east - west), Math.Abs(south - north)) > 4.5 * Grid.CellsPerMeter;
+        var top = here.Height <= _settings.SeaLevel + BeachHeight ? Ground.Sand
+            : steep || here.Rocky > 0.72 ? Ground.Rock : Ground.Grass;
+        var soil = (int)((3 + (_detail.Noise2(mx * 0.1, mz * 0.1) + 1) * 1.5) * Grid.CellsPerMeter);
+        if (here.Rocky > 0.5)
+            soil = Math.Max(1, soil / 3); // thin soil in rocky country
+        var deepslateTop = DeepslateLevel + (int)(_detail.Noise2(mx * 0.03 + 500, mz * 0.03) * 6 * Grid.CellsPerMeter);
+
+        // Ravines follow the zero line of a slow noise, where a second noise lets them through.
+        var ravine = _ravines.Fbm2(mx * 0.004, mz * 0.004, 2);
+        var gate = _ravineGate.Noise2(mx * 0.0025 + 77, mz * 0.0025);
+        var width = 0.013 * SmoothStep(0.3, 0.45, gate);
+        var depth = (26 + 24 * (_ravineGate.Noise2(mx * 0.012, mz * 0.012 + 50) + 1) * 0.5) * Grid.CellsPerMeter;
+        return new Column(here.Height, here.Amp, here.Rocky, top, soil, deepslateTop, ravine, width, here.Height - depth);
+    }
+
+    private Column PointColumn(int x, int z)
+    {
+        const int d = 2 * Grid.CellsPerMeter;
+        return ColumnAt(x, z, ReliefAt(x, z), ReliefAt(x + d, z).Height, ReliefAt(x - d, z).Height,
+            ReliefAt(x, z + d).Height, ReliefAt(x, z - d).Height);
+    }
+
+    /// <summary>Whether the land's shape (before caves) fills a cell.</summary>
+    private bool ShapeAt(ISource s, int x, int y, int z)
+    {
+        if (y < _settings.MinY)
+            return true;
+        var c = s.Col(x, z);
+        if (y < c.Base - c.Amp)
+            return true;
+        if (y > c.Base + c.Amp)
+            return false;
+        return y <= c.Base + c.Amp * s.Overhang(x, y, z);
+    }
+
+    /// <summary>Whether a cave, tunnel or ravine runs through a cell.</summary>
+    private bool CarvedAt(ISource s, int x, int y, int z)
+    {
+        if (y <= _settings.MinY + 2 * BedrockThickness)
+            return false;
+        var c = s.Col(x, z);
+        var below = (c.Base - y) * Grid.CellSize; // metres under the column's height
+
+        // Ravines: narrow V cuts, widest at the top.
+        if (c.RavineWidth > 0 && y >= c.RavineFloor)
+        {
+            var up = (y - c.RavineFloor) / Math.Max(1, c.Base + c.Amp - c.RavineFloor);
+            if (Math.Abs(c.RavineNoise) < c.RavineWidth * Math.Sqrt(Math.Min(up, 1)))
+                return true;
+        }
+
+        // Caverns: big open chambers, rare near the surface (they'd leave it hollow), larger deep down.
+        var limit = 0.38 + Math.Max(0, 18 - below) * 0.04 - (y < c.DeepslateTop ? 0.07 : 0);
+        if (s.Cheese(x, y, z) > limit)
+            return true;
+
+        // Tunnels: where two noises are both near zero, a winding tube. Where one comes up to the
+        // surface it opens as a cave mouth, but only if it carries on below (no shallow pits all
+        // over the meadows where a tube just grazes the top).
+        if (!Tube(s, x, y, z))
+            return false;
+        return below >= 3 * Grid.CellsPerMeter || Tube(s, x, y - 3 * Grid.CellsPerMeter, z);
+    }
+
+    private static bool Tube(ISource s, int x, int y, int z)
+    {
+        var width = 0.08 * SmoothStep(-0.25, 0.45, s.TunnelSize(x, y, z));
+        if (width <= 0)
+            return false;
+        double a = s.TunnelA(x, y, z), b = s.TunnelB(x, y, z);
+        return a * a + b * b < width * width;
+    }
+
+    private bool CaveSolid(ISource s, int x, int y, int z) => s.Shape(x, y, z) && !s.Carved(x, y, z);
+
+    /// <summary>Air inside the land: a cave, tunnel or ravine (not open sky).</summary>
+    private bool CaveAir(ISource s, int x, int y, int z) => s.Shape(x, y, z) && s.Carved(x, y, z);
+
+    /// <summary>The terrain's block at one cell, before boulders, spires and trees.</summary>
+    private (ushort Id, byte Shape) TerrainAt(ISource s, int x, int y, int z)
+    {
+        if (y < _settings.MinY || y >= _settings.MaxY)
+            return (GameContent.Air, 0);
         var fromBottom = y - _settings.MinY;
         if (fromBottom == 0 || (fromBottom < BedrockThickness &&
             Hashing.Random01(_seed, x, y, z, 0xBED) < 1.0 - (double)fromBottom / BedrockThickness))
-            return _bedrock;
+            return (_bedrock, 0);
+        if (!s.Shape(x, y, z))
+            return (GameContent.Air, 0);
+        if (s.Carved(x, y, z))
+            return Dripstone(s, x, y, z);
 
-        var beach = height <= _settings.SeaLevel + BeachHeight;
-        var fromTop = height - y;
-        if (fromTop == 0)
-            return beach ? _sand : _grass;
-        if (fromTop <= surfaceDepth)
-            return beach ? _sand : _dirt;
-
-        if (y < deepslateTop - DeepslateBlend)
-            return _deepslate;
-        if (y <= deepslateTop + DeepslateBlend)
+        var id = Material(s, x, y, z);
+        if (id == _limestone && CaveAir(s, x, y + 1, z) && Hashing.Random01(_seed, x, y, z, 0xF10) < 0.8)
+            id = _flowstone; // limestone cave floors are coated
+        id = Ore(s, id, x, y, z);
+        if (_rock[id] || _oreBlock[id])
         {
-            // Gradual blend: more deepslate the deeper you go through the boundary zone.
-            var chance = (deepslateTop + DeepslateBlend - y) / (2.0 * DeepslateBlend);
-            return Hashing.Random01(_seed, x, y, z, 0xDEE9) < chance ? _deepslate : _stone;
+            switch (s.Geode(x, y, z)?.Layer(x, y, z))
+            {
+                case 3: return (GameContent.Air, 0);
+                case 2: return (_quartz, 0);
+                case 1: return (_calcite, 0);
+            }
         }
+        return (id, 0);
+    }
+
+    /// <summary>Soil, sand or rock: what a solid cell of the land is made of.</summary>
+    private ushort Material(ISource s, int x, int y, int z)
+    {
+        var c = s.Col(x, z);
+        if (c.Top != Ground.Rock)
+        {
+            // How deep under the land's top this cell lies (caves don't count: no grass on cave floors).
+            var limit = c.SoilDepth + (c.Top == Ground.Sand ? SandstoneDepth : 0);
+            var over = 0;
+            while (over <= limit && s.Shape(x, y + over + 1, z))
+                over++;
+            if (c.Top == Ground.Grass)
+            {
+                if (over == 0)
+                    return _grass;
+                if (over <= c.SoilDepth)
+                    return _dirt;
+            }
+            else
+            {
+                if (over <= c.SoilDepth)
+                    return _sand;
+                if (over <= limit)
+                    return _sandstone;
+            }
+        }
+        return RockAt(s, x, y, z);
+    }
+
+    /// <summary>The kind of rock at a cell: big bodies of each, from two slow 3D noises and the depth.</summary>
+    private ushort RockAt(ISource s, int x, int y, int z)
+    {
+        var c = s.Col(x, z);
+        var b = s.RockB(x, y, z);
+        var deep = y < c.DeepslateTop - DeepslateBlend
+            || (y <= c.DeepslateTop + DeepslateBlend
+                && Hashing.Random01(_seed, x, y, z, 0xDEE9) < (c.DeepslateTop + DeepslateBlend - y) / (2.0 * DeepslateBlend));
+        if (deep)
+            return b > 0.4 ? _basalt : _deepslate;
+        if (b > 0.36 && y < -30 * Grid.CellsPerMeter)
+            return _basalt;
+        var a = s.RockA(x, y, z);
+        if (a + 0.1 * Math.Sin(y * Grid.CellSize * 0.55) > 0.27 && y > -120 * Grid.CellsPerMeter)
+            return _limestone; // in beds
+        if (a < -0.33)
+            return _granite;
+        if (b < -0.4 && a > -0.15)
+            return _marble;
         return _stone;
     }
 
-    /// <summary>How deep the soil goes under the surface: 3–6 m, in cells.</summary>
-    private int SurfaceDepth(int x, int z) =>
-        (int)((3 + (_detail.Noise2(x * Grid.CellSize * 0.1, z * Grid.CellSize * 0.1) + 1) * 1.5) * Grid.CellsPerMeter);
+    /// <summary>
+    /// Dripstone in a cave cell, if a stalactite hangs or a stalagmite stands through it. They taper
+    /// (shaped like branches), need room to hang (twice their length of open cave below them), and
+    /// never grow in neighbouring columns, so two never join up. Commoner in limestone.
+    /// </summary>
+    private (ushort Id, byte Shape) Dripstone(ISource s, int x, int y, int z)
+    {
+        if (!DripColumn(x, z))
+            return (GameContent.Air, 0);
+        for (var k = 1; k <= 4; k++)
+        {
+            if (CaveSolid(s, x, y + k, z))
+            {
+                var length = DripLength(s, x, y + k, z, 0xD41);
+                if (length >= k && Open(s, x, y + k - 1, z, -1, 2 * length + 1))
+                    return (_dripstone, StalactiteWidth[length][k - 1]);
+                break;
+            }
+            if (!CaveAir(s, x, y + k, z))
+                break;
+        }
+        for (var k = 1; k <= 4; k++)
+        {
+            if (CaveSolid(s, x, y - k, z))
+            {
+                var length = DripLength(s, x, y - k, z, 0xD42);
+                if (length >= k && Open(s, x, y - k + 1, z, 1, 2 * length + 1))
+                    return (_dripstone, StalagmiteWidth[length][k - 1]);
+                break;
+            }
+            if (!CaveAir(s, x, y - k, z))
+                break;
+        }
+        return (GameContent.Air, 0);
+    }
 
-    private int DeepslateTop(int x, int z) =>
-        DeepslateLevel + (int)(_detail.Noise2(x * Grid.CellSize * 0.03 + 500, z * Grid.CellSize * 0.03) * 6 * Grid.CellsPerMeter);
+    // Widths in eighths of a metre from the rock outward (0: a whole block, where a stalactite hangs on).
+    private static readonly byte[][] StalactiteWidth = [[], [], [0, 3], [0, 5, 2], [0, 6, 4, 2]];
+    private static readonly byte[][] StalagmiteWidth = [[], [], [5, 2], [6, 4, 2], [7, 5, 3, 2]];
+
+    private bool DripColumn(int x, int z)
+    {
+        bool Picked(int px, int pz) => Hashing.Random01(_seed, px, 0, pz, 0xD40) < 0.12;
+        return Picked(x, z) && !Picked(x + 1, z) && !Picked(x - 1, z) && !Picked(x, z + 1) && !Picked(x, z - 1);
+    }
+
+    /// <summary>How long a spike grows from a rock cell (2–4), or 0 for none.</summary>
+    private int DripLength(ISource s, int x, int y, int z, ulong salt)
+    {
+        var rock = Material(s, x, y, z);
+        if (!_rock[rock])
+            return 0; // not from soil
+        var chance = rock == _limestone ? 0.6 : 0.22;
+        if (Hashing.Random01(_seed, x, y, z, salt) >= chance)
+            return 0;
+        return 2 + (int)(Hashing.Random01(_seed, x, y, z, salt + 1) * 3);
+    }
+
+    /// <summary>Whether <paramref name="count"/> cells from <paramref name="y"/> on (going <paramref name="step"/>) are all cave.</summary>
+    private bool Open(ISource s, int x, int y, int z, int step, int count)
+    {
+        for (var i = 0; i < count; i++)
+            if (!CaveAir(s, x, y + i * step, z))
+                return false;
+        return true;
+    }
 
     private static double SmoothStep(double edge0, double edge1, double x)
     {
         var t = Math.Clamp((x - edge0) / (edge1 - edge0), 0, 1);
         return t * t * (3 - 2 * t);
+    }
+
+    private static int FloorDiv(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
+
+    private static ulong Hash(ulong seed, int x, int y, int z)
+    {
+        var state = seed ^ ((ulong)(uint)x * 0x9E3779B97F4A7C15UL) ^ ((ulong)(uint)y * 0xC2B2AE3D27D4EB4FUL) ^ ((ulong)(uint)z * 0x165667B19E3779F9UL);
+        return Hashing.SplitMix64(ref state);
     }
 }

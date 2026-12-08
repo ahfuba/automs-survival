@@ -107,9 +107,19 @@ Elements can move between placements: a section of wall drops off and becomes a 
 ## 3. Core systems
 
 ### World and generation
-- Noise-based heightmap plus 3D noise for caves and overhangs
+- **Terrain (built 2026-12-08, see `TerrainGenerator`):**
+  - **Shape:** a height per column (continents, hills, mountain ridges), with slopes broken into ledges of 2–4 m and, in places, terraces with near-vertical cliffs. 3D noise roughens it within a band around that height: a few metres on meadows, up to about 10 m in rocky country, which gives overhangs, ledges and arches.
+  - **Carving:** caverns (rare near the surface, bigger in the deepslate), winding tunnels that open as cave mouths, and ravines: narrow V-shaped cuts, 25–50 m deep, running for hundreds of metres.
+  - **Surface:** grass over 3–6 m of dirt; sand over sandstone at and below sea level; bare rock on cliffs, steep faces and rocky ground (thin soil there).
+  - **Kinds of rock:** stone, limestone (in beds, upper layers), granite, marble, basalt (deeper), deepslate, from slow 3D noise.
+  - **Ores by depth:** coal (high), copper (around sea level), iron and zinc (middle depths), gold (deep), sulfur (in basalt), lift crystal (deepslate). Gravel and clay pockets too.
+  - **Cave minerals:** stalactites and stalagmites (tapering dripstone, commoner in limestone), flowstone on limestone cave floors, quartz geodes in calcite shells.
+  - **On top:** boulders, and rock spires (some banded) in rocky country; trees only on grass.
+  - Generation is about 2 ms a chunk. A chunk and a single-cell lookup share one rule set, so they always agree (checked in `TerrainTests`).
+  - New blocks have generated placeholder textures (ores: coloured speckles on stone) until they get art.
+  - Not yet: water and lava (they come with the fluid simulation), biomes.
 - Biomes chosen by temperature, moisture and distance from spawn (danger grows outward, as in Valheim)
-- Ores, vegetation, rocks and points of interest (ruins, camps, dungeons)
+- Vegetation and points of interest (ruins, camps, dungeons)
 - Water, lava and other fluids follow the fluid and gas simulation below
 - **Long view distance (LOD), like the Distant Horizons mod.** Nearby chunks render at full detail. Beyond that, terrain renders in simplified, lower-detail rings out to many kilometers.
   - Far terrain is generated **on the client from the world seed**, so it costs the server and network nothing.

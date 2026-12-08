@@ -43,9 +43,26 @@ public class GenerationTests
         var height = generator.SurfaceHeight(10, 10);
         Assert.Equal(GameContent.Air, generator.BlockAt(10, height + 1, 10));
         Assert.True(Content.IsSolid(generator.BlockAt(10, height, 10)));
-        Assert.Equal(Content.BlockId(BaseBlocks.StoneId), generator.BlockAt(10, Grid.Cells(-60), 10));
-        Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), generator.BlockAt(10, Grid.Cells(-220), 10));
         Assert.Equal(Content.BlockId(BaseBlocks.BedrockId), generator.BlockAt(10, Grid.Cells(-256), 10));
+
+        // Rock in kinds in the stone layer, deepslate (or basalt) under it.
+        var rocks = Content.BlockTags.Get(BaseBlocks.Rocks).Select(e => e.RuntimeId).ToHashSet();
+        int Count(int fromY, int toY, ushort id)
+        {
+            var n = 0;
+            for (var x = 0; x < 400; x += 23)
+            for (var y = fromY; y <= toY; y += 7)
+                n += generator.BlockAt(x, y, x / 2) == id ? 1 : 0;
+            return n;
+        }
+        var deepslate = Content.BlockId(BaseBlocks.DeepslateId);
+        var stone = Content.BlockId(BaseBlocks.StoneId);
+        Assert.True(Count(-250, -175, deepslate) > Count(-250, -175, stone) * 5);
+        Assert.True(Count(-140, -40, stone) > Count(-140, -40, deepslate) * 5);
+        var solid = 0;
+        for (var y = -150; y < -40; y++)
+            solid += rocks.Contains(generator.BlockAt(5, y, 5)) ? 1 : 0;
+        Assert.True(solid > 60, $"only {solid} of 110 cells are rock");
     }
 
     [Fact]
@@ -74,12 +91,14 @@ public class GenerationTests
     }
 
     [Fact]
-    public void Deep_chunks_are_one_block_without_storage()
+    public void Deep_chunks_are_mostly_deepslate()
     {
         var chunk = NewWorld(3).GetOrGenerate(new ChunkPos(0, -13, 0)); // 208 m down
-        Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), chunk.Uniform);
-        Assert.Null(chunk.Cells);
-        Assert.Equal(Content.BlockId(BaseBlocks.DeepslateId), chunk.Get(5, 6, 7));
+        var deepslate = Content.BlockId(BaseBlocks.DeepslateId);
+        var count = 0;
+        for (var i = 0; i < 16 * 16 * 16; i++)
+            count += chunk.Get(i) == deepslate ? 1 : 0;
+        Assert.True(count > 1500, $"{count} deepslate");
     }
 
     [Fact]
@@ -99,7 +118,8 @@ public class GenerationTests
         var world = NewWorld(5);
         var events = new List<(BlockPos, BlockPos)>();
         world.RegionChanged += (min, max) => events.Add((min, max));
-        var changed = world.SetCells(VoxelWorld.Box(new BlockPos(0, -200, 0), new BlockPos(3, -197, 3)), GameContent.Air);
+        var glass = Content.BlockId(BaseBlocks.GlassId); // nothing generates glass, so every cell changes
+        var changed = world.SetCells(VoxelWorld.Box(new BlockPos(0, -200, 0), new BlockPos(3, -197, 3)), glass);
         Assert.Equal(64, changed.Count);
         Assert.Equal([(new BlockPos(0, -200, 0), new BlockPos(3, -197, 3))], events);
     }
@@ -112,7 +132,7 @@ public class GenerationTests
         BlockPos? changed = null;
         world.RegionChanged += (min, max) => changed = min == max ? min : null;
 
-        Assert.True(world.SetBlock(pos, GameContent.Air));
+        Assert.True(world.SetBlock(pos, Content.BlockId(BaseBlocks.GlassId)));
         Assert.Equal(pos, changed);
         Assert.True(world.GetOrGenerate(world.Topology.ChunkOf(pos)).IsModified);
         Assert.False(world.TryUnload(world.Topology.ChunkOf(pos)));

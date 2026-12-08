@@ -36,6 +36,12 @@ public sealed class BlockType
     /// <summary>Fallback color (sRGB, 0–1) for faces without a texture, and for item icons until they use textures.</summary>
     public (float R, float G, float B) Color { get; init; } = (1f, 0f, 1f);
 
+    /// <summary>
+    /// For a block with no texture of its own (an ore): the texture it is drawn as, speckled with
+    /// <see cref="Color"/>. Blocks with neither get a plain grainy texture in their colour.
+    /// </summary>
+    public string? Speckled { get; init; }
+
 
     /// <summary>
     /// Drawn as crisp cubes whose texture's fully transparent pixels are see-through (leaves).

@@ -24,12 +24,38 @@ public static class BaseBlocks
     public static readonly ResourceId CobblestoneId = ResourceId.Base("cobblestone");
     public static readonly ResourceId GlassId = ResourceId.Base("glass");
 
+    // Kinds of rock, in the stone layer and on the surface.
+    public static readonly ResourceId GraniteId = ResourceId.Base("granite");
+    public static readonly ResourceId LimestoneId = ResourceId.Base("limestone");
+    public static readonly ResourceId BasaltId = ResourceId.Base("basalt");
+    public static readonly ResourceId MarbleId = ResourceId.Base("marble");
+    public static readonly ResourceId SandstoneId = ResourceId.Base("sandstone");
+    public static readonly ResourceId GravelId = ResourceId.Base("gravel");
+    public static readonly ResourceId ClayId = ResourceId.Base("clay");
+
+    // Cave formations and minerals.
+    public static readonly ResourceId CalciteId = ResourceId.Base("calcite");
+    public static readonly ResourceId FlowstoneId = ResourceId.Base("flowstone");
+    public static readonly ResourceId DripstoneId = ResourceId.Base("dripstone");
+    public static readonly ResourceId QuartzCrystalId = ResourceId.Base("quartz_crystal");
+
+    // Ores.
+    public static readonly ResourceId CoalOreId = ResourceId.Base("coal_ore");
+    public static readonly ResourceId CopperOreId = ResourceId.Base("copper_ore");
+    public static readonly ResourceId ZincOreId = ResourceId.Base("zinc_ore");
+    public static readonly ResourceId IronOreId = ResourceId.Base("iron_ore");
+    public static readonly ResourceId GoldOreId = ResourceId.Base("gold_ore");
+    public static readonly ResourceId SulfurOreId = ResourceId.Base("sulfur_ore");
+    public static readonly ResourceId LiftCrystalOreId = ResourceId.Base("lift_crystal_ore");
+
     public static readonly TagKey MineableShovel = TagKey.Parse("#base:mineable/shovel");
     public static readonly TagKey MineablePickaxe = TagKey.Parse("#base:mineable/pickaxe");
     public static readonly TagKey MineableAxe = TagKey.Parse("#base:mineable/axe");
     public static readonly TagKey Logs = TagKey.Parse("#base:logs");
     public static readonly TagKey Leaves = TagKey.Parse("#base:leaves");
     public static readonly TagKey Planks = TagKey.Parse("#base:planks");
+    public static readonly TagKey Ores = TagKey.Parse("#base:ores");
+    public static readonly TagKey Rocks = TagKey.Parse("#base:rocks");
 
     /// <summary>Blocks that open the 3×3 crafting grid when used.</summary>
     public static readonly TagKey Workbenches = TagKey.Parse("#base:workbenches");
@@ -58,10 +84,44 @@ public static class BaseBlocks
         blocks.Register(CobblestoneId, new BlockType { Material = PhysicsMaterials.Stone, Hardness = 2f, Color = (0.50f, 0.50f, 0.50f) });
         // Glass: shatters into nothing when broken, by hand or by a hit.
         blocks.Register(GlassId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.3f, DropsItem = false, Color = (0.72f, 0.86f, 0.92f) });
+        // Kinds of rock (see TerrainGenerator for where each forms).
+        blocks.Register(GraniteId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 1.8f, Color = (0.62f, 0.45f, 0.40f) });
+        blocks.Register(LimestoneId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 1.2f, Color = (0.74f, 0.71f, 0.60f) });
+        blocks.Register(BasaltId, new BlockType { Material = PhysicsMaterials.Stone, Hardness = 2.2f, Color = (0.20f, 0.20f, 0.22f) });
+        blocks.Register(MarbleId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 1.6f, Color = (0.88f, 0.87f, 0.84f) });
+        blocks.Register(SandstoneId, new BlockType { Material = PhysicsMaterials.Stone, Hardness = 0.9f, Color = (0.82f, 0.72f, 0.50f) });
+        blocks.Register(GravelId, new BlockType { Material = PhysicsMaterials.Sand, Falls = true, RandomTextureOrientation = true, Hardness = 0.6f, Color = (0.50f, 0.48f, 0.46f) });
+        blocks.Register(ClayId, new BlockType { Material = PhysicsMaterials.Dirt, SoundOverride = BlockSound.Dirt, RandomTextureOrientation = true, Hardness = 0.6f, Color = (0.60f, 0.63f, 0.70f) });
+        // Cave minerals: calcite lines geodes, flowstone coats limestone cave floors, dripstone
+        // hangs and stands as tapering spikes (shaped like branches, see Branches), quartz
+        // crystal fills geodes and shatters like glass.
+        blocks.Register(CalciteId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 0.9f, Color = (0.90f, 0.90f, 0.86f) });
+        blocks.Register(FlowstoneId, new BlockType { Material = PhysicsMaterials.Stone, Hardness = 1.0f, Color = (0.78f, 0.66f, 0.50f) });
+        blocks.Register(DripstoneId, new BlockType { Branches = true, Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 1.0f, Color = (0.62f, 0.52f, 0.42f) });
+        blocks.Register(QuartzCrystalId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.8f, Color = (0.86f, 0.80f, 0.92f) });
+        // Ores: speckles of the ore in stone, until they have textures of their own.
+        blocks.Register(CoalOreId, Ore(1.8f, (0.08f, 0.08f, 0.09f)));
+        blocks.Register(CopperOreId, Ore(2.2f, (0.78f, 0.45f, 0.26f)));
+        blocks.Register(ZincOreId, Ore(2.4f, (0.66f, 0.72f, 0.74f)));
+        blocks.Register(IronOreId, Ore(2.6f, (0.80f, 0.62f, 0.50f)));
+        blocks.Register(GoldOreId, Ore(3f, (0.95f, 0.80f, 0.25f)));
+        blocks.Register(SulfurOreId, Ore(2f, (0.90f, 0.86f, 0.30f)));
+        blocks.Register(LiftCrystalOreId, Ore(4f, (0.45f, 0.85f, 0.95f)));
         blocks.Register(BedrockId, new BlockType { Material = PhysicsMaterials.Bedrock, RandomTextureOrientation = true, Hardness = -1f, Color = (0.10f, 0.10f, 0.11f) });
 
         content.BlockTags.Define(MineableShovel, [
             TagEntry.Parse("base:grass"), TagEntry.Parse("base:dirt"), TagEntry.Parse("base:sand"),
+            TagEntry.Parse("base:gravel"), TagEntry.Parse("base:clay"),
+        ]);
+        content.BlockTags.Define(Ores, [
+            TagEntry.Parse("base:coal_ore"), TagEntry.Parse("base:copper_ore"), TagEntry.Parse("base:zinc_ore"),
+            TagEntry.Parse("base:iron_ore"), TagEntry.Parse("base:gold_ore"), TagEntry.Parse("base:sulfur_ore"),
+            TagEntry.Parse("base:lift_crystal_ore"),
+        ]);
+        content.BlockTags.Define(Rocks, [
+            TagEntry.Parse("base:stone"), TagEntry.Parse("base:deepslate"), TagEntry.Parse("base:granite"),
+            TagEntry.Parse("base:limestone"), TagEntry.Parse("base:basalt"), TagEntry.Parse("base:marble"),
+            TagEntry.Parse("base:sandstone"),
         ]);
         content.BlockTags.Define(Logs, [TagEntry.Parse("base:oak_log"), TagEntry.Parse("base:pine_log")]);
         content.BlockTags.Define(Leaves, [TagEntry.Parse("base:oak_leaves"), TagEntry.Parse("base:pine_leaves")]);
@@ -69,7 +129,13 @@ public static class BaseBlocks
         content.BlockTags.Define(Workbenches, [TagEntry.Parse("base:workbench")]);
         content.BlockTags.Define(MineableAxe, [TagEntry.Parse("#base:logs"), TagEntry.Parse("#base:planks"), TagEntry.Parse("base:workbench")]);
         content.BlockTags.Define(MineablePickaxe, [
-            TagEntry.Parse("base:stone"), TagEntry.Parse("base:cobblestone"), TagEntry.Parse("base:deepslate"),
+            TagEntry.Parse("#base:rocks"), TagEntry.Parse("#base:ores"), TagEntry.Parse("base:cobblestone"),
+            TagEntry.Parse("base:calcite"), TagEntry.Parse("base:flowstone"), TagEntry.Parse("base:dripstone"),
+            TagEntry.Parse("base:quartz_crystal"),
         ]);
     }
+
+    /// <summary>An ore: drawn as speckles of <paramref name="color"/> over stone until it has a texture.</summary>
+    private static BlockType Ore(float hardness, (float, float, float) color) =>
+        new() { Material = PhysicsMaterials.Stone, Hardness = hardness, Color = color, Speckled = "stone" };
 }

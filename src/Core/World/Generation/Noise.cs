@@ -1,6 +1,6 @@
 namespace Automs.Core.World.Generation;
 
-/// <summary>Seeded 2D Perlin noise with fractal (fBm) layering. Thread-safe after construction.</summary>
+/// <summary>Seeded 2D and 3D Perlin noise with fractal (fBm) layering. Thread-safe after construction.</summary>
 public sealed class PerlinNoise
 {
     private readonly byte[] _perm = new byte[512];
@@ -51,6 +51,53 @@ public sealed class PerlinNoise
             amplitude *= gain;
         }
         return sum / norm;
+    }
+
+    /// <summary>3D noise in roughly [-1, 1].</summary>
+    public double Noise3(double x, double y, double z)
+    {
+        var xi = (int)Math.Floor(x);
+        var yi = (int)Math.Floor(y);
+        var zi = (int)Math.Floor(z);
+        double xf = x - xi, yf = y - yi, zf = z - zi;
+        int X = xi & 255, Y = yi & 255, Z = zi & 255;
+        double u = Fade(xf), v = Fade(yf), w = Fade(zf);
+
+        int a = _perm[X] + Y, aa = _perm[a] + Z, ab = _perm[a + 1] + Z;
+        int b = _perm[X + 1] + Y, ba = _perm[b] + Z, bb = _perm[b + 1] + Z;
+
+        return Lerp(w,
+            Lerp(v,
+                Lerp(u, Grad3(_perm[aa], xf, yf, zf), Grad3(_perm[ba], xf - 1, yf, zf)),
+                Lerp(u, Grad3(_perm[ab], xf, yf - 1, zf), Grad3(_perm[bb], xf - 1, yf - 1, zf))),
+            Lerp(v,
+                Lerp(u, Grad3(_perm[aa + 1], xf, yf, zf - 1), Grad3(_perm[ba + 1], xf - 1, yf, zf - 1)),
+                Lerp(u, Grad3(_perm[ab + 1], xf, yf - 1, zf - 1), Grad3(_perm[bb + 1], xf - 1, yf - 1, zf - 1))));
+    }
+
+    /// <summary>Fractal 3D noise, normalized to roughly [-1, 1].</summary>
+    public double Fbm3(double x, double y, double z, int octaves, double lacunarity = 2.0, double gain = 0.5)
+    {
+        double sum = 0, amplitude = 1, norm = 0;
+        for (var i = 0; i < octaves; i++)
+        {
+            sum += amplitude * Noise3(x, y, z);
+            norm += amplitude;
+            x *= lacunarity;
+            y *= lacunarity;
+            z *= lacunarity;
+            amplitude *= gain;
+        }
+        return sum / norm;
+    }
+
+    private static double Grad3(int hash, double x, double y, double z)
+    {
+        // The 12 edge directions of a cube (Ken Perlin's improved noise).
+        var h = hash & 15;
+        var u = h < 8 ? x : y;
+        var v = h < 4 ? y : h is 12 or 14 ? x : z;
+        return ((h & 1) == 0 ? u : -u) + ((h & 2) == 0 ? v : -v);
     }
 
     private static double Fade(double t) => t * t * t * (t * (t * 6 - 15) + 10);
