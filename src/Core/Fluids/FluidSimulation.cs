@@ -22,6 +22,12 @@ namespace Automs.Core.Fluids;
 /// <para>Where two fluids that react meet (lava and water), the reacting one sets into a block,
 /// and some of the other boils away. A solid block put into a liquid pushes it out into the
 /// cells around (<see cref="VoxelWorld.FluidDisplaced"/>).</para>
+/// <para><b>Rivers</b> (<see cref="Generation.TerrainGenerator.RiverAt"/>) flow for real: water runs
+/// down their channels from step to step, so a dam holds it back and the river below it runs dry.
+/// Only what is loaded is simulated, so the river's ends there stand in for the rest of it: where
+/// it comes in from an unloaded chunk, or rises at a spring, it is kept full to its generated
+/// level; where it goes out into an unloaded chunk, what stands over that level runs away. Water
+/// that reaches the sea joins it (the sea is a reservoir: it doesn't rise).</para>
 /// <para>Not yet: pressure (water rising up the other side of a U-bend), currents carried from
 /// one step to the next, gases.</para>
 /// </remarks>
@@ -39,6 +45,7 @@ public sealed class FluidSimulation
     private readonly VoxelWorld _world;
     private readonly GameContent _content;
     private readonly byte _water;
+    private readonly int _seaLevel;
     private HashSet<BlockPos> _active = [];
     private readonly List<BlockPos> _batch = [];
     private readonly List<BlockPos> _changed = [];
@@ -46,14 +53,45 @@ public sealed class FluidSimulation
     private readonly Queue<(BlockPos Pos, Fluid Fluid)> _displaced = new();
     private readonly List<(BlockPos Pos, Fluid Fluid)> _pending = [];
 
+    /// <summary>Where a river enters or leaves what is loaded (or rises): kept full, or drained, every step.</summary>
+    private readonly Dictionary<BlockPos, RiverEnd> _riverEnds = [];
+    private readonly Dictionary<ChunkPos, List<BlockPos>> _riverEndsByChunk = [];
+    private readonly System.Collections.Concurrent.ConcurrentQueue<(ChunkPos Pos, bool Added)> _chunkEvents = new();
+
+    /// <summary>A river's end in what is loaded: fed to its level (where it comes in, or a spring), or drained to it (where it goes out).</summary>
+    private readonly record struct RiverEnd(bool Feed, int Level);
+
+    /// <summary>
+    /// Where a river comes in: how high it stands there now (cells over its generated level) and
+    /// how much it has been taking (litres a step, smoothed). Dammed below, it takes nothing, and
+    /// then the river beyond backs up: it rises a cell at a time, filling the reservoir behind the dam.
+    /// </summary>
+    private sealed class Inlet
+    {
+        public int Rise;
+        public double Intake = 50;
+        public int Took;
+        public int Quiet;
+    }
+
+    private readonly Dictionary<(int X, int Z), Inlet> _inlets = [];
+
+    /// <summary>How far a dammed river can back up where it comes in (cells).</summary>
+    private const int MaxBackwater = 6 * Grid.CellsPerMeter;
+
     public FluidSimulation(VoxelWorld world)
     {
         _world = world;
         _content = world.Content;
         _water = _content.FluidId(BaseFluids.WaterId);
+        _seaLevel = world.Topology.Settings.SeaLevel;
         SetBlock = (pos, id) => _world.SetBlock(pos, id, worked: false);
         _world.RegionChanged += OnRegionChanged;
         _world.FluidDisplaced += OnDisplaced;
+        _world.ChunkAdded += OnChunkAdded;
+        _world.ChunkRemoved += OnChunkRemoved;
+        foreach (var pos in _world.LoadedPositions)
+            _chunkEvents.Enqueue((pos, true));
     }
 
     /// <summary>The most cells looked at in one step.</summary>
@@ -65,6 +103,14 @@ public sealed class FluidSimulation
     /// <summary>Cells waiting to be looked at.</summary>
     public int ActiveCount => _active.Count;
 
+    /// <summary>Litres that rivers have brought into what is loaded, carried out of it, and poured into the sea.</summary>
+    public long RiverIn { get; private set; }
+    public long RiverOut { get; private set; }
+    public long IntoSea { get; private set; }
+
+    /// <summary>Cells where a river comes into or leaves what is loaded, or rises at a spring.</summary>
+    public int RiverEndCount => _riverEnds.Count;
+
     /// <summary>
     /// How a reaction puts a block in (lava setting into rock). The server sets it for everyone;
     /// by default it just goes into the world.
@@ -75,6 +121,8 @@ public sealed class FluidSimulation
     {
         _world.RegionChanged -= OnRegionChanged;
         _world.FluidDisplaced -= OnDisplaced;
+        _world.ChunkAdded -= OnChunkAdded;
+        _world.ChunkRemoved -= OnChunkRemoved;
     }
 
     /// <summary>Makes a cell and its six neighbours look again next step.</summary>
@@ -150,6 +198,9 @@ public sealed class FluidSimulation
 
         while (_displaced.TryDequeue(out var displaced))
             PutBack(displaced.Pos, displaced.Fluid);
+        UpdateRiverEnds();
+        foreach (var end in _riverEnds.Keys)
+            _active.Add(end);
 
         // The cells to look at this step: lowest first, so what falls makes room before what's
         // above it moves; across a layer the order flips each step so nothing drifts one way.
@@ -167,13 +218,57 @@ public sealed class FluidSimulation
         foreach (var pos in _batch)
             Update(pos);
 
+        Backwater();
         _world.RaiseFluids(_changed);
         return _changed;
+    }
+
+    /// <summary>Inlets that take no water (the river is dammed below) back up; ones that take plenty settle back.</summary>
+    private void Backwater()
+    {
+        foreach (var inlet in _inlets.Values)
+        {
+            inlet.Intake = inlet.Intake * 0.98 + inlet.Took * 0.02;
+            var took = inlet.Took;
+            inlet.Took = 0;
+            if (took == 0)
+            {
+                // Nothing at all for half a minute: it is dammed below.
+                if (++inlet.Quiet >= 600 && inlet.Rise < MaxBackwater)
+                {
+                    inlet.Rise++;
+                    inlet.Quiet = 0;
+                }
+            }
+            else
+            {
+                inlet.Quiet = 0;
+                if (inlet.Rise > 0 && inlet.Intake > 30 && Tick % 200 == 0)
+                    inlet.Rise--;
+            }
+        }
     }
 
     private void Update(BlockPos pos)
     {
         var fluid = _world.PeekFluid(pos);
+        if (_riverEnds.Count > 0 && _riverEnds.TryGetValue(pos, out var end) && (fluid.IsEmpty || fluid.Type == _water))
+        {
+            var inlet = end.Feed ? _inlets.GetValueOrDefault((pos.X, pos.Z)) : null;
+            if (end.Feed && pos.Y <= end.Level + (inlet?.Rise ?? 0) && fluid.Amount < Fluid.Full && Holds(pos, _water, out _))
+            {
+                RiverIn += Fluid.Full - fluid.Amount;
+                if (inlet is not null)
+                    inlet.Took += Fluid.Full - fluid.Amount;
+                Set(pos, fluid = Fluid.Of(_water, Fluid.Full)); // more of the river coming in
+            }
+            else if (!end.Feed && pos.Y > end.Level && !fluid.IsEmpty)
+            {
+                RiverOut += fluid.Amount;
+                Set(pos, Fluid.None); // running on, out of what is loaded
+                return;
+            }
+        }
         if (fluid.IsEmpty)
         {
             // An emptied cell of the sea fills again.
@@ -197,6 +292,15 @@ public sealed class FluidSimulation
         {
             amount = Fluid.Full;
             Set(pos, Fluid.Of(type, amount));
+        }
+
+        // Water that comes down onto the sea joins it.
+        if (type == _water && pos.Y == _seaLevel + 1 && _world.Generator.IsSea(pos.X, pos.Y - 1, pos.Z)
+            && _world.PeekFluid(new BlockPos(pos.X, pos.Y - 1, pos.Z)).Amount >= Fluid.Full)
+        {
+            IntoSea += amount;
+            Set(pos, Fluid.None);
+            return;
         }
 
         // Down, as far as there's room.
@@ -409,4 +513,106 @@ public sealed class FluidSimulation
     }
 
     private void OnDisplaced(BlockPos pos, Fluid fluid) => _displaced.Enqueue((pos, fluid));
+
+    private void OnChunkAdded(ChunkPos pos) => _chunkEvents.Enqueue((pos, true));
+
+    private void OnChunkRemoved(ChunkPos pos) => _chunkEvents.Enqueue((pos, false));
+
+    /// <summary>
+    /// After chunks came or went: where rivers now enter and leave what is loaded, around them;
+    /// and the rivers in a chunk that came start to flow.
+    /// </summary>
+    private void UpdateRiverEnds()
+    {
+        if (_chunkEvents.IsEmpty)
+            return;
+        var touched = new HashSet<ChunkPos>();
+        var added = new HashSet<ChunkPos>();
+        while (_chunkEvents.TryDequeue(out var e))
+        {
+            touched.Add(e.Pos);
+            touched.Add(e.Pos with { X = e.Pos.X + 1 });
+            touched.Add(e.Pos with { X = e.Pos.X - 1 });
+            touched.Add(e.Pos with { Z = e.Pos.Z + 1 });
+            touched.Add(e.Pos with { Z = e.Pos.Z - 1 });
+            touched.Add(e.Pos with { Y = e.Pos.Y + 1 });
+            touched.Add(e.Pos with { Y = e.Pos.Y - 1 });
+            if (e.Added)
+                added.Add(e.Pos);
+            else
+                added.Remove(e.Pos);
+        }
+        foreach (var chunk in touched)
+        {
+            if (_riverEndsByChunk.Remove(chunk, out var old))
+                foreach (var cell in old)
+                {
+                    _riverEnds.Remove(cell);
+                    _inlets.Remove((cell.X, cell.Z));
+                }
+            if (_world.TryGetChunk(chunk, out _))
+                FindRiverEnds(chunk, added.Contains(chunk));
+        }
+    }
+
+    private static readonly (int X, int Z)[] Sides2 = [(1, 0), (-1, 0), (0, 1), (0, -1)];
+
+    private bool Loaded(int x, int y, int z) =>
+        _world.TryGetChunk(_world.Topology.ChunkOf(_world.Topology.Canonicalize(new BlockPos(x, y, z))), out _);
+
+    private void FindRiverEnds(ChunkPos chunk, bool wake)
+    {
+        var size = _world.ChunkSize;
+        int x0 = chunk.X * size, y0 = chunk.Y * size, z0 = chunk.Z * size;
+        var generator = _world.Generator;
+        if (!generator.RiversNear(x0 + size / 2, z0 + size / 2, size))
+            return;
+        List<BlockPos>? ends = null;
+        for (var z = z0; z < z0 + size; z++)
+        for (var x = x0; x < x0 + size; x++)
+        {
+            var edge = x == x0 || z == z0 || x == x0 + size - 1 || z == z0 + size - 1;
+            if (!edge && !wake && !generator.RiversNear(x, z, 0))
+                continue;
+            if (generator.RiverAt(x, z) is not { } river)
+                continue;
+            if (river.Level + 2 < y0 - size || river.Bed + 1 >= y0 + size)
+                continue; // not in this chunk's layer, or the one under it
+            if (wake && river.Level >= y0 && river.Level < y0 + size)
+                WakeAround(new BlockPos(x, river.Level, z));
+
+            // Which way the loaded part ends here, if it does: coming from unloaded chunks (beside
+            // it upstream, or above it, where its surface is) feeds it; going on into unloaded ones
+            // (beside it downstream, or under it) drains it. A spring always feeds it.
+            var feed = river.Spring || river.Level >= y0 + size && !Loaded(x, river.Level, z);
+            var drain = river.Level < y0 && !Loaded(x, y0 - 1, z);
+            if (edge && river.Level >= y0)
+                foreach (var (dx, dz) in Sides2)
+                {
+                    int nx = x + dx, nz = z + dz;
+                    if (nx >= x0 && nx < x0 + size && nz >= z0 && nz < z0 + size || Loaded(nx, Math.Min(river.Level, y0 + size - 1), nz))
+                        continue;
+                    var along = dx * river.DirX + dz * river.DirZ;
+                    if (along < -0.25f)
+                        feed = true;
+                    else if (along > 0.25f)
+                        drain = true;
+                }
+            if (!feed && !drain)
+                continue;
+            int from = feed ? river.Bed + 1 : river.Level + 1, to = feed ? river.Level + MaxBackwater : river.Level + 2;
+            if (feed)
+                _inlets.TryAdd((x, z), new Inlet());
+            if (!feed)
+                from = Math.Max(from, y0); // under a chunk that isn't loaded: its bottom layer
+            for (var y = Math.Max(from, y0); y <= Math.Min(to, y0 + size - 1); y++)
+            {
+                var cell = new BlockPos(x, y, z);
+                _riverEnds[cell] = new RiverEnd(feed, river.Level);
+                (ends ??= []).Add(cell);
+            }
+        }
+        if (ends is not null)
+            _riverEndsByChunk[chunk] = ends;
+    }
 }

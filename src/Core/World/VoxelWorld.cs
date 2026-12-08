@@ -113,7 +113,22 @@ public sealed class VoxelWorld
         return Topology.Contains(new BlockPos(pos.X * s, pos.Y * s, pos.Z * s));
     }
 
-    public Chunk GetOrGenerate(ChunkPos pos) => _chunks.TryGetValue(pos, out var chunk) ? chunk : _chunks.GetOrAdd(pos, _loadOrGenerate);
+    public Chunk GetOrGenerate(ChunkPos pos)
+    {
+        if (_chunks.TryGetValue(pos, out var chunk))
+            return chunk;
+        var made = _loadOrGenerate(pos);
+        var stored = _chunks.GetOrAdd(pos, made);
+        if (ReferenceEquals(stored, made))
+            ChunkAdded?.Invoke(pos);
+        return stored;
+    }
+
+    /// <summary>Raised when a chunk comes into memory (loaded or generated). May be raised on any thread.</summary>
+    public event Action<ChunkPos>? ChunkAdded;
+
+    /// <summary>Raised when a chunk leaves memory. May be raised on any thread.</summary>
+    public event Action<ChunkPos>? ChunkRemoved;
 
     /// <summary><see cref="LoadOrGenerate"/> as a delegate made once (a method group allocates one per call).</summary>
     private readonly Func<ChunkPos, Chunk> _loadOrGenerate;
@@ -126,7 +141,11 @@ public sealed class VoxelWorld
     public bool TryGetChunk(ChunkPos pos, out Chunk chunk) => _chunks.TryGetValue(pos, out chunk!);
 
     /// <summary>Puts a chunk received from the server in place of whatever is in memory.</summary>
-    public void Install(Chunk chunk) => _chunks[chunk.Pos] = chunk;
+    public void Install(Chunk chunk)
+    {
+        _chunks[chunk.Pos] = chunk;
+        ChunkAdded?.Invoke(chunk.Pos);
+    }
 
     /// <summary>Every chunk in memory that differs from the generator.</summary>
     public List<Chunk> ModifiedChunks() => _chunks.Values.Where(c => c.IsModified).ToList();
@@ -288,8 +307,11 @@ public sealed class VoxelWorld
     /// Drops a chunk from memory if it can be brought back exactly: unmodified chunks regenerate,
     /// and modified ones reload from the save once written. Unsaved changes always stay.
     /// </summary>
-    public bool TryUnload(ChunkPos pos) =>
-        _chunks.TryGetValue(pos, out var chunk) &&
-        !chunk.NeedsSave && (!chunk.IsModified || Store is not null) &&
-        _chunks.TryRemove(pos, out _);
+    public bool TryUnload(ChunkPos pos)
+    {
+        if (!_chunks.TryGetValue(pos, out var chunk) || chunk.NeedsSave || (chunk.IsModified && Store is null) || !_chunks.TryRemove(pos, out _))
+            return false;
+        ChunkRemoved?.Invoke(pos);
+        return true;
+    }
 }

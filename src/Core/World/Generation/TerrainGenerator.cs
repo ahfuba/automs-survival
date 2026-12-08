@@ -301,7 +301,14 @@ public sealed partial class TerrainGenerator
     /// <see cref="Relief.CavesBelow"/> (cells), so none opens into the water from the side.
     /// </summary>
     private readonly record struct Relief(double Height, double Amp, double Rocky, double Lake, double Beach, bool NearLake = false,
-        double CavesBelow = double.MaxValue);
+        double CavesBelow = double.MaxValue)
+    {
+        /// <summary>Whether <see cref="Lake"/> is a river's water, which way it runs, and whether a spring feeds it here.</summary>
+        public bool River { get; init; }
+        public float RiverDirX { get; init; }
+        public float RiverDirZ { get; init; }
+        public bool Spring { get; init; }
+    }
 
     /// <summary>A column, given its relief and its neighbours' heights two cells off each way (for steepness).</summary>
     private Column ColumnAt(int x, int z, Relief here, double east, double west, double south, double north)

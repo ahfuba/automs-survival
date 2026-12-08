@@ -13,9 +13,7 @@ namespace Automs.Core.World.Generation;
 /// <para><b>Coasts</b> wind in bays and headlands. Most are gentle, with a sand beach a metre or two high; where a
 /// second noise says so they are sea cliffs instead: the land rises to a plateau 8–18 m over the water right at
 /// the shore.</para>
-/// <para><b>Rivers</b> wind through the lowlands in valleys cut down to sea level (their water is
-/// the sea's, so they never drain). They fade out where the land rises into hills, leaving a dry
-/// valley going on up.</para>
+/// <para><b>Rivers</b> run from springs in the hills down to the sea (see <c>Rivers.cs</c>).</para>
 /// <para><b>Lakes</b> sit in bowls in the uplands, their level set just under the lowest of the
 /// ground around them and a low lip of ground kept all round, so they hold their water.</para>
 /// </remarks>
@@ -24,7 +22,7 @@ public sealed partial class TerrainGenerator
     /// <summary>Lakes: at most one in each square this many metres across.</summary>
     private const int LakeSquare = 384;
 
-    private PerlinNoise _continentsB = null!, _coast = null!, _rivers = null!, _riverGate = null!, _lakeShape = null!;
+    private PerlinNoise _continentsB = null!, _coast = null!, _lakeShape = null!;
     private readonly ConcurrentDictionary<(int, int), Lake?> _lakes = new();
 
     /// <summary>A lake: its middle and size (metres), its water level (cells) and how deep its middle is (metres).</summary>
@@ -34,9 +32,8 @@ public sealed partial class TerrainGenerator
     {
         _continentsB = new PerlinNoise(Hashing.Derive(seed, 21));
         _coast = new PerlinNoise(Hashing.Derive(seed, 22));
-        _rivers = new PerlinNoise(Hashing.Derive(seed, 23));
-        _riverGate = new PerlinNoise(Hashing.Derive(seed, 24));
         _lakeShape = new PerlinNoise(Hashing.Derive(seed, 25));
+        CreateRiverNoise(seed);
     }
 
     /// <summary>
@@ -74,8 +71,11 @@ public sealed partial class TerrainGenerator
         return WithLakes(x, z, relief);
     }
 
-    /// <summary>The land before lakes are pressed into it.</summary>
-    private Relief DryRelief(int x, int z)
+    /// <summary>The land's broad shape at a column, before rivers and lakes.</summary>
+    private readonly record struct LandForm(double Meters, double U, double CliffCoast, double Cliffy, double Mountains);
+
+    /// <summary>The land before rivers and lakes shape it (metres over the sea, and what made it).</summary>
+    private LandForm Land(int x, int z)
     {
         // Shaped in metres.
         double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
@@ -116,54 +116,36 @@ public sealed partial class TerrainGenerator
             double terraced = (floor + SmoothStep(0.72, 0.84, t - floor)) * step;
             meters += (terraced - meters) * cliffy;
         }
-
-        var dry = meters;
-        meters = River(mx, mz, meters);
-
-        // Near the sea or a river, caves stay well under the water's floor, so none opens into it
-        // from the side: under the deepest sea floor along the coasts, 20 m down by rivers.
-        var cavesBelow = double.MaxValue;
-        if (u < 0.2)
-            cavesBelow = -84;
-        else if (meters < dry || River(mx + 16, mz, dry) < dry || River(mx - 16, mz, dry) < dry || River(mx, mz + 16, dry) < dry || River(mx, mz - 16, dry) < dry)
-            cavesBelow = -20;
-
-        double rocky = Math.Max(Math.Max(Math.Max(cliffy, cliffCoast * SmoothStep(-0.05, 0.05, u)) * 0.6, mountains * 0.7),
-            SmoothStep(0.2, 0.55, _rocky.Fbm2(mx * 0.004, mz * 0.004, 3)));
-        // Roughness: knolls, hollows and ledges on any hill, overhangs and arches on rocky ground;
-        // little under the sea (a smooth floor of sand) or along the shore.
-        double amp = (3 + 9 * rocky) * Grid.CellsPerMeter * (0.15 + 0.85 * SmoothStep(-1, 4, meters));
-        double height = _settings.SeaLevel + meters * Grid.CellsPerMeter;
-        var beachMeters = 1 + 1.5 * (1 - cliffCoast) * (_coast.Noise2(mx * 0.03, mz * 0.03 - 90) + 1) * 0.5;
-        if (meters < dry - 0.25 && u > 0.05)
-            beachMeters = 0.5; // a river valley's floor is meadow, not a beach
-        var beach = beachMeters * Grid.CellsPerMeter;
-        return new Relief(Math.Min(height, MaxTerrainHeight - amp - 1), amp, rocky, double.NaN, beach,
-            CavesBelow: cavesBelow == double.MaxValue ? cavesBelow : _settings.SeaLevel + cavesBelow * Grid.CellsPerMeter);
+        return new LandForm(meters, u, cliffCoast, cliffy, mountains);
     }
 
-    /// <summary>
-    /// Rivers: a winding channel along the zero line of a slow noise, cut a few metres under sea
-    /// level, in a valley whose sides rise back to the land. Only through low ground: where the
-    /// land is over about 20 m the river gives out.
-    /// </summary>
-    private double River(double mx, double mz, double meters)
+    /// <summary>The land with its rivers, before lakes are pressed into it.</summary>
+    private Relief DryRelief(int x, int z)
     {
-        if (meters < -2)
-            return meters;
-        var gate = SmoothStep(-0.15, 0.15, _riverGate.Fbm2(mx * 0.0007 + 31, mz * 0.0007, 2));
-        var low = 1 - SmoothStep(14, 34, meters);
-        var strength = gate * low;
-        if (strength <= 0)
-            return meters;
-        var n = Math.Abs(_rivers.Fbm2(mx * 0.0011, mz * 0.0011, 3));
-        const double half = 0.011; // about 8 m to a side
-        var s = n / half;
-        if (s > 10)
-            return meters;
-        // In the channel: a bed 2–4.5 m down; banks a metre over the water; then the valley side, 70 m or so out.
-        var target = s < 1 ? -2 - 2.5 * (1 - s * s) : 1 + (Math.Max(meters, 1) - 1) * SmoothStep(1.3, 10, s);
-        return target < meters ? meters + (target - meters) * strength : meters;
+        double mx = x * (double)Grid.CellSize, mz = z * (double)Grid.CellSize;
+        var land = Land(x, z);
+        var u = land.U;
+        var river = Rivers(mx, mz, land.Meters);
+        var meters = river.Meters;
+
+        // Near the sea, caves stay under the deepest sea floor, so none opens into it from the
+        // side; by a river, well under its bed.
+        var cavesBelow = u < 0.2 ? -84 : double.MaxValue;
+        cavesBelow = Math.Min(cavesBelow, river.CavesBelow);
+
+        double rocky = Math.Max(Math.Max(Math.Max(land.Cliffy, land.CliffCoast * SmoothStep(-0.05, 0.05, u)) * 0.6, land.Mountains * 0.7),
+            SmoothStep(0.2, 0.55, _rocky.Fbm2(mx * 0.004, mz * 0.004, 3)));
+        // Roughness: knolls, hollows and ledges on any hill, overhangs and arches on rocky ground;
+        // little under the sea (a smooth floor of sand) or along the shore, none by a river.
+        double amp = (3 + 9 * rocky) * Grid.CellsPerMeter * (0.15 + 0.85 * SmoothStep(-1, 4, meters)) * river.Calm;
+        double height = _settings.SeaLevel + meters * Grid.CellsPerMeter;
+        var beach = (1 + 1.5 * (1 - land.CliffCoast) * (_coast.Noise2(mx * 0.03, mz * 0.03 - 90) + 1) * 0.5) * Grid.CellsPerMeter;
+        var water = double.IsNaN(river.Water) ? double.NaN : _settings.SeaLevel + river.Water * Grid.CellsPerMeter;
+        return new Relief(Math.Min(height, MaxTerrainHeight - amp - 1), amp, rocky, water, beach, NearLake: river.Near,
+            CavesBelow: cavesBelow == double.MaxValue ? cavesBelow : _settings.SeaLevel + cavesBelow * Grid.CellsPerMeter)
+        {
+            River = !double.IsNaN(water), RiverDirX = river.DirX, RiverDirZ = river.DirZ, Spring = river.Spring,
+        };
     }
 
     /// <summary>Presses any lake near this column into the land: a bowl under its level, and a lip all round.</summary>
@@ -221,6 +203,8 @@ public sealed partial class TerrainGenerator
         var middle = DryRelief(Cell(x), Cell(z));
         if (middle.Height < _settings.SeaLevel + 6 * Grid.CellsPerMeter || middle.Height > _settings.SeaLevel + 70 * Grid.CellsPerMeter || middle.Rocky > 0.6)
             return null; // not by the sea, not on mountains
+        if (RiverNear(x, z, radius * 1.15 + 30))
+            return null; // rivers have their own way down; a lake across one would overflow
         // The level: just under the lowest ground around it (so it holds), and no more than a few
         // metres under the middle (so it isn't a pit).
         var lowest = middle.Height;

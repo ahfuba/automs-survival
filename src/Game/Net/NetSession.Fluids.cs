@@ -22,6 +22,15 @@ public partial class NetSession
     public FluidSimulation? Fluids { get; private set; }
 
     private readonly HashSet<BlockPos> _fluidOutbox = [];
+
+    /// <summary>
+    /// What was last sent for each cell. A flowing river changes its cells by a few litres every
+    /// step; a client only needs to hear when the change would show (a sixteenth of a cell), when
+    /// a cell fills or empties, or when the fluid changes.
+    /// </summary>
+    private readonly Dictionary<BlockPos, ushort> _fluidSent = [];
+
+    private const int FluidSendStep = Fluid.Full / 16;
     private double _fluidClock;
     private double _sinceFluidSend;
 
@@ -55,10 +64,14 @@ public partial class NetSession
         _sinceFluidSend = 0;
         // Only to players who have joined: anyone still joining gets these chunks whole.
         var peers = _players.Keys.Where(id => id != LocalId).ToArray();
+        if (_fluidSent.Count > 500_000)
+            _fluidSent.Clear(); // only a filter: at worst a few cells are sent again
         if (peers.Length > 0)
             foreach (var group in _fluidOutbox.GroupBy(p => World!.Topology.ChunkOf(p)))
             {
-                var cells = group.ToArray();
+                var cells = group.Where(Shows).ToArray();
+                if (cells.Length == 0)
+                    continue;
                 var size = World!.Topology.Settings.ChunkSize;
                 var index = new int[cells.Length];
                 var values = new int[cells.Length];
@@ -72,6 +85,21 @@ public partial class NetSession
                     RpcId(peer, MethodName.FluidCells, group.Key.X, group.Key.Y, group.Key.Z, index, values);
             }
         _fluidOutbox.Clear();
+    }
+
+    /// <summary>Whether a changed cell is worth sending (and if so, remembers it as sent).</summary>
+    private bool Shows(BlockPos cell)
+    {
+        var now = World!.PeekFluid(cell);
+        if (_fluidSent.TryGetValue(cell, out var packed))
+        {
+            var was = new Fluid(packed);
+            if (was.Type == now.Type && was.IsEmpty == now.IsEmpty && (was.Amount == Fluid.Full) == (now.Amount == Fluid.Full)
+                && Math.Abs(was.Amount - now.Amount) < FluidSendStep)
+                return false;
+        }
+        _fluidSent[cell] = now.Packed;
+        return true;
     }
 
     /// <summary>Client: fluid in cells of one chunk changed on the server.</summary>
