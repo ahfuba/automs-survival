@@ -48,9 +48,13 @@ vec3 block_colour(float id, int slot, vec2 uv) {
 }
 
 void fragment() {
-	if (cut_away(world_pos, FRAGCOORD.xy) || (trees && far_dither(FRAGCOORD.xy) < far_canopy(world_pos)))
-		discard;
 	vec3 n = normalize(world_normal);
+	// Faces lie on block (and so chunk) boundaries: which chunk a face belongs to is the one its
+	// block is in, just behind it. Testing the face itself would ask the empty chunk beside a
+	// treetop or a chunk's top layer, keep the far face, and it would fight the real one.
+	vec3 inside = world_pos - n * 0.05;
+	if (cut_away(inside, FRAGCOORD.xy) || (trees && far_dither(FRAGCOORD.xy) < far_canopy(world_pos)))
+		discard;
 	vec3 p = world_pos;
 	// Tops on level ground, the block's side texture on steep slopes (as a cliff of blocks shows).
 	vec3 top = block_colour(block, 0, p.xz);
