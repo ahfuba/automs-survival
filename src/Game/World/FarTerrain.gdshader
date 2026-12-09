@@ -67,7 +67,7 @@ void fragment() {
 	vec3 top = block_colour(block, 0, p.xz);
 	vec3 side = block_colour(block, 1, abs(n.x) > abs(n.z) ? vec2(p.z, -p.y) : vec2(p.x, -p.y));
 	vec3 ground = mix(side, top, smoothstep(0.55, 0.8, n.y));
-	ground = mix(ground, corner_colour, trees ? 0.0 : smoothstep(250.0, 700.0, far_distance(p)));
+	ground = mix(ground, corner_colour, trees ? 0.0 : smoothstep(90.0, 350.0, far_distance(p)));
 	vec3 canopy = mix(oak_leaves, pine_leaves, pines) * 0.7; // crowns in their own shade
 	// Under the far trees the floor is grass; past them, the canopy covers it.
 	float cover = forest * far_canopy(p);
