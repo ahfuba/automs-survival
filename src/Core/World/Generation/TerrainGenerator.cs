@@ -38,6 +38,13 @@ public sealed partial class TerrainGenerator
     /// <summary>No terrain is ever generated above this height (cells; 200 m), so chunks above it are skipped as empty.</summary>
     public const int MaxTerrainHeight = 600 * Grid.CellsPerMeter;
 
+    /// <summary>
+    /// Which generation rules this is: raise it whenever a change moves the land (heights, caves,
+    /// what lies where), so worlds saved before it are brought up to date when they are opened
+    /// (see <c>WorldSave.UpgradeTerrain</c>). 1: before biomes. 2: biomes.
+    /// </summary>
+    public const int Version = 2;
+
     /// <summary>Rock spires rise at most this far over the terrain's ceiling.</summary>
     public const int MaxFormationHeight = 30 * Grid.CellsPerMeter;
 

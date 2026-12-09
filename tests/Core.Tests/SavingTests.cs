@@ -127,6 +127,40 @@ public sealed class SavingTests : IDisposable
     }
 
     [Fact]
+    public void A_world_from_older_generation_rules_keeps_only_player_work_over_the_new_land()
+    {
+        // A world saved under the rules before: one chunk with a player's block and a stale
+        // natural cell (as old ground, or flowed water, leaves), one chunk with no player work.
+        var stone = Content.BlockId(BaseBlocks.StoneId);
+        var glass = Content.BlockId(BaseBlocks.GlassId);
+        var save = WorldSave.OpenOrCreate(_directory, new WorldSettings { Seed = 12 }, Content);
+        var world = WorldFor(save);
+        var built = new BlockPos(3, 200, 5);   // high in the air: a player's tower top
+        var stale = new BlockPos(4, 200, 5);   // natural, yet not what the seed makes there
+        var other = new BlockPos(40, 200, 40); // another chunk, natural only
+        world.SetBlock(built, glass);
+        world.SetBlock(stale, stone, worked: false);
+        world.SetBlock(other, stone, worked: false);
+        save.Save(world);
+        var meta = Path.Combine(_directory, "world.json");
+        File.WriteAllText(meta, File.ReadAllText(meta).Replace($"\"generator\": {TerrainGenerator.Version}", "\"generator\": 1"));
+
+        var reopened = WorldSave.OpenOrCreate(_directory, new WorldSettings(), Content);
+        Assert.Equal(1, reopened.GeneratorVersion);
+        var (kept, dropped) = reopened.UpgradeTerrain(new TerrainGenerator(reopened.Settings, Content));
+        Assert.Equal((1, 1), (kept, dropped));
+        Assert.Equal((0, 0), reopened.UpgradeTerrain(new TerrainGenerator(reopened.Settings, Content))); // done once
+
+        var again = WorldSave.OpenOrCreate(_directory, new WorldSettings(), Content);
+        Assert.Equal(TerrainGenerator.Version, again.GeneratorVersion);
+        var world2 = WorldFor(again);
+        Assert.Equal(glass, world2.GetBlock(built));
+        Assert.Equal(GameContent.Air, world2.GetBlock(stale));
+        Assert.Equal(GameContent.Air, world2.GetBlock(other));
+        Assert.Single(again.Chunks.AllSavedChunks());
+    }
+
+    [Fact]
     public void Impact_damage_survives_saving_in_the_ground_and_in_bodies()
     {
         var save = WorldSave.OpenOrCreate(_directory, new WorldSettings { Seed = 3 }, Content);

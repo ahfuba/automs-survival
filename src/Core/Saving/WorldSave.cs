@@ -2,6 +2,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Automs.Core.Content;
 using Automs.Core.World;
+using Automs.Core.World.Generation;
 
 namespace Automs.Core.Saving;
 
@@ -68,7 +69,7 @@ public sealed class WorldSave
         if (!File.Exists(metaPath))
         {
             newSettings.Validate();
-            var created = new WorldSave(directory, newSettings, content) { IsNew = true };
+            var created = new WorldSave(directory, newSettings, content) { IsNew = true, GeneratorVersion = TerrainGenerator.Version };
             created.WriteMeta();
             return created;
         }
@@ -83,10 +84,57 @@ public sealed class WorldSave
                 "This world was made by an older version (a different block grid); it can't be opened. Start a new world.");
         // Later formats would be migrated here.
 
-        var save = new WorldSave(directory, meta.Settings, content);
+        var save = new WorldSave(directory, meta.Settings, content) { GeneratorVersion = meta.Generator };
         save.ReadPlayers();
         save.ReadItems();
         return save;
+    }
+
+    /// <summary>The generation rules (<see cref="TerrainGenerator.Version"/>) the saved chunks were made with.</summary>
+    public int GeneratorVersion { get; private set; }
+
+    /// <summary>
+    /// Brings a world saved under older generation rules up to date: every saved chunk is made
+    /// again from the seed under the rules of today, and only what players did to it (the cells
+    /// they dug or placed, see <see cref="Chunk.IsWorked"/>) is laid back over it. Everything else
+    /// a chunk was saved for (water that flowed, trees that fell, the old ground itself) follows
+    /// the new rules, so no slab of old land is left standing beside new land; chunks no player
+    /// touched leave the save. Builds keep their place (where the ground under one moved, the
+    /// build stands as it was). Does nothing when the rules are the same.
+    /// </summary>
+    /// <returns>How many saved chunks were kept (with player work) and dropped.</returns>
+    public (int Kept, int Dropped) UpgradeTerrain(TerrainGenerator generator)
+    {
+        if (GeneratorVersion == TerrainGenerator.Version)
+            return (0, 0);
+        var kept = new List<Chunk>();
+        var dropped = new List<ChunkPos>();
+        foreach (var pos in Chunks.AllSavedChunks())
+        {
+            var old = Chunks.TryLoad(pos);
+            if (old is null || !old.HasWorkedCells)
+            {
+                dropped.Add(pos);
+                continue;
+            }
+            var fresh = generator.Generate(pos);
+            var size = old.Size;
+            for (var z = 0; z < size; z++)
+            for (var y = 0; y < size; y++)
+            for (var x = 0; x < size; x++)
+                if (old.IsWorked(x, y, z))
+                {
+                    fresh.Set(x, y, z, old.Get(x, y, z), worked: true, old.GetRotation(x, y, z), old.GetShape(x, y, z));
+                    if (fresh.Fluids is not null)
+                        fresh.SetFluid(fresh.Index(x, y, z), old.GetFluid(x, y, z));
+                }
+            kept.Add(fresh);
+        }
+        Chunks.Remove(dropped);
+        Chunks.Save(kept);
+        GeneratorVersion = TerrainGenerator.Version;
+        WriteMeta();
+        return (kept.Count, dropped.Count);
     }
 
     /// <summary>Items lying in the world. Set before <see cref="Save"/>; filled when a world is opened.</summary>
@@ -116,7 +164,7 @@ public sealed class WorldSave
 
     private void WriteMeta() =>
         WriteAtomic(Path.Combine(Directory, "world.json"),
-            JsonSerializer.Serialize(new WorldMeta { FormatVersion = FormatVersion, Settings = Settings }, Json));
+            JsonSerializer.Serialize(new WorldMeta { FormatVersion = FormatVersion, Generator = GeneratorVersion, Settings = Settings }, Json));
 
     private void ReadPlayers()
     {
@@ -149,6 +197,10 @@ public sealed class WorldSave
     private sealed class WorldMeta
     {
         public int FormatVersion { get; init; }
+
+        /// <summary>The generation rules the chunks were saved under; worlds from before this was kept are 1.</summary>
+        public int Generator { get; init; } = 1;
+
         public required WorldSettings Settings { get; init; }
     }
 

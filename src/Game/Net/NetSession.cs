@@ -226,6 +226,12 @@ public partial class NetSession : Node
             GD.Print($"{(_save.IsNew ? "Created" : "Loaded")} world at {SaveDirectory} (seed {settings.Seed}).");
         }
         World = CreateWorld(_content, settings, _save?.Chunks);
+        if (_save is not null && _save.GeneratorVersion != TerrainGenerator.Version)
+        {
+            var from = _save.GeneratorVersion;
+            var (kept, dropped) = _save.UpgradeTerrain(World.Generator);
+            GD.Print($"World generation changed (rules {from} → {TerrainGenerator.Version}): {kept} saved chunks remade with their player edits, {dropped} untouched ones regenerated.");
+        }
         Sand.IsServer = true;
         Sand.TakeOut = cells => SetCellsEverywhere(cells, GameContent.Air) > 0;
         Sand.Started += (id, bottom, cells, fromX, fromZ) =>

@@ -80,6 +80,21 @@ public sealed class RegionStore : IChunkStore
         return result;
     }
 
+    /// <summary>Takes chunks out of the save (they regenerate from the seed again).</summary>
+    public void Remove(IEnumerable<ChunkPos> positions)
+    {
+        var touched = new HashSet<Region>();
+        foreach (var pos in positions)
+        {
+            var region = GetRegion(pos);
+            lock (region)
+                if (region.Chunks.Remove(pos))
+                    touched.Add(region);
+        }
+        foreach (var region in touched)
+            Write(region);
+    }
+
     public void Save(IReadOnlyCollection<Chunk> chunks)
     {
         var touched = new HashSet<Region>();
