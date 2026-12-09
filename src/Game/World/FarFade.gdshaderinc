@@ -23,6 +23,15 @@ float far_blend(vec3 p) {
 	return smoothstep(far_band.x, far_band.y, far_distance(p));
 }
 
+// How far the ground has curved away under the horizon at a point (metres): a planet's
+// curvature (6371 km), as seen from the viewer. A few metres at 10 km, 30 m at 20 km, so far land
+// sinks a little below eye height and the horizon is a line where the ground turns away, not
+// where the drawn world ends. Drawing only: the world itself is flat.
+float far_drop(vec3 p) {
+	vec2 d = p.xz - far_viewer.xz;
+	return dot(d, d) / (2.0 * 6371000.0);
+}
+
 // The canopy's share over far trees: 0 near, 1 where the trees are gone.
 float far_canopy(vec3 p) {
 	return smoothstep(far_band.z, far_band.w, far_distance(p));

@@ -928,6 +928,13 @@ public partial class Main : Node3D
         return label;
     }
 
+    /// <summary>The colours of a clear sky and of the haze it shades distant land with.</summary>
+    private static class Haze
+    {
+        public static readonly Color Top = new(0.26f, 0.45f, 0.78f);
+        public static readonly Color Horizon = new(0.70f, 0.79f, 0.89f);
+    }
+
     private static WorldEnvironment CreateEnvironment()
     {
         var environment = new Godot.Environment
@@ -935,25 +942,33 @@ public partial class Main : Node3D
             BackgroundMode = Godot.Environment.BGMode.Sky,
             Sky = new Sky
             {
-                // Below the horizon the sky is the horizon's colour, so past the edge of the drawn
-                // world there is no dark band, just the same haze.
+                // A clear day: deep blue overhead, paling to a bright hazy blue at the horizon. Below
+                // the horizon the same haze (past the edge of the drawn world there is no dark band).
                 SkyMaterial = new ProceduralSkyMaterial
                 {
-                    GroundHorizonColor = new Color(0.6463f, 0.6558f, 0.6708f),
-                    GroundBottomColor = new Color(0.6463f, 0.6558f, 0.6708f),
+                    SkyTopColor = Haze.Top,
+                    SkyHorizonColor = Haze.Horizon,
+                    SkyCurve = 0.12f,
+                    GroundHorizonColor = Haze.Horizon,
+                    GroundBottomColor = Haze.Horizon,
+                    GroundCurve = 0.02f,
+                    SunAngleMax = 30f,
+                    SunCurve = 0.12f,
                 },
             },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
             TonemapMode = Godot.Environment.ToneMapper.Filmic,
-            // The air of a clear day: about 50 km of visibility. Haze thickens evenly with distance,
-            // so a hill 5 km off is softened and one 15 km off is pale blue, as by eye; the far
-            // terrain (FarTerrain) draws the land out to the far side of the world.
+            // The air of a clear day: haze thickens with distance, a quarter of the way to the sky's
+            // colour at 2 km, half at 6 km, nearly all of it past 20 km, so ranges a few kilometres
+            // off stand out pale and blue and the land melts into the horizon long before the drawn
+            // world (FarTerrain) ends. It is the colour of the sky behind it (aerial perspective),
+            // so a far hill and the sky beside it meet without a seam.
             FogEnabled = true,
             FogMode = Godot.Environment.FogModeEnum.Exponential,
-            FogDensity = 0.00008f,
-            FogLightColor = new Color(0.62f, 0.7f, 0.8f),
-            FogSkyAffect = 0.15f,
-            FogAerialPerspective = 1f, // fog takes the sky's colour behind it, so far hills melt into the horizon
+            FogDensity = 0.00013f,
+            FogLightColor = Haze.Horizon,
+            FogSkyAffect = 0f,
+            FogAerialPerspective = 1f,
         };
         return new WorldEnvironment { Name = "Environment", Environment = environment };
     }

@@ -25,6 +25,7 @@ void vertex() {
 	// The forest canopy rises as the far trees fade, so forests keep their height on the horizon.
 	VERTEX.y += CUSTOM0.w * far_canopy(p);
 	world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	VERTEX.y -= far_drop(world_pos); // drawn curving away; world_pos stays where it is in the world
 	world_normal = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
 	block = CUSTOM0.x;
 	forest = CUSTOM0.y;
