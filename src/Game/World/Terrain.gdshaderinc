@@ -5,7 +5,7 @@
 uniform sampler2DArray block_textures : source_color, filter_nearest_mipmap_anisotropic, repeat_enable;
 // Three rows, one texel per block ID. Row 0: R, G, B = top, side, bottom layer + 1 (0 = no texture).
 // Row 1: fallback color (sRGB); A = random orientation (0 fixed, 1 any, 2 sides
-// mirror only). Row 2: R = front layer + 1.
+// mirror only). Row 2: R = front layer + 1; G, B, A = light the block gives off (0–1 per channel).
 uniform sampler2D block_info : filter_nearest;
 // Textures are laid over the world one per metre (16 pixels per metre), lined up with the blocks.
 // A branch (thinner than its block, in its middle) shows the middle of its texture: a twig's end
@@ -17,6 +17,13 @@ uniform vec3 grid_offset = vec3(0.0);
 
 varying vec3 world_pos;
 
+// Block light (see ChunkLight): one layer per chunk, its cells and one beyond, 18 × (18·18)
+// texels with rows y + 18·z; channels sky, red, green, blue. Chunks without a layer (−1: far off,
+// bodies, all open sky) are in full daylight.
+uniform sampler2DArray light_volumes : filter_linear, repeat_disable;
+instance uniform int light_slot = -1;
+varying vec3 chunk_local;
+
 // The world's chunks (not bodies, drops or icons): they dissolve into the long view over a band.
 #include "res://src/Game/World/FarFade.gdshaderinc"
 uniform bool fade_out = false;
@@ -25,6 +32,7 @@ varying flat vec2 tex_info; // which of the block's textures (0 top, 1 side, 2 b
 
 void vertex() {
 	world_pos = object_space ? VERTEX + grid_offset : (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	chunk_local = VERTEX;
 	face = CUSTOM0;
 	tex_info = CUSTOM1.xy;
 }
@@ -45,6 +53,27 @@ float layer_of(float id, int slot) {
 	vec4 info = texelFetch(block_info, ivec2(int(id), 0), 0);
 	float value = slot == 0 ? info.r : slot == 1 ? info.g : info.b;
 	return round(value * 255.0) - 1.0;
+}
+
+// Light at a point in the chunk (metres from its corner), blended between cell centres: smooth
+// light across merged faces, and darker inside corners, where the solid cells (0) pull it down.
+vec4 chunk_light(vec3 p) {
+	const float B = 18.0;
+	vec3 c = clamp(p + 1.0, vec3(0.5), vec3(B - 0.5));
+	float zf = c.z - 0.5;
+	float z0 = floor(zf);
+	float z1 = min(z0 + 1.0, B - 1.0);
+	float layer = float(light_slot);
+	vec4 a = texture(light_volumes, vec3(c.x / B, (z0 * B + c.y) / (B * B), layer));
+	vec4 b = texture(light_volumes, vec3(c.x / B, (z1 * B + c.y) / (B * B), layer));
+	return mix(a, b, zf - z0);
+}
+
+// Light level (0–1) to brightness: each level down is 80% of the one above, so light fades
+// gently near its source and is soon gone. 0 is black.
+vec3 brightness(vec3 level) {
+	vec3 b = exp2(-4.8 * (1.0 - level)); // 0.8^(15 steps)
+	return max(b - 0.035, 0.0) / 0.965;
 }
 
 void fragment() {
@@ -120,4 +149,17 @@ void fragment() {
 	ALPHA_SCISSOR_THRESHOLD = 0.5;
 #endif
 	ROUGHNESS = 1.0;
+
+	// Sky light dims the sun and the sky's light together (dark caves, shade under overhangs);
+	// lamps and lava add their colour on top.
+	if (light_slot >= 0) {
+		vec4 light = chunk_light(chunk_local + n * 0.5);
+		float sky = brightness(vec3(light.r)).r;
+		AO = sky;
+		AO_LIGHT_AFFECT = 1.0;
+		EMISSION = ALBEDO * (brightness(light.gba) * 1.4 + 0.012);
+	}
+	// Lamps glow in their own light, bright enough to bloom.
+	vec3 glow = texelFetch(block_info, ivec2(int(material), 2), 0).gba;
+	EMISSION += ALBEDO * glow * 2.5;
 }

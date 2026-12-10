@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using Automs.Core.Lighting;
 using Automs.Core.Meshing;
 using Automs.Core.World;
 using Godot;
@@ -21,6 +22,12 @@ public partial class ChunkStreamer : Node3D
     private readonly ShaderMaterial _cutoutMaterial;
     private readonly Rid _materialRid, _cutoutRid;
     private readonly int _maxInFlight = Workers.Count;
+    private readonly LightField _lightField;
+    private readonly ChunkLight _light;
+    private readonly Dictionary<ChunkPos, int> _lightVersions = [];
+    private readonly HashSet<ChunkPos> _lightInFlight = [];
+    private readonly Queue<ChunkPos> _relight = new();
+    private readonly HashSet<ChunkPos> _relightQueued = [];
 
     private readonly Dictionary<ChunkPos, ChunkView> _views = [];
     private readonly Dictionary<ChunkPos, int> _versions = [];
@@ -39,6 +46,10 @@ public partial class ChunkStreamer : Node3D
         // Chunks dissolve into the long view at the edge of what they cover (see FarFade).
         _material.SetShaderParameter("fade_out", true);
         _cutoutMaterial.SetShaderParameter("fade_out", true);
+        _lightField = new LightField(world!);
+        _light = new ChunkLight(_lightField.BoxSize);
+        _material.SetShaderParameter("light_volumes", _light.Texture);
+        _cutoutMaterial.SetShaderParameter("light_volumes", _light.Texture);
         _materialRid = _material.GetRid();
         _cutoutRid = _cutoutMaterial.GetRid();
         _world.RegionChanged += OnRegionChanged;
@@ -55,6 +66,15 @@ public partial class ChunkStreamer : Node3D
     /// <summary>How far chunks are drawn, in chunks (<see cref="DefaultDistance"/> around, 64 m up and down).</summary>
     public int HorizontalRadius { get; set; }
     public int VerticalRadius { get; set; }
+
+    /// <summary>
+    /// How far round the player chunks get their own light, in chunks (128 m). Past it the land is
+    /// drawn in full daylight: caves that far off can't be seen into anyway.
+    /// </summary>
+    public int LightRadius { get; set; } = 8;
+
+    /// <summary>Chunks with their light on the GPU, and how many can be.</summary>
+    public (int InUse, int Capacity) LightSlots => (_light.InUse, _light.Capacity);
 
     public int ViewCount => _views.Count;
     public int InFlightCount => _inFlight.Count;
@@ -84,8 +104,9 @@ public partial class ChunkStreamer : Node3D
     {
         _world.RegionChanged -= OnRegionChanged;
         foreach (var view in _views.Values)
-            view.Free();
+            view.Free(_light);
         _views.Clear();
+        _light.Dispose();
     }
 
     public override void _Process(double delta)
@@ -103,6 +124,7 @@ public partial class ChunkStreamer : Node3D
             _center = center;
             _queueIndex = 0; // nearest first again, around the new centre
             UnloadFarViews(center);
+            UpdateLightRange(center);
             _unloadScan = _world.LoadedPositions;
             _unloadIndex = 0;
         }
@@ -162,7 +184,7 @@ public partial class ChunkStreamer : Node3D
                 _far.Add(pos);
         foreach (var pos in _far)
         {
-            _views[pos].Free();
+            _views[pos].Free(_light);
             _views.Remove(pos);
             ChunkHidden?.Invoke(pos);
         }
@@ -206,7 +228,15 @@ public partial class ChunkStreamer : Node3D
             }
             _soon.ExceptWith(_soonPicked);
         }
-        while (_inFlight.Count < _maxInFlight && (_remesh.Count > 0 || _queueIndex < offsets.Length))
+        for (var tries = _relight.Count; tries > 0 && _inFlight.Count + _lightInFlight.Count < _maxInFlight && _relight.TryDequeue(out var dark); tries--)
+        {
+            _relightQueued.Remove(dark);
+            if (_views.ContainsKey(dark) && !_inFlight.Contains(dark) && !_lightInFlight.Contains(dark))
+                LightInBackground(dark);
+            else if (_views.ContainsKey(dark) && _relightQueued.Add(dark))
+                _relight.Enqueue(dark); // busy: after the job running now
+        }
+        while (_inFlight.Count + _lightInFlight.Count < _maxInFlight && (_remesh.Count > 0 || _queueIndex < offsets.Length))
         {
             ChunkPos pos;
             if (_remesh.TryDequeue(out pos))
@@ -231,11 +261,15 @@ public partial class ChunkStreamer : Node3D
     {
         _inFlight.Add(pos);
         var version = _versions.GetValueOrDefault(pos);
+        var lightVersion = _lightVersions.GetValueOrDefault(pos);
+        var lit = InLightRange(pos);
         Workers.Run(() =>
         {
             try
             {
-                _results.Enqueue(new MeshResult(pos, version, Pack(_mesher.Mesh(_world, pos)), null));
+                var mesh = _mesher.Mesh(_world, pos);
+                var light = lit && !mesh.IsEmpty ? Light(pos) : null;
+                _results.Enqueue(new MeshResult(pos, version, Pack(mesh), null, lit && !mesh.IsEmpty, light, lightVersion));
             }
             catch (Exception e)
             {
@@ -244,11 +278,77 @@ public partial class ChunkStreamer : Node3D
         });
     }
 
+    /// <summary>Relights a drawn chunk on a worker (light near it changed), leaving its mesh.</summary>
+    private void LightInBackground(ChunkPos pos)
+    {
+        _lightInFlight.Add(pos);
+        var lightVersion = _lightVersions.GetValueOrDefault(pos);
+        Workers.Run(() =>
+        {
+            try
+            {
+                _results.Enqueue(new MeshResult(pos, 0, null, null, true, Light(pos), lightVersion));
+            }
+            catch (Exception e)
+            {
+                _results.Enqueue(new MeshResult(pos, 0, null, e, true, null, lightVersion));
+            }
+        });
+    }
+
+    /// <summary>A chunk's light as texels, or null for all open sky (worker threads).</summary>
+    private byte[]? Light(ChunkPos pos) => _lightField.Compute(pos) is { } light ? ChunkLight.Pack(light) : null;
+
+    private bool InLightRange(ChunkPos pos)
+    {
+        if (_center is not { } c)
+            return false;
+        int dx = pos.X - c.X, dy = pos.Y - c.Y, dz = pos.Z - c.Z;
+        return dx * dx + dz * dz <= LightRadius * LightRadius && Math.Abs(dy) <= LightRadius;
+    }
+
+    /// <summary>The player moved on: chunks coming into light range get lit, those leaving give back their layer.</summary>
+    private void UpdateLightRange(ChunkPos center)
+    {
+        foreach (var (pos, view) in _views)
+        {
+            if (!view.Instance.IsValid)
+                continue;
+            var inRange = InLightRange(pos);
+            if (!inRange && view.Lit)
+            {
+                int dx = pos.X - center.X, dz = pos.Z - center.Z, r = LightRadius + 1;
+                if (dx * dx + dz * dz <= r * r && Math.Abs(pos.Y - center.Y) <= r)
+                    continue; // keep it a little past the edge, so walking to and fro doesn't relight
+                view.SetLight(_light, null, computed: false);
+            }
+            else if (inRange && !view.Lit)
+                QueueRelight(pos);
+        }
+    }
+
+    private void QueueRelight(ChunkPos pos)
+    {
+        _lightVersions[pos] = _lightVersions.GetValueOrDefault(pos) + 1;
+        if (_relightQueued.Add(pos))
+            _relight.Enqueue(pos);
+    }
+
     private void ApplyResults(ChunkPos center)
     {
         while (FrameBudget.HasTime && _results.TryDequeue(out var result))
         {
             using var spend = FrameBudget.Measure();
+            if (result.Mesh is null)
+            {
+                // Light only.
+                _lightInFlight.Remove(result.Pos);
+                if (result.Error is not null)
+                    GD.PushError($"Lighting chunk {result.Pos} failed: {result.Error}");
+                else if (result.LightVersion == _lightVersions.GetValueOrDefault(result.Pos) && _views.TryGetValue(result.Pos, out var lit) && InLightRange(result.Pos))
+                    lit.SetLight(_light, result.Light);
+                continue;
+            }
             _inFlight.Remove(result.Pos);
             if (result.Error is not null)
             {
@@ -258,6 +358,13 @@ public partial class ChunkStreamer : Node3D
             if (!InRange(result.Pos, center, 1) || result.Version != _versions.GetValueOrDefault(result.Pos))
                 continue; // out of range now, or edited while meshing (the edit already remeshed it)
             Apply(result.Pos, result.Mesh);
+            if (result.Lit)
+            {
+                if (result.LightVersion == _lightVersions.GetValueOrDefault(result.Pos))
+                    _views[result.Pos].SetLight(_light, result.Light);
+                else
+                    QueueRelight(result.Pos); // the light changed meanwhile
+            }
         }
     }
 
@@ -270,7 +377,29 @@ public partial class ChunkStreamer : Node3D
             if (_views.ContainsKey(target) || _inFlight.Contains(target))
                 _dirty.Add(target);
         }
+        // Light reaches 15 cells, and sky light falls all the way down: relight the chunks that
+        // far round the change, and every one below it in those columns.
+        var size = _world.ChunkSize;
+        var m = LightField.Margin;
+        int cx0 = FloorDiv(min.X - m, size), cx1 = FloorDiv(max.X + m, size);
+        int cz0 = FloorDiv(min.Z - m, size), cz1 = FloorDiv(max.Z + m, size);
+        int cy1 = FloorDiv(max.Y + m, size);
+        var bottom = (_center?.Y ?? 0) - VerticalRadius - 1;
+        for (var cz = cz0; cz <= cz1; cz++)
+        for (var cx = cx0; cx <= cx1; cx++)
+        for (var cy = cy1; cy >= bottom; cy--)
+        {
+            var pos = new ChunkPos(cx, cy, cz);
+            if (!InLightRange(pos) || !_views.TryGetValue(pos, out var view) || !view.Instance.IsValid)
+                continue;
+            if (_dirty.Contains(pos))
+                _lightVersions[pos] = _lightVersions.GetValueOrDefault(pos) + 1; // relit with its new mesh
+            else
+                QueueRelight(pos);
+        }
     }
+
+    private static int FloorDiv(int a, int b) => a >= 0 ? a / b : -((-a + b - 1) / b);
 
     /// <summary>
     /// Chunks edited since the last frame. They're remeshed together once per frame, not once per
@@ -294,13 +423,24 @@ public partial class ChunkStreamer : Node3D
         var targets = _dirty.ToArray();
         _dirty.Clear();
         var meshes = new PackedMesh[targets.Length];
+        var lights = new byte[]?[targets.Length];
+        var lit = targets.Select(InLightRange).ToArray();
         // Packed in parallel, but made into meshes here: rendering-server calls from other threads
         // wait for the main thread, which would be waiting right here for them.
-        Parallel.For(0, targets.Length, i => meshes[i] = Pack(_mesher.Mesh(_world, targets[i])));
+        Parallel.For(0, targets.Length, i =>
+        {
+            var mesh = _mesher.Mesh(_world, targets[i]);
+            lit[i] &= !mesh.IsEmpty;
+            if (lit[i])
+                lights[i] = Light(targets[i]);
+            meshes[i] = Pack(mesh);
+        });
         for (var i = 0; i < targets.Length; i++)
         {
             _soon.Remove(targets[i]);
             Apply(targets[i], meshes[i]);
+            if (lit[i])
+                _views[targets[i]].SetLight(_light, lights[i]);
         }
     }
 
@@ -317,8 +457,13 @@ public partial class ChunkStreamer : Node3D
 
     private void Apply(ChunkPos pos, PackedMesh mesh)
     {
+        var slot = -1;
+        var wasLit = false;
         if (_views.Remove(pos, out var old))
-            old.Free();
+        {
+            slot = old.Free(_light, keepSlot: !mesh.IsEmpty);
+            wasLit = old.Lit;
+        }
 
         var view = new ChunkView();
         _views[pos] = view;
@@ -328,6 +473,13 @@ public partial class ChunkStreamer : Node3D
         view.Mesh = CreateMesh(mesh, _materialRid, _cutoutRid);
         view.Instance = RenderingServer.InstanceCreate2(view.Mesh, GetWorld3D().Scenario);
         RenderingServer.InstanceSetTransform(view.Instance, new Transform3D(Basis.Identity, Cells.ChunkCorner(pos, _world.ChunkSize)));
+        if (slot >= 0)
+        {
+            // Keeps the old light until the new arrives (with this mesh, or soon after).
+            view.Slot = slot;
+            view.Lit = wasLit;
+            RenderingServer.InstanceGeometrySetShaderParameter(view.Instance, "light_slot", slot);
+        }
     }
 
     /// <summary>
@@ -465,15 +617,47 @@ public partial class ChunkStreamer : Node3D
     {
         public Rid Mesh, Instance;
 
-        public void Free()
+        /// <summary>Its layer in <see cref="ChunkLight"/>, or −1 (drawn in full daylight).</summary>
+        public int Slot = -1;
+
+        /// <summary>Whether its light was worked out (it may still have no layer: all open sky).</summary>
+        public bool Lit;
+
+        /// <summary>Gives it its light (texels), or none (null: full daylight).</summary>
+        public void SetLight(ChunkLight light, byte[]? texels, bool computed = true)
+        {
+            Lit = computed;
+            if (texels is null)
+            {
+                light.Release(Slot);
+                Slot = -1;
+            }
+            else
+            {
+                if (Slot < 0)
+                    Slot = light.Take();
+                if (Slot >= 0)
+                    light.Upload(Slot, texels);
+            }
+            if (Instance.IsValid)
+                RenderingServer.InstanceGeometrySetShaderParameter(Instance, "light_slot", Slot);
+        }
+
+        /// <summary>Frees it; its light layer too, unless kept for the chunk's next mesh (returned).</summary>
+        public int Free(ChunkLight light, bool keepSlot = false)
         {
             if (Instance.IsValid)
                 RenderingServer.FreeRid(Instance);
             if (Mesh.IsValid)
                 RenderingServer.FreeRid(Mesh);
+            if (keepSlot)
+                return Slot;
+            light.Release(Slot);
+            return -1;
         }
     }
 
-    private readonly record struct MeshResult(ChunkPos Pos, int Version, PackedMesh Mesh, Exception? Error);
+    private readonly record struct MeshResult(ChunkPos Pos, int Version, PackedMesh? Mesh, Exception? Error,
+        bool Lit = false, byte[]? Light = null, int LightVersion = 0);
 
 }

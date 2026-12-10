@@ -49,7 +49,9 @@ public sealed class BlockTextureAtlas
             _faces[id, 3] = block.IsSolid ? LayerFor(block.Textures.Front, name + "_front") : -1;
             if (_faces[id, 3] < 0)
                 _faces[id, 3] = _faces[id, 1]; // no front of its own: same as the sides
-            info.SetPixel(id, 2, new Color((_faces[id, 3] + 1) / 255f, 0, 0, 1));
+            // Row 2: G, B, A = the light the block gives off (its own faces glow with it).
+            var glow = block.Light;
+            info.SetPixel(id, 2, new Color((_faces[id, 3] + 1) / 255f, glow.R / 15f, glow.G / 15f, glow.B / 15f));
 
             info.SetPixel(id, 0, new Color(
                 (_faces[id, 0] + 1) / 255f, (_faces[id, 1] + 1) / 255f, (_faces[id, 2] + 1) / 255f, 1));

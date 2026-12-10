@@ -23,7 +23,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
 /// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --demo-far-build --demo-fly[=seconds] --demo-fly-speed=metres --debug-bodies --debug-hitches --render-distance=metres --no-far --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --demo-far-build --demo-light --demo-fly[=seconds] --demo-fly-speed=metres --debug-bodies --debug-hitches --render-distance=metres --no-far --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
@@ -146,6 +146,8 @@ public partial class Main : Node3D
             MakeDemoFarBuild(world);
         if (_args.ContainsKey("demo-drops") && _net.IsAuthority)
             MakeDemoDrops(world);
+        if (_args.ContainsKey("demo-light") && _net.IsAuthority)
+            MakeDemoLight(world);
         if (_net.Mode is NetSession.Role.DedicatedServer or NetSession.Role.Bot)
             return; // nothing to draw
 
@@ -884,6 +886,27 @@ public partial class Main : Node3D
     }
 
     /// <summary>Debug: rains a mix of items onto the slope in front of spawn, and a few onto the player.</summary>
+    /// <summary>
+    /// Debug: a stone hall 20 m under spawn (x −10…10, z −10…10, floor at ground − 20), lit by a
+    /// warm lamp and red, green and blue lamps, with a shaft of daylight in one corner.
+    /// </summary>
+    private void MakeDemoLight(VoxelWorld world)
+    {
+        var content = world.Content;
+        var stone = content.BlockId(BaseBlocks.StoneId);
+        var floor = world.Generator.SurfaceHeight(0, 0) - 20;
+        void Fill(int x0, int y0, int z0, int x1, int y1, int z1, ushort id) =>
+            world.SetCells(VoxelWorld.Box(new BlockPos(x0, y0, z0), new BlockPos(x1, y1, z1)), id);
+        Fill(-11, floor - 1, -11, 11, floor + 7, 11, stone);
+        Fill(-10, floor, -10, 10, floor + 6, 10, GameContent.Air);
+        Fill(-3, floor, -3, 3, floor + 2, 3, stone); // a block in the middle to cast colours round
+        world.SetBlock(new BlockPos(-8, floor + 1, 0), content.BlockId(BaseBlocks.RedLampId));
+        world.SetBlock(new BlockPos(8, floor + 1, 0), content.BlockId(BaseBlocks.BlueLampId));
+        world.SetBlock(new BlockPos(0, floor + 1, -8), content.BlockId(BaseBlocks.GreenLampId));
+        world.SetBlock(new BlockPos(0, floor + 5, 6), content.BlockId(BaseBlocks.LampId));
+        Fill(8, floor + 7, 8, 9, floor + 40, 9, GameContent.Air); // daylight down a shaft
+    }
+
     private void MakeDemoDrops(VoxelWorld world)
     {
         var content = world.Content;
@@ -971,6 +994,11 @@ public partial class Main : Node3D
             },
             AmbientLightSource = Godot.Environment.AmbientSource.Sky,
             TonemapMode = Godot.Environment.ToneMapper.Filmic,
+            // Bloom round what is brighter than white (lamps, lava), nothing else.
+            GlowEnabled = true,
+            GlowHdrThreshold = 1.1f,
+            GlowIntensity = 0.6f,
+            GlowBloom = 0.05f,
             // The air of a clear day: haze thickens with distance, a quarter of the way to the sky's
             // colour at 2 km, half at 6 km, nearly all of it past 20 km, so ranges a few kilometres
             // off stand out pale and blue and the land melts into the horizon long before the drawn
