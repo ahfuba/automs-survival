@@ -235,7 +235,7 @@ public sealed class TreeGenerator
         var index = (int)species * Templates + (int)((hash >> 40) % Templates);
         if (_templates[index] is { } known)
             return known;
-        var cells = TreeGrowth.Grow(_content, species, (ulong)index * 0x9E3779B97F4A7C15UL + 12345, (_, _) => -1).ToArray();
+        var cells = TreeGrowth.Grow(_content, species, (ulong)index * 0x9E3779B97F4A7C15UL + 12345, (_, _) => -1);
         return _templates[index] = cells;
     }
 
@@ -246,7 +246,7 @@ public sealed class TreeGenerator
             return known;
         var root = tree.Ground - 1;
         int GroundAt(int dx, int dz) => _terrain.SurfaceHeight(tree.X + dx, tree.Z + dz) - root - 1;
-        var cells = TreeGrowth.Grow(_content, tree.Species, tree.Hash, GroundAt).ToArray();
+        var cells = TreeGrowth.Grow(_content, tree.Species, tree.Hash, GroundAt);
         Array.Sort(cells, static (a, b) => a.Y != b.Y ? a.Y.CompareTo(b.Y) : a.Z != b.Z ? a.Z.CompareTo(b.Z) : a.X.CompareTo(b.X));
         // On a slope a low limb can come down onto the rising ground beside the tree, and then
         // the tree would stay propped up there when its trunk is cut: no tree grows there.

@@ -66,7 +66,7 @@ public sealed class TreeGrowth
     /// Grows a tree. <paramref name="groundAt"/> gives the ground's top cell at a column, relative
     /// to the root cell's (so −1 under the trunk): roots only run where the ground is level.
     /// </summary>
-    public static List<TreeCell> Grow(GameContent content, TreeSpecies species, ulong seed, Func<int, int, int> groundAt)
+    public static TreeCell[] Grow(GameContent content, TreeSpecies species, ulong seed, Func<int, int, int> groundAt)
     {
         var tree = _pooled ??= new TreeGrowth();
         tree.Reset(seed);
@@ -324,9 +324,12 @@ public sealed class TreeGrowth
                 yield return cell;
     }
 
-    private List<TreeCell> Cells(ushort log, ushort leaves, TreeSpecies species)
+    private readonly List<TreeCell> _cells = [];
+
+    private TreeCell[] Cells(ushort log, ushort leaves, TreeSpecies species)
     {
-        var cells = new List<TreeCell>(_wood.Count + _leaves.Count);
+        var cells = _cells;
+        cells.Clear();
         // Twigs 2/8 m thick, thickening with √ of what they carry; trunks reach a whole block.
         var (twig, gain) = species == TreeSpecies.Oak ? (2f, 2.2f) : (1.5f, 1.9f);
         foreach (var cell in _order)
@@ -345,7 +348,7 @@ public sealed class TreeGrowth
         foreach (var cell in _leaves)
             if (!_wood.ContainsKey(cell))
                 cells.Add(new TreeCell(cell.X, cell.Y, cell.Z, leaves, 0, 0));
-        return cells;
+        return cells.ToArray();
     }
 
     // ---- Randomness ----
