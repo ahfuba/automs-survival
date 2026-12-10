@@ -99,27 +99,17 @@ public partial class PlayerController
     private float WadeScale() =>
         InFluid is { } fluid ? Mathf.Lerp(1f, 1f - fluid.Drag * 0.6f, Mathf.Min(1, Submerged / 0.5f)) : 1f;
 
-    /// <summary>Which way the liquid at the feet runs (towards lower neighbours), length 0 to 1.</summary>
+    /// <summary>Which way the liquid at the feet runs, length 0 to 1 (rivers, streams and waterfalls push).</summary>
     private Vector2 Stream()
     {
         var cell = Cells.At(GlobalPosition + new Vector3(0, 0.1f, 0));
-        var here = _world.PeekFluid(cell);
-        if (here.IsEmpty)
-            return Vector2.Zero;
-        var flow = Vector2.Zero;
-        Span<(int X, int Z)> sides = [(1, 0), (-1, 0), (0, 1), (0, -1)];
-        foreach (var (dx, dz) in sides)
-        {
-            var next = new BlockPos(cell.X + dx, cell.Y, cell.Z + dz);
-            if (_world.IsSolid(next))
-                continue;
-            var there = _world.PeekFluid(next);
-            var drop = there.IsEmpty && !_world.IsSolid(next with { Y = next.Y - 1 }) ? Fluid.Full : here.Amount - (there.Type == here.Type ? there.Amount : 0);
-            if (drop > 0)
-                flow += new Vector2(dx, dz) * drop / Fluid.Full;
-        }
-        return flow.LengthSquared() > 1 ? flow.Normalized() : flow;
+        var flow = Core.Fluids.FluidFlow.At(_world, cell, RiverCourse);
+        var flat = new Vector2(flow.X, flow.Z) / Core.Fluids.FluidFlow.FlowSpeed;
+        return flat.LengthSquared() > 1 ? flat.Normalized() : flat;
     }
+
+    private System.Numerics.Vector2? RiverCourse(int x, int z) =>
+        _world.Generator.RiverAt(x, z) is { } river ? new System.Numerics.Vector2(river.DirX, river.DirZ) : null;
 
     /// <summary>
     /// Right click with a bucket: an empty one scoops up the liquid aimed at (the ray stops at

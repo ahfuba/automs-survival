@@ -30,7 +30,6 @@ public partial class NetSession
     /// </summary>
     private readonly Dictionary<BlockPos, ushort> _fluidSent = [];
 
-    private const int FluidSendStep = Fluid.Full / 16;
     private double _fluidClock;
     private double _sinceFluidSend;
 
@@ -94,8 +93,7 @@ public partial class NetSession
         if (_fluidSent.TryGetValue(cell, out var packed))
         {
             var was = new Fluid(packed);
-            if (was.Type == now.Type && was.IsEmpty == now.IsEmpty && (was.Amount == Fluid.Full) == (now.Amount == Fluid.Full)
-                && Math.Abs(was.Amount - now.Amount) < FluidSendStep)
+            if (was == now)
                 return false;
         }
         _fluidSent[cell] = now.Packed;
@@ -162,10 +160,7 @@ public partial class NetSession
         int result;
         if (bucket.Fluid is null)
         {
-            // Scoop up a cubic metre (a nearly full one counts; a puddle is left alone).
-            var there = World.PeekFluid(cell);
-            if (there.IsEmpty || there.Amount < Fluid.Full / 2 && !player.Creative)
-                return;
+            // Scoop up a source block (natural water never runs out; flowing water can't be scooped).
             var (type, taken) = Fluids.Take(cell, Fluid.Full);
             if (taken == 0)
                 return;

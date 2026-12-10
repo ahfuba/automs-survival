@@ -43,7 +43,7 @@ public sealed partial class TerrainGenerator
     /// what lies where), so worlds saved before it are brought up to date when they are opened
     /// (see <c>WorldSave.UpgradeTerrain</c>). 1: before biomes. 2: biomes.
     /// </summary>
-    public const int Version = 2;
+    public const int Version = 3;
 
     /// <summary>Rock spires rise at most this far over the terrain's ceiling.</summary>
     public const int MaxFormationHeight = 30 * Grid.CellsPerMeter;
@@ -124,8 +124,8 @@ public sealed partial class TerrainGenerator
         _flowstone = content.BlockId(BaseBlocks.FlowstoneId);
         _dripstone = content.BlockId(BaseBlocks.DripstoneId);
         _quartz = content.BlockId(BaseBlocks.QuartzCrystalId);
-        _water = Fluid.Of(content.FluidId(BaseFluids.WaterId), Fluid.Full);
-        _lava = Fluid.Of(content.FluidId(BaseFluids.LavaId), Fluid.Full);
+        _water = Fluid.Source(content.FluidId(BaseFluids.WaterId), natural: true);
+        _lava = Fluid.Source(content.FluidId(BaseFluids.LavaId), natural: true);
 
         _rock = new bool[content.Blocks.Count];
         foreach (var id in new[] { _stone, _deepslate, _granite, _limestone, _basalt, _marble, _sandstone })

@@ -15,14 +15,15 @@ namespace Automs.Core.Saving;
 /// the cells as runs (run count, then per run a length and a palette index), or nothing more for
 /// a chunk that is one block all through; then, if any, the worked flags as runs of alternating
 /// false/true lengths, the rotations as runs of (length, rotation), and the shapes (branch
-/// thickness, see <see cref="Branches"/>) as runs of (length, shape). Version 6 adds the fluids:
+/// thickness, see <see cref="Branches"/>) as runs of (length, shape). Version 7 stores fluid state (6 stored amounts):
 /// a palette of fluid names, then runs of (length, fluid, amount). Terrain is mostly long runs,
 /// so a chunk is usually a few hundred bytes. Version 5 (no fluids) is still read; older
 /// versions (other grids) are not.
 /// </remarks>
 public static class ChunkCodec
 {
-    public const byte Version = 6;
+    public const byte Version = 7;
+    private const byte AmountFluidsVersion = 6;
     private const byte NoFluidsVersion = 5;
 
     private const byte HasCells = 1;
@@ -107,7 +108,7 @@ public static class ChunkCodec
                 var fluid = new Fluid((ushort)value);
                 writer.Write7BitEncodedInt(length);
                 writer.Write((byte)(fluid.IsEmpty ? 0 : types.IndexOf(fluid.Type) + 1));
-                writer.Write((ushort)fluid.Amount);
+                writer.Write((ushort)fluid.State);
             }
         }
 
@@ -166,7 +167,7 @@ public static class ChunkCodec
     {
         using var reader = new BinaryReader(new MemoryStream(data));
         var version = reader.ReadByte();
-        if (version != Version && version != NoFluidsVersion)
+        if (version != Version && version != AmountFluidsVersion && version != NoFluidsVersion)
             throw new InvalidDataException($"Chunk {pos} has save format {version}; this build reads {Version}.");
 
         var paletteCount = reader.ReadUInt16();
@@ -256,7 +257,11 @@ public static class ChunkCodec
                 var amount = reader.ReadUInt16();
                 if (length < 0 || at + length > volume || type > count)
                     throw new InvalidDataException($"Chunk {pos} has bad fluid runs.");
-                Array.Fill(fluids, Fluid.Of(types[type], amount).Packed, at, length);
+                // Version 6 kept amounts: full cells were lakes and seas, the rest flowing.
+                var fluid = version == AmountFluidsVersion
+                    ? amount >= Fluid.Full * 9 / 10 ? Fluid.Source(types[type], natural: true) : Fluid.Of(types[type], amount)
+                    : Fluid.FromState(types[type], amount);
+                Array.Fill(fluids, fluid.Packed, at, length);
                 at += length;
             }
         }

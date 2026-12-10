@@ -212,18 +212,18 @@ Minecraft's water is "source" based: one source block makes endless flowing bloc
 
 **Floating:** boats and other build grids float through buoyancy from their hull volume against the water level. Hulls are watertight (flooding could come later).
 
-**Built so far (liquids, 2026-12-08)**
-- Water and lava are data (`FluidType`: flow rate, the smallest amount that still spreads, drag, how well you can swim in it, density, colour, glow, reactions). A cell holds 0–1000 L, packed with its fluid in 16 bits beside the block; chunks save it by fluid name.
-- The server simulates (`FluidSimulation`), 20 steps a second, only active cells, at most 30,000 a step. A step lets a cell fall as far as there's room, then share with its lower neighbours on the four sides. A cell resting on the same fluid waits while the layer under it can still spread, so a tall pour fills a basin from the bottom instead of running over its rim. Below the smallest amount (40 L for water) a film stays a puddle, but still runs off any edge; thin water puddles dry up slowly. Lava moves every 6th step.
-- The generated sea is a reservoir: a sea cell that loses water refills, so the sea never drains and digging into it floods. Lava fills the deepest caves (the bottom 20 m of the world).
-- **Rivers flow in the simulation** (built 2026-12-08): water really runs down their channels, so a dam stops the river below it (its pools stay, the flow stops) and it runs again once opened; water can be diverted. Only loaded chunks are simulated, so the river's ends there stand in for the rest: where it comes in from unloaded chunks (beside, upstream, or above) or rises at a spring it is kept full to its level; where it goes out into unloaded ones what stands over its level runs away. Dammed (an inlet taking nothing for half a minute) the river beyond backs up, rising a metre at a time up to 6 m, so the reservoir behind a dam fills and can spill. Water reaching the sea joins it. Clients are sent a cell only when its level moves by a sixteenth or it fills, empties or changes fluid (a flowing river: about 500 cells every send down to one).
-- Not yet: a dam far away (unloaded) doesn't dry the river near you; the river comes in full from wherever the loaded part starts.
-- Lava touching water sets: basalt where the lava was at least half deep, cobblestone where it was a thin flow; some of the water boils off. A block placed into a liquid pushes it into the nearest open cells.
-- Clients get the cells that changed, a message per chunk, ten times a second. Untouched seas come from the seed like the terrain.
+**Built so far (liquids; rules changed 2026-12-10 to Minecraft-like with additions)**
+- Water and lava are data (`FluidType`: steps between spreads, reach, drag, swimming, density, colour, glow, reactions). A cell holds a source, or flowing liquid at level 1–7 (falling or not), with a *natural* flag, packed with its fluid in 16 bits beside the block; chunks save it by fluid name (save format 7; format 6 amounts are converted).
+- The server simulates (`FluidSimulation`), 20 steps a second, only active cells, at most 30,000 a step. Flowing liquid falls straight down, and on solid ground or a pool spreads sideways one level weaker a block (water 7 blocks every 4th step, lava 3 every 20th), towards the nearest drop within 4 blocks. Take the source away and the flow dries up.
+- **Natural water is endless, placed water is finite.** Seas, lakes, rivers and deep lava are generated as natural sources: buckets never drain them, and a flowing cell between two natural sources becomes one (digging a trench from the sea fills it). Placed water never multiplies.
+- **Pressure (placed water):** a placed source with air under it falls; an open cell joined to placed sources standing higher takes the highest one. A heap settles to a pool, and water rises up the far arm of a U-bend to its level (siphons, water towers). Water is moved, never made.
+- **Currents** (`FluidFlow`): flowing liquid runs down its levels and hard towards drops (2.5 m/s), falling water drops at 6 m/s, river water runs along the river's course at 1.2 m/s, seas and lakes are still. Players are pushed by it; machines will read it.
+- Lava touching water sets: basalt from a lava source, cobblestone from flowing lava. A block placed into a liquid replaces it; the liquid round it reflows.
+- Clients get every cell that changed, a message per chunk, ten times a second. Untouched seas come from the seed like the terrain.
 - Drawn apart from the terrain, a mesh per chunk: each top corner the average of the cells around it, so streams slope; water shows what's behind it with reds fading first, and deep water goes dark blue; lava glows under a moving crust.
-- Players swim (Space up, Shift down, climb out over a bank), wade slowly through lava, are pushed along by streams, and see the liquid's colour with their eyes under. Buckets scoop up and pour a cubic metre (creative buckets never empty).
+- Players swim (Space up, Shift down, climb out over a bank), wade slowly through lava, are pushed along by streams, and see the liquid's colour with their eyes under. Buckets scoop up a source block and pour one (creative buckets never empty).
 - Items and block bodies float by their material's buoyancy times the liquid's density, with drag: logs and planks float, stone sinks slowly.
-- Not yet: pressure (water rising up the far side of a U-bend), springs and rain, flow pushing block bodies, drowning and burning (no health yet), gases.
+- Not yet: springs and rain, pressure in natural water, flow pushing block bodies and items, drowning and burning (no health yet), gases.
 
 ### Base engine systems
 
