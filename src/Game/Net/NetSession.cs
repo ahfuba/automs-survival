@@ -521,6 +521,7 @@ public partial class NetSession : Node
 
     public override void _Process(double delta)
     {
+        using var frameTimer = FrameTimers.Time("net (server+sync)");
         for (var n = _nextFrame.Count; n > 0; n--)
             _nextFrame.Dequeue()();
         if (IsAuthority)

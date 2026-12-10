@@ -90,7 +90,8 @@ public partial class ChunkStreamer : Node3D
 
     public override void _Process(double delta)
     {
-        FlushEdits();
+        using (FrameTimers.Time("chunks: edits"))
+            FlushEdits();
         if (Target is null)
             return;
 
@@ -98,6 +99,7 @@ public partial class ChunkStreamer : Node3D
         var center = _world.Topology.ChunkOf(_world.Topology.CellAt(p.X, p.Y, p.Z));
         if (center != _center)
         {
+            using var _ = FrameTimers.Time("chunks: new centre");
             _center = center;
             _queueIndex = 0; // nearest first again, around the new centre
             UnloadFarViews(center);
@@ -105,9 +107,12 @@ public partial class ChunkStreamer : Node3D
             _unloadIndex = 0;
         }
 
-        UnloadFarData(center);
-        Schedule(center);
-        ApplyResults(center);
+        using (FrameTimers.Time("chunks: unload"))
+            UnloadFarData(center);
+        using (FrameTimers.Time("chunks: schedule"))
+            Schedule(center);
+        using (FrameTimers.Time("chunks: upload"))
+            ApplyResults(center);
     }
 
     /// <summary>

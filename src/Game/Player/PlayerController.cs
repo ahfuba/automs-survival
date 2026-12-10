@@ -494,6 +494,7 @@ public partial class PlayerController : CharacterBody3D
 
     public override void _Process(double delta)
     {
+        using var frameTimer = FrameTimers.Time("player");
         _actionCooldown = Math.Max(0, _actionCooldown - delta);
         _punchCooldown = Math.Max(0, _punchCooldown - delta);
         _avatar.SetState(GlobalPosition, Yaw, Pitch, Sneaking, smooth: false);

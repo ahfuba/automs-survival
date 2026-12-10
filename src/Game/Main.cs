@@ -23,7 +23,7 @@ namespace Automs.Game;
 /// <item><c>--port=N</c>, <c>--name=Name</c>, <c>--seed=N</c> (new worlds only),
 /// <c>--creative</c> (single-player or host), <c>--no-falling-blocks</c> (blocks stay put when what holds them is broken), <c>--demo-walk</c> (walks forward over the steps, printing the feet).</item>
 /// <item>Saves: <c>--world=name</c> (default "world"), <c>--save-dir=folder</c>.</item>
-/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --demo-far-build --debug-bodies --debug-hitches --render-distance=metres --no-far --inventory --demo-craft
+/// <item>Checks: <c>--screenshot=path.png --at=x,y,z --look=yaw,pitch --no-overlay --wait=frames --demo-edits --demo-drops --demo-crack --demo-fell[=seconds] --demo-fell-again[=seconds] --demo-float[=seconds] [--sand-on-top] --demo-undercut[=seconds] --demo-sand[=seconds] --demo-impact --demo-fluids[=seconds] --demo-trees[=oak|pine] --demo-far-build --demo-fly[=seconds] --demo-fly-speed=metres --debug-bodies --debug-hitches --render-distance=metres --no-far --inventory --demo-craft
 /// --third-person --quit-in=seconds</c>.</item>
 /// <item>Physics checks: <c>--physics-checks[=name,name]</c> with <c>--creative</c> (see <see cref="PhysicsChecks"/>); quits with the number that failed.</item>
 /// </list>
@@ -53,6 +53,10 @@ public partial class Main : Node3D
     public override void _Ready()
     {
         JitWarmup.Start();
+        // Full garbage collections run in the background while the game runs instead of stopping
+        // every thread: loading land allocates a lot, and a blocking collection of a few hundred
+        // MB was a 50–75 ms freeze mid-flight.
+        System.Runtime.GCSettings.LatencyMode = System.Runtime.GCLatencyMode.SustainedLowLatency;
         _args = ParseArgs();
         _content = GameContent.CreateBase();
         _status = CreateStatusLabel();
@@ -224,12 +228,14 @@ public partial class Main : Node3D
         if (_args.TryGetValue("physics-checks", out var checks) && _net.IsAuthority)
             AddChild(new PhysicsChecks(_net, world, _player, checks) { Name = "PhysicsChecks" });
         _walkPending = _args.ContainsKey("demo-walk");
+        _flySpeed = _args.TryGetValue("demo-fly-speed", out var speedArg) && float.TryParse(speedArg, CultureInfo.InvariantCulture, out var speed) ? speed : 10f;
         _flyPending = _args.TryGetValue("demo-fly", out var fly) && double.TryParse(fly, CultureInfo.InvariantCulture, out var flySeconds) ? flySeconds : _args.ContainsKey("demo-fly") ? 30 : 0;
         if (_args.ContainsKey("third-person"))
             _player.SetThirdPerson(true);
         if (_args.ContainsKey("inventory"))
             _openInventory = hud.GetNode<InventoryScreen>("Inventory");
         _debugHitches = _args.TryGetValue("debug-hitches", out var hitchEvery);
+        FrameTimers.Enabled = _debugHitches;
         _statEvery = double.TryParse(hitchEvery, CultureInfo.InvariantCulture, out var every) && every > 0 ? every : 5;
         if (_debugHitches)
         {
@@ -288,13 +294,14 @@ public partial class Main : Node3D
             var since = (gc.Item1 - _lastGc.Item1, gc.Item2 - _lastGc.Item2, gc.Item3 - _lastGc.Item3);
             GD.Print($"Hitch: {delta * 1000:0} ms frame at {Time.GetTicksMsec() / 1000.0:0.00} s, " +
                 $"scripts {_probe?.LastProcessMs:0} ms, render cpu {RenderingServer.ViewportGetMeasuredRenderTimeCpu(GetViewport().GetViewportRid()) + RenderingServer.GetFrameSetupTimeCpu():0} ms, " +
-                $"gpu {RenderingServer.ViewportGetMeasuredRenderTimeGpu(GetViewport().GetViewportRid()):0} ms, physics ticks {Engine.GetPhysicsFrames() - _lastPhysicsFrames} (longest {_longestTick:0} ms)" +
+                $"gpu {RenderingServer.ViewportGetMeasuredRenderTimeGpu(GetViewport().GetViewportRid()):0} ms, physics ticks {Engine.GetPhysicsFrames() - _lastPhysicsFrames} (longest {_longestTick:0} ms), slowest: {FrameTimers.TakeTop()}" +
                 (since != (0, 0, 0) ? $" (GC {since.Item1}/{since.Item2}/{since.Item3}, paused {GC.GetTotalPauseDuration().TotalMilliseconds - _lastGcPause:0} ms)" : ""));
         }
         if (_debugHitches)
         {
             if (_probe is not null)
                 _probe.Start = Time.GetTicksUsec();
+            FrameTimers.Clear();
             _lastPhysicsFrames = Engine.GetPhysicsFrames();
             _longestTick = 0;
             _lastGc = (GC.CollectionCount(0), GC.CollectionCount(1), GC.CollectionCount(2));
@@ -637,13 +644,14 @@ public partial class Main : Node3D
     }
 
     private double _flyLeft;
+    private float _flySpeed = 10f; // --demo-fly-speed=metres a second (sprint-flying is 44)
 
     private void FlyStep(double delta)
     {
         if (_flyLeft <= 0 || _player is null)
             return;
         _flyLeft -= delta;
-        var p = _player.GlobalPosition + new Vector3(0, 0, -10f * (float)delta);
+        var p = _player.GlobalPosition + new Vector3(0, 0, -_flySpeed * (float)delta);
         var ground = GroundMeters(_net.World!, Grid.Cell(p.X), Grid.Cell(p.Z));
         _player.PlaceAt(new Vector3(p.X, ground + 20, p.Z));
         _player.Look(0, -15);

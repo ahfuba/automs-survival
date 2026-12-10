@@ -85,6 +85,7 @@ public partial class FluidView : Node3D
 
     public override void _Process(double delta)
     {
+        using var frameTimer = FrameTimers.Time("fluid view");
         if (_dirty.Count == 0)
             return;
         var targets = _dirty.Take(PerFrame).ToArray();

@@ -82,6 +82,7 @@ public partial class TerrainCollision : Node3D
 
     public override void _Process(double delta)
     {
+        using var frameTimer = FrameTimers.Time("colliders");
         FlushEdits();
         Retarget();
         Schedule();

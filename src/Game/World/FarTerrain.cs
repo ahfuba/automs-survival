@@ -169,16 +169,20 @@ public partial class FarTerrain : Node3D
         var center = ((int)Math.Floor(at.X / size0), (int)Math.Floor(at.Z / size0));
         if (center != _center)
         {
+            using var _ = FrameTimers.Time("far: replan");
             _center = center;
             Replan(at);
         }
-        Apply();
+        using (FrameTimers.Time("far: upload"))
+            Apply();
         if (_changed)
         {
+            using var _ = FrameTimers.Time("far: retire");
             _changed = false;
             Retire();
         }
-        UpdateMask(at);
+        using (FrameTimers.Time("far: mask"))
+            UpdateMask(at);
     }
 
     // ---------------------------------------------------------------- which tiles
