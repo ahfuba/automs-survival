@@ -148,6 +148,29 @@ public sealed class Chunk
             _shapes[index] = 0;
         IsModified = true;
         NeedsSave = true;
+        _skyTops = null;
+    }
+
+    private byte[]? _skyTops;
+
+    /// <summary>
+    /// Per column (x + size·z): one above the highest cell that stops light (cost table: sky
+    /// channel 15), or 0 if none does; the sky reaches every cell above it. Cached until a cell changes.
+    /// </summary>
+    public byte[] SkyTops(ReadOnlySpan<ushort> lightCost)
+    {
+        if (_skyTops is { } known)
+            return known;
+        var tops = new byte[Size * Size];
+        for (var z = 0; z < Size; z++)
+        for (var x = 0; x < Size; x++)
+            for (var y = Size - 1; y >= 0; y--)
+                if (lightCost[Get(x, y, z)] >> 12 == 15)
+                {
+                    tops[x + Size * z] = (byte)(y + 1);
+                    break;
+                }
+        return _skyTops = tops;
     }
 
     /// <summary>Whether a player has dug or placed this cell. Only chunks with edits store this.</summary>
@@ -184,5 +207,6 @@ public sealed class Chunk
                 return;
         _uniform = first;
         _cells = null;
+        _skyTops = null;
     }
 }

@@ -50,6 +50,16 @@ public sealed class BlockType
     /// </summary>
     public bool Cutout { get; init; }
 
+    /// <summary>Light the block gives off, per colour channel, 0–15 (15 reaches 14 blocks away). Lamps, glowing minerals.</summary>
+    public (byte R, byte G, byte B) Light { get; init; }
+
+    /// <summary>
+    /// What light loses passing through one such block, per channel, beyond the one level every
+    /// step costs: 0 lets it through (air, glass), 15 stops it. Null: solid blocks stop light,
+    /// see-through ones (leaves) take 1, open ones none. Tinted glass passes some colours only.
+    /// </summary>
+    public (byte R, byte G, byte B)? LightFilter { get; init; }
+
     /// <summary>
     /// Grows in trees as branches: a cell's shape (1–7) makes it a beam that many eighths of a
     /// metre thick, joined to its neighbours (see <see cref="World.Branches"/>). Logs.

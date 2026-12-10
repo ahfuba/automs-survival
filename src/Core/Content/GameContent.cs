@@ -18,6 +18,8 @@ public sealed class GameContent
 
     private bool[] _solid = [];
     private bool[] _cutout = [];
+    private ushort[] _lightEmit = [];
+    private ushort[] _lightCost = [];
     private bool[] _falls = [];
     private bool[] _branches = [];
     private BlockRotation[] _rotation = [];
@@ -86,6 +88,15 @@ public sealed class GameContent
         _items = Items.Select(e => e.Value).ToArray();
         _solid = _blocks.Select(b => b.IsSolid).ToArray();
         _cutout = _blocks.Select(b => b.IsSolid && b.Cutout).ToArray();
+        _lightEmit = _blocks.Select(b => Lighting.LightLevels.Pack(0, b.Light.R, b.Light.G, b.Light.B)).ToArray();
+        _lightCost = _blocks.Select(b =>
+        {
+            var filter = b.LightFilter ?? (!b.IsSolid ? ((byte)0, (byte)0, (byte)0) : b.Cutout ? ((byte)1, (byte)1, (byte)1) : ((byte)15, (byte)15, (byte)15));
+            // The sky channel: what the colour channels lose at the least (sunlight through red glass is dimmed red light,
+            // the shader colours sky by the day, so the sky channel takes the clearest colour).
+            var sky = Math.Min(filter.Item1, Math.Min(filter.Item2, filter.Item3));
+            return Lighting.LightLevels.Pack(sky, filter.Item1, filter.Item2, filter.Item3);
+        }).ToArray();
         _falls = _blocks.Select(b => b.IsSolid && b.Falls).ToArray();
         _branches = _blocks.Select(b => b.IsSolid && b.Branches).ToArray();
         _rotation = _blocks.Select(b => b.Rotation).ToArray();
@@ -180,6 +191,12 @@ public sealed class GameContent
     public ReadOnlySpan<bool> SolidTable => _solid;
 
     public ReadOnlySpan<bool> CutoutTable => _cutout;
+
+    /// <summary>Light each block gives off, packed as <see cref="Lighting.LightLevels"/> (sky channel 0).</summary>
+    public ReadOnlySpan<ushort> LightEmitTable => _lightEmit;
+
+    /// <summary>What light loses through each block beyond the step's own level, packed per channel (15: stops it).</summary>
+    public ReadOnlySpan<ushort> LightCostTable => _lightCost;
     public ReadOnlySpan<bool> FallsTable => _falls;
 
     /// <summary>Blocks that grow as branches (see <see cref="World.Branches"/>).</summary>

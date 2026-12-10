@@ -24,6 +24,10 @@ public static class BaseBlocks
     public static readonly ResourceId WorkbenchId = ResourceId.Base("workbench");
     public static readonly ResourceId CobblestoneId = ResourceId.Base("cobblestone");
     public static readonly ResourceId GlassId = ResourceId.Base("glass");
+    public static readonly ResourceId LampId = ResourceId.Base("lamp");
+    public static readonly ResourceId RedLampId = ResourceId.Base("red_lamp");
+    public static readonly ResourceId GreenLampId = ResourceId.Base("green_lamp");
+    public static readonly ResourceId BlueLampId = ResourceId.Base("blue_lamp");
 
     // Kinds of rock, in the stone layer and on the surface.
     public static readonly ResourceId GraniteId = ResourceId.Base("granite");
@@ -84,7 +88,12 @@ public static class BaseBlocks
         // What mined stone gives: rough building stone.
         blocks.Register(CobblestoneId, new BlockType { Material = PhysicsMaterials.Stone, Hardness = 2f, Color = (0.50f, 0.50f, 0.50f) });
         // Glass: shatters into nothing when broken, by hand or by a hit.
-        blocks.Register(GlassId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.3f, DropsItem = false, Color = (0.72f, 0.86f, 0.92f) });
+        blocks.Register(GlassId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.3f, DropsItem = false, Color = (0.72f, 0.86f, 0.92f), LightFilter = (0, 0, 0) });
+        // Lamps: warm white, and three colours that mix where their light meets.
+        blocks.Register(LampId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.5f, Color = (1.00f, 0.92f, 0.75f), Light = (15, 13, 10) });
+        blocks.Register(RedLampId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.5f, Color = (1.00f, 0.25f, 0.20f), Light = (15, 2, 1) });
+        blocks.Register(GreenLampId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.5f, Color = (0.30f, 1.00f, 0.35f), Light = (2, 15, 3) });
+        blocks.Register(BlueLampId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.5f, Color = (0.30f, 0.45f, 1.00f), Light = (2, 5, 15) });
         // Kinds of rock (see TerrainGenerator for where each forms).
         blocks.Register(GraniteId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 1.8f, Color = (0.62f, 0.45f, 0.40f) });
         blocks.Register(LimestoneId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 1.2f, Color = (0.74f, 0.71f, 0.60f) });
@@ -99,7 +108,7 @@ public static class BaseBlocks
         blocks.Register(CalciteId, new BlockType { Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 0.9f, Color = (0.90f, 0.90f, 0.86f) });
         blocks.Register(FlowstoneId, new BlockType { Material = PhysicsMaterials.Stone, Hardness = 1.0f, Color = (0.78f, 0.66f, 0.50f) });
         blocks.Register(DripstoneId, new BlockType { Branches = true, Material = PhysicsMaterials.Stone, RandomTextureOrientation = true, Hardness = 1.0f, Color = (0.62f, 0.52f, 0.42f) });
-        blocks.Register(QuartzCrystalId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.8f, Color = (0.86f, 0.80f, 0.92f) });
+        blocks.Register(QuartzCrystalId, new BlockType { Material = PhysicsMaterials.Glass, Hardness = 0.8f, Color = (0.86f, 0.80f, 0.92f), Light = (6, 4, 8) });
         // Ores: speckles of the ore in stone, until they have textures of their own.
         blocks.Register(CoalOreId, Ore(1.8f, (0.08f, 0.08f, 0.09f)));
         blocks.Register(CopperOreId, Ore(2.2f, (0.78f, 0.45f, 0.26f)));
