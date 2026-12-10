@@ -18,11 +18,16 @@ uniform vec3 grid_offset = vec3(0.0);
 varying vec3 world_pos;
 
 // Block light (see ChunkLight): one layer per chunk, its cells and one beyond, 18 × (18·18)
-// texels with rows y + 18·z; channels sky, red, green, blue. Chunks without a layer (−1: far off,
-// bodies, all open sky) are in full daylight.
+// texels with rows y + 18·z; channels sky, red, green, blue. Which layer a chunk has comes from
+// light_slots, a 32³ map indexed by chunk position (wrapping): layer + 1 in R + 256·G, 0 for none.
+// Chunks without one (far off, all open sky) and everything not a chunk (chunk_lit off: bodies,
+// far trees) are in full daylight.
 uniform sampler2DArray light_volumes : filter_linear, repeat_disable;
-instance uniform int light_slot = -1;
+uniform highp sampler3D light_slots : filter_nearest, repeat_enable;
+uniform bool chunk_lit = false;
+uniform float chunk_size = 16.0;
 varying vec3 chunk_local;
+varying flat float light_slot;
 
 // The world's chunks (not bodies, drops or icons): they dissolve into the long view over a band.
 #include "res://src/Game/World/FarFade.gdshaderinc"
@@ -33,6 +38,15 @@ varying flat vec2 tex_info; // which of the block's textures (0 top, 1 side, 2 b
 void vertex() {
 	world_pos = object_space ? VERTEX + grid_offset : (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 	chunk_local = VERTEX;
+	light_slot = -1.0;
+	if (chunk_lit) {
+		ivec3 chunk = ivec3(floor(MODEL_MATRIX[3].xyz / chunk_size + 0.5));
+		vec3 v = texelFetch(light_slots, ((chunk % 32) + 32) % 32, 0).rgb;
+		ivec3 wrap = chunk >> 5;
+		int check = (((wrap.x * 3 + wrap.y * 5 + wrap.z * 7) % 256) + 256) % 256;
+		if (int(round(v.b * 255.0)) == check)
+			light_slot = round(v.r * 255.0) + round(v.g * 255.0) * 256.0 - 1.0;
+	}
 	face = CUSTOM0;
 	tex_info = CUSTOM1.xy;
 }
@@ -63,7 +77,7 @@ vec4 chunk_light(vec3 p) {
 	float zf = c.z - 0.5;
 	float z0 = floor(zf);
 	float z1 = min(z0 + 1.0, B - 1.0);
-	float layer = float(light_slot);
+	float layer = light_slot;
 	vec4 a = texture(light_volumes, vec3(c.x / B, (z0 * B + c.y) / (B * B), layer));
 	vec4 b = texture(light_volumes, vec3(c.x / B, (z1 * B + c.y) / (B * B), layer));
 	return mix(a, b, zf - z0);
@@ -152,7 +166,7 @@ void fragment() {
 
 	// Sky light dims the sun and the sky's light together (dark caves, shade under overhangs);
 	// lamps and lava add their colour on top.
-	if (light_slot >= 0) {
+	if (light_slot >= 0.0) {
 		vec4 light = chunk_light(chunk_local + n * 0.5);
 		float sky = brightness(vec3(light.r)).r;
 		AO = sky;

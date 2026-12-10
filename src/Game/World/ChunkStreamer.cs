@@ -50,6 +50,12 @@ public partial class ChunkStreamer : Node3D
         _light = new ChunkLight(_lightField.BoxSize);
         _material.SetShaderParameter("light_volumes", _light.Texture);
         _cutoutMaterial.SetShaderParameter("light_volumes", _light.Texture);
+        foreach (var material in new[] { _material, _cutoutMaterial })
+        {
+            material.SetShaderParameter("light_slots", _light.Slots);
+            material.SetShaderParameter("chunk_lit", true);
+            material.SetShaderParameter("chunk_size", (float)world!.ChunkSize);
+        }
         _materialRid = _material.GetRid();
         _cutoutRid = _cutoutMaterial.GetRid();
         _world.RegionChanged += OnRegionChanged;
@@ -135,6 +141,7 @@ public partial class ChunkStreamer : Node3D
             Schedule(center);
         using (FrameTimers.Time("chunks: upload"))
             ApplyResults(center);
+        _light.Flush();
     }
 
     /// <summary>
@@ -465,7 +472,7 @@ public partial class ChunkStreamer : Node3D
             wasLit = old.Lit;
         }
 
-        var view = new ChunkView();
+        var view = new ChunkView { Pos = pos };
         _views[pos] = view;
         ChunkShown?.Invoke(pos);
         if (mesh.IsEmpty)
@@ -478,7 +485,6 @@ public partial class ChunkStreamer : Node3D
             // Keeps the old light until the new arrives (with this mesh, or soon after).
             view.Slot = slot;
             view.Lit = wasLit;
-            RenderingServer.InstanceGeometrySetShaderParameter(view.Instance, "light_slot", slot);
         }
     }
 
@@ -616,6 +622,7 @@ public partial class ChunkStreamer : Node3D
     private sealed class ChunkView
     {
         public Rid Mesh, Instance;
+        public ChunkPos Pos;
 
         /// <summary>Its layer in <see cref="ChunkLight"/>, or −1 (drawn in full daylight).</summary>
         public int Slot = -1;
@@ -639,8 +646,7 @@ public partial class ChunkStreamer : Node3D
                 if (Slot >= 0)
                     light.Upload(Slot, texels);
             }
-            if (Instance.IsValid)
-                RenderingServer.InstanceGeometrySetShaderParameter(Instance, "light_slot", Slot);
+            light.Map(Pos, Slot);
         }
 
         /// <summary>Frees it; its light layer too, unless kept for the chunk's next mesh (returned).</summary>
@@ -652,6 +658,8 @@ public partial class ChunkStreamer : Node3D
                 RenderingServer.FreeRid(Mesh);
             if (keepSlot)
                 return Slot;
+            if (Slot >= 0)
+                light.Map(Pos, -1);
             light.Release(Slot);
             return -1;
         }
