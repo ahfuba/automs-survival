@@ -222,7 +222,7 @@ Minecraft's water is "source" based: one source block makes endless flowing bloc
 - Lava touching water sets: basalt from a lava source, cobblestone from flowing lava. A block placed into a liquid replaces it; the liquid round it reflows.
 - Clients get every cell that changed, a message per chunk, ten times a second. Untouched seas come from the seed like the terrain.
 - Drawn apart from the terrain, a mesh per chunk: each top corner the average of the cells around it, so streams slope; water shows what's behind it with reds fading first, and deep water goes dark blue; lava glows under a moving crust.
-- Players swim (Space up, Shift down, climb out over a bank), wade slowly through lava, are pushed along by streams, and see the liquid's colour with their eyes under. Buckets scoop up a source block and pour one (creative buckets never empty).
+- Players swim like in Minecraft (sink slowly, Space up and bob at the surface, Shift down, Ctrl-sprint with the head under to swim fast where you look, climb out over a bank), wade slowly through lava, are pushed along by streams, and see the liquid's colour with their eyes under. Buckets scoop up a source block and pour one (creative buckets never empty).
 - Items and block bodies float by their material's buoyancy times the liquid's density, with drag: logs and planks float, stone sinks slowly.
 - Not yet: springs and rain, pressure in natural water, flow pushing block bodies and items, drowning and burning (no health yet), gases.
 

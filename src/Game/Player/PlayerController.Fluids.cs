@@ -13,11 +13,18 @@ namespace Automs.Game.Player;
 /// </summary>
 public partial class PlayerController
 {
-    /// <summary>How much the body floats when all under (1 would hang still; a little under, you sink slowly).</summary>
-    private const float BodyBuoyancy = 0.92f;
+    /// <summary>Swimming up and down (m/s), in a fluid that lets you swim fully.</summary>
+    private const float SwimUpSpeed = 2.4f;
+    private const float SwimDownSpeed = 2.4f;
 
-    /// <summary>Fastest swimming up (m/s), in a fluid that lets you swim fully.</summary>
-    private const float SwimUpSpeed = 3.2f;
+    /// <summary>How fast you sink with nothing pressed (m/s, in water; slower in denser liquids).</summary>
+    private const float SinkSpeed = 0.8f;
+
+    /// <summary>Sprint-swimming speed (m/s), the way you look.</summary>
+    private const float SwimSprintSpeed = 5.6f;
+
+    /// <summary>Sprint-swimming: head under, moving fast the way you look.</summary>
+    public bool SwimSprinting { get; private set; }
 
     /// <summary>How fast the strongest stream carries you (m/s).</summary>
     private const float StreamSpeed = 2.2f;
@@ -66,26 +73,40 @@ public partial class PlayerController
     }
 
     /// <summary>
-    /// Changes this tick's velocity for the liquid the player is in: lift against gravity, drag,
-    /// swimming, and the push of a stream. Returns how much walking speed is left (1 out of it).
+    /// Changes this tick's velocity for the liquid the player is in, as in Minecraft: the liquid
+    /// holds you up, so with nothing pressed you sink slowly; Space swims up at a steady speed
+    /// (bobbing at the surface), Shift down. Sprinting with your head under swims fast the way you
+    /// look, up and down too. Thick liquids (lava, mud) slow all of it. A stream pushes you along.
+    /// Returns how much walking speed is left (1 out of it).
     /// </summary>
-    private float Swim(ref Vector3 velocity, float dt, bool up, bool down)
+    private float Swim(ref Vector3 velocity, float dt, bool up, bool down, Vector3 wish)
     {
         if (InFluid is not { } fluid || Submerged <= 0.05f)
+        {
+            SwimSprinting = false;
             return 1f;
-        // Lift: the part under water floats (gravity was already applied this tick).
-        velocity.Y += Gravity * BodyBuoyancy * Mathf.Min(1, Submerged / 0.7f) * dt;
+        }
+        // The liquid takes the weight off: none of gravity once you're well in (some at the surface, so you bob).
+        velocity.Y += Gravity * Mathf.Min(1, Submerged / 0.6f) * dt;
 
-        // Drag, more the deeper and the thicker.
-        var drag = fluid.Drag * 5f * Submerged;
-        velocity *= Mathf.Exp(-drag * dt);
+        SwimSprinting = Sprinting && EyesIn is not null && wish != Vector3.Zero && fluid.Swim >= 0.5f;
+        if (SwimSprinting)
+        {
+            var look = -Camera.GlobalTransform.Basis.Z;
+            velocity = velocity.Lerp(look * SwimSprintSpeed * fluid.Swim, Mathf.Min(1, 5f * dt));
+        }
+        else
+        {
+            var targetY = up && fluid.Swim > 0 ? SwimUpSpeed * Mathf.Min(1, fluid.Swim)
+                : down ? -SwimDownSpeed
+                : -SinkSpeed / Mathf.Max(0.5f, fluid.Density);
+            velocity.Y = Mathf.MoveToward(velocity.Y, targetY, 10f * dt);
+            // Thick liquids hold you back.
+            var drag = fluid.Drag * 3f * Submerged;
+            velocity.X *= Mathf.Exp(-drag * dt);
+            velocity.Z *= Mathf.Exp(-drag * dt);
+        }
 
-        if (up && fluid.Swim > 0)
-            velocity.Y = Mathf.MoveToward(velocity.Y, SwimUpSpeed * fluid.Swim, 14f * dt);
-        else if (down)
-            velocity.Y = Mathf.MoveToward(velocity.Y, -SwimUpSpeed * 0.8f, 10f * dt);
-
-        // A stream carries you downhill along its surface.
         var push = Stream();
         if (push != Vector2.Zero)
         {

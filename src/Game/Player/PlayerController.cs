@@ -345,7 +345,7 @@ public partial class PlayerController : CharacterBody3D
             velocity.X = Mathf.Lerp(velocity.X, target.X, Mathf.Min(1, 12 * control * dt));
             velocity.Z = Mathf.Lerp(velocity.Z, target.Z, Mathf.Min(1, 12 * control * dt));
             velocity.Y -= Gravity * dt;
-            if (_grounded && !InputBlocked && !InsideBody && Input.IsKeyPressed(Key.Space))
+            if (_grounded && !InputBlocked && !InsideBody && Submerged < 0.5f && Input.IsKeyPressed(Key.Space))
             {
                 velocity.Y = JumpVelocity;
                 jumped = true;
@@ -354,7 +354,7 @@ public partial class PlayerController : CharacterBody3D
                 StopAtEdges(grid, ref velocity, dt);
             var space = !InputBlocked && Input.IsKeyPressed(Key.Space);
             if (!jumped)
-                Swim(ref velocity, dt, up: space, down: shift);
+                Swim(ref velocity, dt, up: space, down: shift, wish);
         }
 
         var wasGrounded = _grounded;
