@@ -43,7 +43,7 @@ public sealed partial class TerrainGenerator
     /// what lies where), so worlds saved before it are brought up to date when they are opened
     /// (see <c>WorldSave.UpgradeTerrain</c>). 1: before biomes. 2: biomes.
     /// </summary>
-    public const int Version = 3;
+    public const int Version = 4;
 
     /// <summary>Rock spires rise at most this far over the terrain's ceiling.</summary>
     public const int MaxFormationHeight = 30 * Grid.CellsPerMeter;
@@ -64,7 +64,7 @@ public sealed partial class TerrainGenerator
     private readonly ushort _grass, _dirt, _sand, _stone, _deepslate, _bedrock;
     private readonly ushort _granite, _limestone, _basalt, _marble, _sandstone, _gravel, _clay, _snow;
     private readonly ushort _calcite, _flowstone, _dripstone, _quartz;
-    private readonly Fluid _water, _lava;
+    private readonly Fluid _water, _lava, _oil, _hotWater, _mud, _brine;
     private readonly bool[] _rock;      // kinds of rock: hosts for ores and geodes
     private readonly bool[] _treeBlock; // logs and leaves: what trees may grow over
 
@@ -126,6 +126,10 @@ public sealed partial class TerrainGenerator
         _quartz = content.BlockId(BaseBlocks.QuartzCrystalId);
         _water = Fluid.Source(content.FluidId(BaseFluids.WaterId), natural: true);
         _lava = Fluid.Source(content.FluidId(BaseFluids.LavaId), natural: true);
+        _oil = Fluid.Source(content.FluidId(BaseFluids.OilId), natural: true);
+        _hotWater = Fluid.Source(content.FluidId(BaseFluids.HotWaterId), natural: true);
+        _mud = Fluid.Source(content.FluidId(BaseFluids.MudId), natural: true);
+        _brine = Fluid.Source(content.FluidId(BaseFluids.BrineId), natural: true);
 
         _rock = new bool[content.Blocks.Count];
         foreach (var id in new[] { _stone, _deepslate, _granite, _limestone, _basalt, _marble, _sandstone })
@@ -202,10 +206,46 @@ public sealed partial class TerrainGenerator
             return _water;
         var lake = s.Col(x, z).Lake;
         if (lake != NoLake && y <= lake && !s.Shape(x, y, z))
-            return _water;
+            return s.Col(x, z).LakeFluid;
         if (y <= _settings.MinY + LavaDepth && CaveAir(s, x, y, z))
             return _lava;
+        if (y <= _settings.MinY + LavaDepth + OilBand && OilPocket(x, y, z) && CaveAir(s, x, y, z))
+            return _oil;
         return Fluid.None;
+    }
+
+    /// <summary>Oil lies in caves this far over the lava (cells).</summary>
+    private const int OilBand = 60 * Grid.CellsPerMeter;
+
+    /// <summary>
+    /// Whether a cell is in an oil pocket: the bottom metres of some 32 × 16 × 32 m boxes of the deep
+    /// caves, so the oil pools on cave floors.
+    /// </summary>
+    private bool OilPocket(int x, int y, int z)
+    {
+        int bx = x >> 5, by = y >> 4, bz = z >> 5;
+        return y - (by << 4) < 6 * Grid.CellsPerMeter && Hashing.Random01(_seed, bx, by, bz, 0x011) < 0.08;
+    }
+
+    /// <summary>
+    /// What a lake holds, by the climate round it (sampled on a 128 m grid, so a lake is one kind):
+    /// brine in hot dry country, mud in warm wet lowland, hot springs in some mountain and cold
+    /// lakes; water elsewhere and in every river.
+    /// </summary>
+    private Fluid LakeFluid(int x, int z, bool river)
+    {
+        if (river)
+            return _water;
+        int gx = x >> 7, gz = z >> 7;
+        var c = ClimateAt((gx << 7) + 64, (gz << 7) + 64);
+        var roll = Hashing.Random01(_seed, gx, 0, gz, 0x5A7);
+        if (c.Temperature > 0.58 && c.Moisture < 0.4)
+            return _brine;
+        if (c.Temperature > 0.45 && c.Moisture > 0.68)
+            return roll < 0.6 ? _mud : _water;
+        if ((c.Ranges > 0.3 || c.Temperature < 0.35) && roll < 0.4)
+            return _hotWater;
+        return _water;
     }
 
     public Chunk Generate(ChunkPos pos)
@@ -296,7 +336,7 @@ public sealed partial class TerrainGenerator
     /// <summary>What the ground does in one column, worked out once for all its cells.</summary>
     private readonly record struct Column(
         double Base, double Amp, double Rocky, Ground Top, int SoilDepth, int DeepslateTop,
-        double RavineNoise, double RavineWidth, double RavineFloor, int Lake, bool NearLake, double CavesBelow)
+        double RavineNoise, double RavineWidth, double RavineFloor, int Lake, bool NearLake, double CavesBelow, Fluid LakeFluid)
     {
         /// <summary>Under water or by it (the sea, a river or a lake): caves keep well under it.</summary>
         public bool Wet(int seaLevel) => NearLake || Base < seaLevel + 3 * Grid.CellsPerMeter;
@@ -359,7 +399,8 @@ public sealed partial class TerrainGenerator
         var width = 0.013 * SmoothStep(0.3, 0.45, gate) * SmoothStep(_settings.SeaLevel + 4 * Grid.CellsPerMeter, _settings.SeaLevel + 12 * Grid.CellsPerMeter, here.Height)
             * (here.NearLake ? 0 : 1);
         var depth = (26 + 24 * (_ravineGate.Noise2(mx * 0.012, mz * 0.012 + 50) + 1) * 0.5) * Grid.CellsPerMeter;
-        return new Column(here.Height, here.Amp, here.Rocky, top, soil, deepslateTop, ravine, width, here.Height - depth, lake, here.NearLake, here.CavesBelow);
+        return new Column(here.Height, here.Amp, here.Rocky, top, soil, deepslateTop, ravine, width, here.Height - depth, lake, here.NearLake, here.CavesBelow,
+            lake != NoLake ? LakeFluid(x, z, here.River) : Fluid.None);
     }
 
     private Column PointColumn(int x, int z)
