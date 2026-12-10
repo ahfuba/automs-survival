@@ -44,7 +44,23 @@ public sealed class TreeGrowth
     private readonly HashSet<(int X, int Y, int Z)> _leaves = [];
     private ulong _random;
 
-    private TreeGrowth(ulong seed) => _random = seed;
+    private TreeGrowth() { }
+
+    /// <summary>One per thread, its collections cleared and reused for each tree (growing a tree made a dozen of them).</summary>
+    [ThreadStatic]
+    private static TreeGrowth? _pooled;
+
+    private void Reset(ulong seed)
+    {
+        _random = seed;
+        _noiseSeed = 0;
+        _wood.Clear();
+        _order.Clear();
+        _roots.Clear();
+        _leaves.Clear();
+        _carriedMap.Clear();
+        _carriedDone = false;
+    }
 
     /// <summary>
     /// Grows a tree. <paramref name="groundAt"/> gives the ground's top cell at a column, relative
@@ -52,7 +68,8 @@ public sealed class TreeGrowth
     /// </summary>
     public static List<TreeCell> Grow(GameContent content, TreeSpecies species, ulong seed, Func<int, int, int> groundAt)
     {
-        var tree = new TreeGrowth(seed);
+        var tree = _pooled ??= new TreeGrowth();
+        tree.Reset(seed);
         if (species == TreeSpecies.Oak)
             tree.GrowOak(groundAt);
         else
@@ -252,15 +269,29 @@ public sealed class TreeGrowth
 
     // ---- Thickness ----
 
-    private Dictionary<(int X, int Y, int Z), int>? _carried;
+    private readonly Dictionary<(int X, int Y, int Z), int> _carriedMap = [];
+    private bool _carriedDone;
+    private readonly HashSet<(int X, int Y, int Z)> _tips = [];
+    private readonly HashSet<(int, int, int)> _parents = [];
 
     /// <summary>How many twigs a cell carries (itself, if it is one, and all beyond it).</summary>
-    private int Carried((int X, int Y, int Z) cell) => (_carried ??= CountCarried())[cell];
-
-    private Dictionary<(int X, int Y, int Z), int> CountCarried()
+    private int Carried((int X, int Y, int Z) cell)
     {
-        var carried = new Dictionary<(int X, int Y, int Z), int>();
-        var tips = Tips().ToHashSet();
+        if (!_carriedDone)
+        {
+            CountCarried();
+            _carriedDone = true;
+        }
+        return _carriedMap[cell];
+    }
+
+    private void CountCarried()
+    {
+        var carried = _carriedMap;
+        var tips = _tips;
+        tips.Clear();
+        foreach (var tip in Tips())
+            tips.Add(tip);
         // Children always grew after their parent, so going backwards adds each cell into its parent once it's complete.
         for (var i = _order.Count - 1; i >= 0; i--)
         {
@@ -274,13 +305,13 @@ public sealed class TreeGrowth
             var parent = (cell.X + dx, cell.Y + dy, cell.Z + dz);
             carried[parent] = carried.GetValueOrDefault(parent) + load;
         }
-        return carried;
     }
 
     /// <summary>Wood that nothing grew out of: the twigs.</summary>
     private IEnumerable<(int X, int Y, int Z)> Tips()
     {
-        var parents = new HashSet<(int, int, int)>();
+        var parents = _parents;
+        parents.Clear();
         foreach (var (cell, side) in _wood)
         {
             if (side == NoParent)

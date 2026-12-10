@@ -126,20 +126,24 @@ public class FarViewTests
         }
         Assert.True(same >= checkedCount * 0.99, $"{same} of {checkedCount}");
 
-        // Coarser: each big block holds some of the real tree's blocks.
+        // Coarser: trees of the same kind from a shared set of shapes, standing where the real
+        // trees stand, so each big block lies at most one block away from a real tree's blocks.
         foreach (var size in new[] { 2, 4, 8 })
         {
             var coarse = FarView.TreeBlocks(Generator, key, size);
             Assert.NotEmpty(coarse);
+            var near = 0;
             foreach (var (x, y, z) in coarse.Keys)
             {
                 var any = false;
-                for (var dy = 0; dy < size && !any; dy++)
-                for (var dz = 0; dz < size && !any; dz++)
-                for (var dx = 0; dx < size && !any; dx++)
+                for (var dy = -size; dy < 2 * size && !any; dy++)
+                for (var dz = -size; dz < 2 * size && !any; dz++)
+                for (var dx = -size; dx < 2 * size && !any; dx++)
                     any = blocks.ContainsKey((x * size + dx, y * size + dy, z * size + dz));
-                Assert.True(any, $"empty {size} m block at {x},{y},{z}");
+                    if (any)
+                    near++;
             }
+            Assert.True(near >= coarse.Count * 0.95, $"{near} of {coarse.Count} {size} m blocks near real trees");
             Assert.True(coarse.Count < blocks.Count / (size * 1.5), $"{coarse.Count} blocks of {size} m");
         }
     }

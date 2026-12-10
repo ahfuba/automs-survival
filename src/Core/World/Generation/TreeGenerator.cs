@@ -165,7 +165,14 @@ public sealed class TreeGenerator
     /// where it stands (its root column and the cell it grows from) and its blocks, relative to
     /// that cell. The same trees the chunks get, for the long view.
     /// </summary>
-    public void ForEachTree(int minX, int minZ, int maxX, int maxZ, Action<int, int, int, TreeCell[]> tree)
+    /// <param name="exact">
+    /// True: each tree grown as the chunks grow it. False (coarse far tiles, where a branch is
+    /// smaller than a block): a shape of the same species from a small library of trees grown
+    /// once on level ground, picked by the tree's hash. The long view covers hundreds of
+    /// thousands of trees; growing each, again and again as tiles are rebuilt, was most of what
+    /// flying allocated.
+    /// </param>
+    public void ForEachTree(int minX, int minZ, int maxX, int maxZ, Action<int, int, int, TreeCell[]> tree, bool exact = true)
     {
         int p0x = FloorDiv(minX, Spacing), p1x = FloorDiv(maxX, Spacing);
         int p0z = FloorDiv(minZ, Spacing), p1z = FloorDiv(maxZ, Spacing);
@@ -174,9 +181,9 @@ public sealed class TreeGenerator
         {
             if (TreeIn(px, pz) is not { } found || found.X < minX || found.X > maxX || found.Z < minZ || found.Z > maxZ)
                 continue;
-            var grown = GrownOf(found);
-            if (grown.Cells.Length > 0)
-                tree(found.X, found.Ground, found.Z, grown.Cells);
+            var cells = exact ? GrownOf(found).Cells : TemplateOf(found.Species, found.Hash);
+            if (cells.Length > 0)
+                tree(found.X, found.Ground, found.Z, cells);
         }
     }
 
@@ -217,6 +224,21 @@ public sealed class TreeGenerator
         return new Tree(x, ground + 1, z, species, hash, patchX, patchZ);
     }
 
+    /// <summary>How many shapes of each species the far view picks from.</summary>
+    private const int Templates = 48;
+
+    private readonly TreeCell[]?[] _templates = new TreeCell[]?[Enum.GetValues<TreeSpecies>().Length * Templates];
+
+    /// <summary>One of a species' library shapes (grown on level ground the first time it is asked for).</summary>
+    private TreeCell[] TemplateOf(TreeSpecies species, ulong hash)
+    {
+        var index = (int)species * Templates + (int)((hash >> 40) % Templates);
+        if (_templates[index] is { } known)
+            return known;
+        var cells = TreeGrowth.Grow(_content, species, (ulong)index * 0x9E3779B97F4A7C15UL + 12345, (_, _) => -1).ToArray();
+        return _templates[index] = cells;
+    }
+
     /// <summary>A tree's cells, grown once.</summary>
     private Grown GrownOf(Tree tree)
     {
@@ -224,8 +246,8 @@ public sealed class TreeGenerator
             return known;
         var root = tree.Ground - 1;
         int GroundAt(int dx, int dz) => _terrain.SurfaceHeight(tree.X + dx, tree.Z + dz) - root - 1;
-        var cells = TreeGrowth.Grow(_content, tree.Species, tree.Hash, GroundAt)
-            .OrderBy(c => c.Y).ThenBy(c => c.Z).ThenBy(c => c.X).ToArray();
+        var cells = TreeGrowth.Grow(_content, tree.Species, tree.Hash, GroundAt).ToArray();
+        Array.Sort(cells, static (a, b) => a.Y != b.Y ? a.Y.CompareTo(b.Y) : a.Z != b.Z ? a.Z.CompareTo(b.Z) : a.X.CompareTo(b.X));
         // On a slope a low limb can come down onto the rising ground beside the tree, and then
         // the tree would stay propped up there when its trunk is cut: no tree grows there.
         if (cells.Any(c => c.Y > 0 && _logs.Contains(c.Id) && (c.X != 0 || c.Z != 0) && GroundAt(c.X, c.Z) >= c.Y - 1))

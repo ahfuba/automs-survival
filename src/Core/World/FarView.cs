@@ -163,6 +163,10 @@ public sealed class FarView
     /// </remarks>
     /// <para>Where players changed the world (<paramref name="edits"/>), its builds and trees as
     /// they are now take the place of the seed's trees there.</para>
+    /// <summary>Block counts while a tile's trees are summed up: one per thread, reused (a tile has tens of thousands).</summary>
+    [ThreadStatic]
+    private static Dictionary<(int, int, int), (ushort Log, int Logs, ushort Leaf, int Leaves)>? _counts;
+
     public static Dictionary<(int X, int Y, int Z), ushort> TreeBlocks(TerrainGenerator generator, FarTileKey key, int size, FarEdits? edits = null)
     {
         var chunkSize = generator.Settings.ChunkSize;
@@ -170,7 +174,8 @@ public sealed class FarView
         var (x0, z0) = Corner(key);
         var edge = TileSize(key.Level);
         var trees = generator.Trees;
-        var counts = new Dictionary<(int, int, int), (ushort Log, int Logs, ushort Leaf, int Leaves)>();
+        var counts = _counts ??= [];
+        counts.Clear();
         void Add(int x, int y, int z, ushort id)
         {
             var at = (FloorDiv(x, size), FloorDiv(y, size), FloorDiv(z, size));
@@ -181,7 +186,7 @@ public sealed class FarView
                 c = (c.Log, c.Logs, id, c.Leaves + 1);
             counts[at] = c;
         }
-        trees.ForEachTree(Cell(x0), Cell(z0), Cell(x0 + edge) - 1, Cell(z0 + edge) - 1, (x, ground, z, cells) =>
+        trees.ForEachTree(Cell(x0), Cell(z0), Cell(x0 + edge) - 1, Cell(z0 + edge) - 1, exact: size == 1, tree: (x, ground, z, cells) =>
         {
             if (Changed(x, z))
                 return; // what stands there now comes from the edits

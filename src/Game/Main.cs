@@ -236,6 +236,8 @@ public partial class Main : Node3D
             _openInventory = hud.GetNode<InventoryScreen>("Inventory");
         _debugHitches = _args.TryGetValue("debug-hitches", out var hitchEvery);
         FrameTimers.Enabled = _debugHitches;
+        if (_debugHitches)
+            _allocations = new AllocationSampler();
         _statEvery = double.TryParse(hitchEvery, CultureInfo.InvariantCulture, out var every) && every > 0 ? every : 5;
         if (_debugHitches)
         {
@@ -273,6 +275,7 @@ public partial class Main : Node3D
     private ulong _lastPhysicsFrames;
     private ulong _lastTickAt, _lastTickFrame;
     private FrameProbe? _probe;
+    private AllocationSampler? _allocations;
 
     /// <summary>Notes when every node's _Process is done (see --debug-hitches).</summary>
     private sealed partial class FrameProbe : Node
@@ -314,6 +317,8 @@ public partial class Main : Node3D
                 $"{Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame) / 1e6:0.00}M triangles, {Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame):0} draws, " +
                 $"{Performance.GetMonitor(Performance.Monitor.RenderVideoMemUsed) / 1048576:0} MB video, " +
                 $"{OS.GetStaticMemoryUsage() / 1048576} MB static, {GC.GetTotalMemory(false) / 1048576} MB managed, at {Time.GetTicksMsec() / 1000.0:0} s");
+            if (_allocations is not null)
+                GD.Print($"Allocated most: {_allocations.TakeTop()}");
             (_statFrames, _statSeconds, _statProcess) = (0, 0, 0);
         }
         _quitIn -= delta;

@@ -36,3 +36,39 @@ public static class FrameTimers
         }
     }
 }
+
+/// <summary>
+/// With <c>--debug-hitches</c>: samples what the game allocates (the runtime reports one
+/// allocation in about every 100 KB), so the log can say which types make the garbage that
+/// makes the collector run.
+/// </summary>
+public sealed class AllocationSampler : System.Diagnostics.Tracing.EventListener
+{
+    private readonly Dictionary<string, long> _types = [];
+
+    protected override void OnEventSourceCreated(System.Diagnostics.Tracing.EventSource source)
+    {
+        if (source.Name == "Microsoft-Windows-DotNETRuntime")
+            EnableEvents(source, System.Diagnostics.Tracing.EventLevel.Verbose, (System.Diagnostics.Tracing.EventKeywords)0x1); // GC
+    }
+
+    protected override void OnEventWritten(System.Diagnostics.Tracing.EventWrittenEventArgs e)
+    {
+        if (e.EventName != "GCAllocationTick_V4" || e.PayloadNames is null || e.Payload is null)
+            return;
+        var name = e.Payload[e.PayloadNames.IndexOf("TypeName")] as string ?? "?";
+        lock (_types)
+            _types[name] = _types.GetValueOrDefault(name) + 1;
+    }
+
+    /// <summary>The types allocated most since the last call (about 100 KB a sample), and starts afresh.</summary>
+    public string TakeTop(int count = 6)
+    {
+        lock (_types)
+        {
+            var top = string.Join(", ", _types.OrderByDescending(t => t.Value).Take(count).Select(t => $"{t.Key} {t.Value / 10.0:0.0} MB"));
+            _types.Clear();
+            return top;
+        }
+    }
+}
