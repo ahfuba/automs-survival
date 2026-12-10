@@ -487,6 +487,8 @@ public partial class FarTerrain : Node3D
         while (FrameBudget.HasTime && _built.TryDequeue(out var built))
         {
             using var spend = FrameBudget.Measure();
+            var started = System.Diagnostics.Stopwatch.GetTimestamp();
+            using var report = new SlowReport(built, started);
             var key = built.Job.Key;
             lock (_lock)
                 _building.Remove(built.Job);
@@ -549,6 +551,20 @@ public partial class FarTerrain : Node3D
     }
 
     private bool _groundReported;
+
+    /// <summary>With <c>--debug-hitches</c>: logs a tile whose upload alone took over 8 ms, and how big it was.</summary>
+    private readonly struct SlowReport(Built built, long started) : IDisposable
+    {
+        public void Dispose()
+        {
+            if (!FrameTimers.Enabled)
+                return;
+            var ms = System.Diagnostics.Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            if (ms > 8)
+                GD.Print($"Far upload: {ms:0.0} ms for tile {built.Job.Key} ({(built.Job.Trees ? "trees" : "ground")}), " +
+                    $"{(built.Job.Trees ? built.Trees?.Vertices.Length ?? 0 : built.Ground?.Vertices.Length ?? 0) + (built.Water?.Vertices.Length ?? 0)} vertices");
+        }
+    }
 
     private bool _reported;
     private readonly System.Diagnostics.Stopwatch _clock = System.Diagnostics.Stopwatch.StartNew();

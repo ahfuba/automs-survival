@@ -164,7 +164,7 @@ public sealed partial class TerrainGenerator
     }
 
     /// <summary>The rivers that rise in one region (worked out once).</summary>
-    private RiverPath[] SpringsIn(int ri, int rj) => _springs.GetOrAdd((ri, rj), key =>
+    private RiverPath[] SpringsIn(int ri, int rj) => _springs.TryGetValue((ri, rj), out var known) ? known : _springs.GetOrAdd((ri, rj), key =>
     {
         var paths = new List<RiverPath>();
         for (var j = key.Item2 * RiverRegionNodes; j < (key.Item2 + 1) * RiverRegionNodes; j++)
@@ -219,7 +219,8 @@ public sealed partial class TerrainGenerator
 
     private const double RiverTile = 32;
 
-    private RiverMap MapOf(int ri, int rj) => _riverMaps.GetOrAdd((ri, rj), key => BuildMap(key.Item1, key.Item2));
+    private RiverMap MapOf(int ri, int rj) =>
+        _riverMaps.TryGetValue((ri, rj), out var known) ? known : _riverMaps.GetOrAdd((ri, rj), key => BuildMap(key.Item1, key.Item2));
 
     private RiverMap BuildMap(int ri, int rj)
     {

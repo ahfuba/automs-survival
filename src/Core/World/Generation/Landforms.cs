@@ -200,7 +200,8 @@ public sealed partial class TerrainGenerator
     }
 
     /// <summary>The lake of one square, if it has one (worked out once).</summary>
-    private Lake? LakeIn(int sx, int sz) => _lakes.GetOrAdd((sx, sz), key =>
+    /// <remarks>Looked up before it is worked out: the lambda below is a new object each time it is passed, and this is asked thousands of times a chunk.</remarks>
+    private Lake? LakeIn(int sx, int sz) => _lakes.TryGetValue((sx, sz), out var known) ? known : _lakes.GetOrAdd((sx, sz), key =>
     {
         var state = Hash(_seed ^ 0x1A4E, key.Item1, 0, key.Item2);
         if (Unit(ref state) >= 0.6)

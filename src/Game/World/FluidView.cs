@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Automs.Core.Meshing;
 using Automs.Core.World;
 using Godot;
@@ -9,16 +10,28 @@ namespace Automs.Game.World;
 /// terrain's (fluids change far more often than blocks: a flood redraws only its water). Water
 /// is see-through with moving ripples; lava is opaque and glows.
 /// </summary>
+/// <remarks>
+/// Meshing runs on the worker threads; the main thread only hands finished arrays to the
+/// rendering server, within the shared <see cref="FrameBudget"/>. (Meshing here, waiting for
+/// a dozen chunks a frame, cost up to 70 ms a frame while flying over the sea.)
+/// </remarks>
 public partial class FluidView : Node3D
 {
-    /// <summary>The most chunks redrawn in a frame; the rest wait for the next.</summary>
-    private const int PerFrame = 12;
+    /// <summary>The most chunks being meshed at once; the rest wait their turn.</summary>
+    private const int MaxInFlight = 6;
 
     private readonly VoxelWorld _world;
     private readonly ChunkStreamer _streamer;
     private readonly Dictionary<ChunkPos, (Rid Mesh, Rid Instance)> _views = [];
     private readonly HashSet<ChunkPos> _shown = [];
     private readonly HashSet<ChunkPos> _dirty = [];
+    private readonly HashSet<ChunkPos> _inFlight = [];
+    private readonly Dictionary<ChunkPos, int> _versions = []; // bumped by every change, so stale meshes are dropped
+    private readonly ConcurrentQueue<Result> _results = new();
+
+    private sealed record Packed(Vector3[] Vertices, Vector3[] Normals, Color[] Colors, float[] Custom, int[] Indices);
+
+    private readonly record struct Result(ChunkPos Pos, int Version, Packed? Clear, Packed? Opaque, Exception? Error);
     private readonly ShaderMaterial _clear, _opaque;
 
     public FluidView(VoxelWorld world, ChunkStreamer streamer)
@@ -49,12 +62,16 @@ public partial class FluidView : Node3D
     {
         _shown.Add(pos);
         _dirty.Add(pos);
+        _versions[pos] = _versions.GetValueOrDefault(pos) + 1;
         // Neighbours drawn before this one was loaded left their faces on its side open.
         foreach (var (dx, dy, dz) in Neighbours)
         {
             var next = new ChunkPos(pos.X + dx, pos.Y + dy, pos.Z + dz);
             if (_views.ContainsKey(next))
+            {
                 _dirty.Add(next);
+                _versions[next] = _versions.GetValueOrDefault(next) + 1;
+            }
         }
     }
 
@@ -64,6 +81,7 @@ public partial class FluidView : Node3D
     {
         _shown.Remove(pos);
         _dirty.Remove(pos);
+        _versions.Remove(pos);
         Free(pos);
     }
 
@@ -80,27 +98,68 @@ public partial class FluidView : Node3D
     {
         foreach (var pos in Cells.ChunksAround(_world, min, max))
             if (_shown.Contains(pos))
+            {
                 _dirty.Add(pos);
+                _versions[pos] = _versions.GetValueOrDefault(pos) + 1;
+            }
     }
 
     public override void _Process(double delta)
     {
         using var frameTimer = FrameTimers.Time("fluid view");
-        if (_dirty.Count == 0)
+        while (FrameBudget.HasTime && _results.TryDequeue(out var result))
+        {
+            using var spend = FrameBudget.Measure();
+            _inFlight.Remove(result.Pos);
+            if (result.Error is not null)
+            {
+                GD.PushError($"Meshing the fluids of chunk {result.Pos} failed: {result.Error}");
+                continue;
+            }
+            // Gone from view, or changed while meshing (it is dirty again and goes round once more).
+            if (!_shown.Contains(result.Pos) || result.Version != _versions.GetValueOrDefault(result.Pos))
+                continue;
+            Apply(result.Pos, result.Clear, result.Opaque);
+        }
+        if (_dirty.Count == 0 || _inFlight.Count >= MaxInFlight)
             return;
-        var targets = _dirty.Take(PerFrame).ToArray();
-        foreach (var pos in targets)
-            _dirty.Remove(pos);
-        var meshes = new (FluidMeshData Clear, FluidMeshData Opaque)[targets.Length];
-        Parallel.For(0, targets.Length, i => meshes[i] = FluidMesher.Mesh(_world, targets[i]));
-        for (var i = 0; i < targets.Length; i++)
-            Apply(targets[i], meshes[i].Clear, meshes[i].Opaque);
+        _picked.Clear();
+        foreach (var pos in _dirty)
+        {
+            if (_inFlight.Count >= MaxInFlight)
+                break;
+            if (_inFlight.Contains(pos))
+                continue; // waits for the one in flight (stale) to come back
+            _picked.Add(pos);
+            MeshInBackground(pos);
+        }
+        _dirty.ExceptWith(_picked);
     }
 
-    private void Apply(ChunkPos pos, FluidMeshData clear, FluidMeshData opaque)
+    private readonly List<ChunkPos> _picked = [];
+
+    private void MeshInBackground(ChunkPos pos)
+    {
+        _inFlight.Add(pos);
+        var version = _versions.GetValueOrDefault(pos);
+        Workers.Run(() =>
+        {
+            try
+            {
+                var (clear, opaque) = FluidMesher.Mesh(_world, pos);
+                _results.Enqueue(new Result(pos, version, Pack(clear), Pack(opaque), null));
+            }
+            catch (Exception e)
+            {
+                _results.Enqueue(new Result(pos, version, null, null, e));
+            }
+        });
+    }
+
+    private void Apply(ChunkPos pos, Packed? clear, Packed? opaque)
     {
         Free(pos);
-        if (clear.IsEmpty && opaque.IsEmpty)
+        if (clear is null && opaque is null)
             return;
         var mesh = RenderingServer.MeshCreate();
         var surfaces = 0;
@@ -112,10 +171,11 @@ public partial class FluidView : Node3D
         _views[pos] = (mesh, instance);
     }
 
-    private static void AddSurface(Rid mesh, FluidMeshData data, Rid material, ref int surfaces)
+    /// <summary>Lays a mesh out the way the rendering server takes it (on a worker), or null if empty.</summary>
+    private static Packed? Pack(FluidMeshData data)
     {
         if (data.IsEmpty)
-            return;
+            return null;
         var count = data.Positions.Count;
         var vertices = new Vector3[count];
         var normals = new Vector3[count];
@@ -134,13 +194,20 @@ public partial class FluidView : Node3D
             custom[i * 3 + 1] = g.Y;
             custom[i * 3 + 2] = g.Z;
         }
+        return new Packed(vertices, normals, colors, custom, data.Indices.ToArray());
+    }
+
+    private static void AddSurface(Rid mesh, Packed? data, Rid material, ref int surfaces)
+    {
+        if (data is null)
+            return;
         var arrays = new Godot.Collections.Array();
         arrays.Resize((int)Mesh.ArrayType.Max);
-        arrays[(int)Mesh.ArrayType.Vertex] = vertices;
-        arrays[(int)Mesh.ArrayType.Normal] = normals;
-        arrays[(int)Mesh.ArrayType.Color] = colors;
-        arrays[(int)Mesh.ArrayType.Custom0] = custom;
-        arrays[(int)Mesh.ArrayType.Index] = data.Indices.ToArray();
+        arrays[(int)Mesh.ArrayType.Vertex] = data.Vertices;
+        arrays[(int)Mesh.ArrayType.Normal] = data.Normals;
+        arrays[(int)Mesh.ArrayType.Color] = data.Colors;
+        arrays[(int)Mesh.ArrayType.Custom0] = data.Custom;
+        arrays[(int)Mesh.ArrayType.Index] = data.Indices;
         var format = (RenderingServer.ArrayFormat)((long)Mesh.ArrayCustomFormat.RgbFloat << (int)Mesh.ArrayFormat.FormatCustom0Shift);
         RenderingServer.MeshAddSurfaceFromArrays(mesh, RenderingServer.PrimitiveType.Triangles, arrays, compressFormat: format);
         RenderingServer.MeshSurfaceSetMaterial(mesh, surfaces++, material);
