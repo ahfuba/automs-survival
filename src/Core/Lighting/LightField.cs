@@ -17,8 +17,8 @@ namespace Automs.Core.Lighting;
 /// whatever order chunks load in, and an edit relights just the chunks within that margin
 /// (and, for the sky, those below it). Light is drawn, never saved or sent.</para>
 /// <para>Where the sky reaches: a column is open at the top of the box if nothing that stops
-/// light stands above it in the chunks in memory, and above those the land as generated
-/// (<see cref="Generation.TerrainGenerator.SurfaceHeight"/>).</para>
+/// light stands above it in the chunks in memory. Chunks in the box not in memory are the land
+/// as generated (<see cref="Generation.TerrainGenerator.SurfaceHeight"/>).</para>
 /// </remarks>
 public sealed class LightField
 {
@@ -257,15 +257,11 @@ public sealed class LightField
             // The box's top lies inside the chunk below firstAbove: cells of it above the box count too.
             var cy = firstAbove - 1;
             var fromY = top - cy * size;
-            var missingAt = int.MaxValue;
             for (; cy * size < maxY; cy++, fromY = 0)
             {
                 var at = new ChunkPos(cx, cy, cz);
                 if (!_world.ChunkExists(at))
-                {
-                    missingAt = cy * size;
                     break;
-                }
                 var chunk = _world.GetOrGenerate(at);
                 if (chunk.IsAllAir)
                     continue;
@@ -278,10 +274,9 @@ public sealed class LightField
             for (var bx = bx0; bx < bx1; bx++)
             {
                 int lx = bx + ox - cx * size, lz = bz + oz - cz * size;
-                var isOpen = colOpen[lx + size * lz];
-                if (isOpen && missingAt != int.MaxValue)
-                    isOpen = SurfaceAt(bx + ox, bz + oz) < missingAt; // above what is in memory: the land as generated
-                open[bx + n * bz] = isOpen;
+                // Open all the way up through what is in memory (the game keeps 64 m above the
+                // player): the sky. Only an overhang higher than that would be missed.
+                open[bx + n * bz] = colOpen[lx + size * lz];
             }
         }
         return open;

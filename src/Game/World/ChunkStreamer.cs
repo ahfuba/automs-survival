@@ -235,7 +235,9 @@ public partial class ChunkStreamer : Node3D
             }
             _soon.ExceptWith(_soonPicked);
         }
-        for (var tries = _relight.Count; tries > 0 && _inFlight.Count + _lightInFlight.Count < _maxInFlight && _relight.TryDequeue(out var dark); tries--)
+        // Relighting takes a few workers at most: new chunks showing up matters more.
+        var lightJobs = Math.Max(1, _maxInFlight / 4);
+        for (var tries = _relight.Count; tries > 0 && _lightInFlight.Count < lightJobs && _inFlight.Count + _lightInFlight.Count < _maxInFlight && _relight.TryDequeue(out var dark); tries--)
         {
             _relightQueued.Remove(dark);
             if (_views.ContainsKey(dark) && !_inFlight.Contains(dark) && !_lightInFlight.Contains(dark))
@@ -269,7 +271,9 @@ public partial class ChunkStreamer : Node3D
         _inFlight.Add(pos);
         var version = _versions.GetValueOrDefault(pos);
         var lightVersion = _lightVersions.GetValueOrDefault(pos);
-        var lit = InLightRange(pos);
+        // Only the chunks right round the player are lit before they show (so the cave you stand in
+        // never flashes bright); the rest show at once and are lit just after, in the background.
+        var lit = InLightRange(pos) && Near(pos, 2);
         Workers.Run(() =>
         {
             try
@@ -305,6 +309,9 @@ public partial class ChunkStreamer : Node3D
 
     /// <summary>A chunk's light as texels, or null for all open sky (worker threads).</summary>
     private byte[]? Light(ChunkPos pos) => _lightField.Compute(pos) is { } light ? ChunkLight.Pack(light) : null;
+
+    private bool Near(ChunkPos pos, int chunks) =>
+        _center is { } c && Math.Abs(pos.X - c.X) <= chunks && Math.Abs(pos.Y - c.Y) <= chunks && Math.Abs(pos.Z - c.Z) <= chunks;
 
     private bool InLightRange(ChunkPos pos)
     {
@@ -365,6 +372,8 @@ public partial class ChunkStreamer : Node3D
             if (!InRange(result.Pos, center, 1) || result.Version != _versions.GetValueOrDefault(result.Pos))
                 continue; // out of range now, or edited while meshing (the edit already remeshed it)
             Apply(result.Pos, result.Mesh);
+            if (!result.Lit && !result.Mesh.IsEmpty && InLightRange(result.Pos) && !_views[result.Pos].Lit)
+                QueueRelight(result.Pos);
             if (result.Lit)
             {
                 if (result.LightVersion == _lightVersions.GetValueOrDefault(result.Pos))
