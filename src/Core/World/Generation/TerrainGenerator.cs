@@ -148,7 +148,7 @@ public sealed partial class TerrainGenerator
     {
         if (_surface.TryGetValue((x, z), out var known))
             return known;
-        var source = new PointSource(this);
+        var source = Point();
         var column = source.Col(x, z);
         var y = (int)Math.Floor(column.Base + column.Amp);
         while (y > _settings.MinY && !(source.Shape(x, y, z) && !source.Carved(x, y, z)))
@@ -160,7 +160,7 @@ public sealed partial class TerrainGenerator
     }
 
     /// <summary>The block on top of a column (at <see cref="SurfaceHeight"/>): grass, sand, rock…</summary>
-    public ushort SurfaceBlock(int x, int z) => TerrainAt(new PointSource(this), x, SurfaceHeight(x, z), z).Id;
+    public ushort SurfaceBlock(int x, int z) => TerrainAt(Point(), x, SurfaceHeight(x, z), z).Id;
 
     /// <summary>The generated block at one position (ignores player edits).</summary>
     public ushort BlockAt(int x, int y, int z) => CellAt(x, y, z).Id;
@@ -170,7 +170,7 @@ public sealed partial class TerrainGenerator
     {
         if (y < _settings.MinY || y >= _settings.MaxY)
             return (GameContent.Air, 0);
-        var source = new PointSource(this);
+        var source = Point();
         (ushort Id, byte Shape) cell = y <= MaxTerrainHeight ? TerrainAt(source, x, y, z) : (GameContent.Air, (byte)0);
         if (FormationAt(source, x, y, z, cell.Id) is { } formation)
             return (formation, 0);
@@ -181,7 +181,7 @@ public sealed partial class TerrainGenerator
 
     /// <summary>The generated fluid in a cell (ignores player edits and flows).</summary>
     public Fluid FluidAt(int x, int y, int z) =>
-        CellAt(x, y, z).Id != GameContent.Air ? Fluid.None : FluidRule(new PointSource(this), x, y, z);
+        CellAt(x, y, z).Id != GameContent.Air ? Fluid.None : FluidRule(Point(), x, y, z);
 
     /// <summary>
     /// Whether a cell is part of the generated sea: at or below sea level, over the ground. The
@@ -192,7 +192,7 @@ public sealed partial class TerrainGenerator
         if (y > _settings.SeaLevel)
             return false;
         // Open water over the ground, or a hollow under a ledge of the sea floor (open to the sea too).
-        var s = new PointSource(this);
+        var s = Point();
         return !s.Shape(x, y, z) && (y > SurfaceHeight(x, z) || s.Col(x, z).Base < _settings.SeaLevel);
     }
 

@@ -180,7 +180,7 @@ public sealed partial class TerrainGenerator
             return null;
         double rx = (1.3 + Unit(ref state) * 1.7) * Grid.CellsPerMeter, rz = (1.3 + Unit(ref state) * 1.7) * Grid.CellsPerMeter;
         var ry = Math.Min(rx, rz) * (0.7 + Unit(ref state) * 0.3);
-        var id = RockAt(new PointSource(this), cx, top - 2 * Grid.CellsPerMeter, cz);
+        var id = RockAt(Point(), cx, top - 2 * Grid.CellsPerMeter, cz);
         if (id == _stone)
             id = Unit(ref state) switch { < 0.5 => _stone, < 0.75 => _granite, _ => _limestone };
         return new Boulder(x, top + 1 + ry * 0.2, z, rx, ry, rz, id);
@@ -202,7 +202,7 @@ public sealed partial class TerrainGenerator
         var height = (int)((8 + Unit(ref state) * 18) * Grid.CellsPerMeter);
         var r = (1.8 + Unit(ref state) * 2) * Grid.CellsPerMeter;
         var phase = Unit(ref state) * Math.Tau;
-        var id = RockAt(new PointSource(this), cx, top - 3 * Grid.CellsPerMeter, cz);
+        var id = RockAt(Point(), cx, top - 3 * Grid.CellsPerMeter, cz);
         var band = id;
         if (id == _stone)
             (id, band) = Unit(ref state) switch
@@ -294,9 +294,22 @@ public sealed partial class TerrainGenerator
         Spire? Spire(int x, int z);
     }
 
+    [ThreadStatic] private static PointSource? _point;
+
+    /// <summary>This thread's point source for this generator; it only caches its last column, so
+    /// sharing it, nested calls included, gives the same answers without a new one per lookup.</summary>
+    private PointSource Point()
+    {
+        var p = _point;
+        if (p == null || p.Generator != this)
+            _point = p = new PointSource(this);
+        return p;
+    }
+
     /// <summary>Computes everything for one cell (or a few in one column).</summary>
     private sealed class PointSource(TerrainGenerator g) : ISource
     {
+        public TerrainGenerator Generator => g;
         private int _x = int.MinValue, _z;
         private Column _column;
 
