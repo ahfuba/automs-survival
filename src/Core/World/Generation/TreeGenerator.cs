@@ -55,7 +55,7 @@ public sealed class TreeGenerator
         _grass = content.BlockId(BaseBlocks.GrassId);
     }
 
-    private readonly record struct Tree(int X, int Ground, int Z, TreeSpecies Species, ulong Hash, int PatchX, int PatchZ);
+    private readonly record struct Tree(int X, int Ground, int Z, TreeSpecies Species, ulong Hash, int PatchX, int PatchZ, bool Bare = false);
 
     /// <summary>
     /// A grown tree's cells sorted by height, with where each layer starts (<see cref="Layers"/>[y]
@@ -122,7 +122,8 @@ public sealed class TreeGenerator
         var tree = Candidate(patchX, patchZ);
         if (tree is { } mine)
         {
-            var mySpread = GrownOf(mine).Spread;
+            var grown = GrownOf(mine);
+            var mySpread = grown.Spread;
             var reach = (int)MathF.Ceiling((mySpread + MaxRadius + 1) / Spacing);
             for (var dz = -reach; dz <= reach && tree is not null; dz++)
             for (var dx = -reach; dx <= reach && tree is not null; dx++)
@@ -137,6 +138,8 @@ public sealed class TreeGenerator
                 if (x * x + z * z < room * room)
                     tree = null; // crowded out by a stronger neighbour
             }
+            if (tree is not null && grown.Cells.Length == 0)
+                tree = mine with { Bare = true }; // no tree grows here, though the spot still crowds others
         }
         if (_trees.Count > 200_000)
             _trees.Clear(); // only a cache
@@ -179,7 +182,7 @@ public sealed class TreeGenerator
         for (var pz = p0z; pz <= p1z; pz++)
         for (var px = p0x; px <= p1x; px++)
         {
-            if (TreeIn(px, pz) is not { } found || found.X < minX || found.X > maxX || found.Z < minZ || found.Z > maxZ)
+            if (TreeIn(px, pz) is not { } found || found.Bare || found.X < minX || found.X > maxX || found.Z < minZ || found.Z > maxZ)
                 continue;
             var cells = exact ? GrownOf(found).Cells : TemplateOf(found.Species, found.Hash);
             if (cells.Length > 0)
